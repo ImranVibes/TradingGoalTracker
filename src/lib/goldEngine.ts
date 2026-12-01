@@ -112,6 +112,7 @@ export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
     "SESSION_TRADING",
     "ASIAN_LONDON_BREAKOUT",
     "EMA_CROSS_200",
+    "CVD_DIVERGENCE",
   ],
   riskPerTradePct: 1.0,
   maxLots: 0.25,
@@ -856,6 +857,80 @@ export function analyzeGoldSignals(params: {
             true
           );
         }
+      }
+    }
+  }
+
+  // 6. CVD + Price Divergence (15m/1H/4H optimized — Price HH/LL vs CVD LH/HL + BB + EMA200 + Orderflow)
+  if (config.timeframe !== "5m" && config.timeframe !== "1m" && adx >= 16 && confirmedCandles.length >= 45) {
+    const cvdWin = confirmedCandles.slice(-60);
+    const cvdArr: number[] = [];
+    let cvdSum = 0;
+    for (const c of cvdWin) {
+      const r = Math.max(0.01, c.high - c.low);
+      cvdSum += (c.volume || 1) * ((2 * c.close - c.high - c.low) / r);
+      cvdArr.push(cvdSum);
+    }
+    const recStart = Math.max(10, cvdWin.length - 8);
+    const priStart = Math.max(0, recStart - 24);
+    const priorBars = cvdWin.slice(priStart, recStart);
+    const recentBars = cvdWin.slice(recStart);
+    const priorCvd = cvdArr.slice(priStart, recStart);
+    const recentCvd = cvdArr.slice(recStart);
+
+    if (priorBars.length >= 6 && recentBars.length >= 3) {
+      const priorHigh = Math.max(...priorBars.map((c) => c.high));
+      const recentHigh = Math.max(...recentBars.map((c) => c.high));
+      const priorCvdHigh = Math.max(...priorCvd);
+      const recentCvdHigh = Math.max(...recentCvd);
+
+      const priorLow = Math.min(...priorBars.map((c) => c.low));
+      const recentLow = Math.min(...recentBars.map((c) => c.low));
+      const priorCvdLow = Math.min(...priorCvd);
+      const recentCvdLow = Math.min(...recentCvd);
+
+      const bearCvdDiv =
+        recentHigh > priorHigh &&
+        recentCvdHigh < priorCvdHigh &&
+        rsi >= 55 &&
+        bb.percentB >= 0.65 &&
+        cLast.close < ema200 &&
+        cLast.close < cLast.open &&
+        sellPressure >= 0.58;
+
+      const bullCvdDiv =
+        recentLow < priorLow &&
+        recentCvdLow > priorCvdLow &&
+        rsi <= 45 &&
+        bb.percentB <= 0.35 &&
+        cLast.close > ema200 &&
+        cLast.close > cLast.open &&
+        buyPressure >= 0.58;
+
+      if (bullCvdDiv) {
+        addCandidate(
+          "CVD_DIVERGENCE",
+          "CVD + Price Divergence",
+          "BUY",
+          76,
+          `Bullish CVD Divergence (Price LL $${recentLow.toFixed(1)} vs higher CVD) + BB (${(bb.percentB * 100).toFixed(0)}%) + EMA200 support.`,
+          false,
+          false,
+          true,
+          1.8
+        );
+      } else if (bearCvdDiv) {
+        addCandidate(
+          "CVD_DIVERGENCE",
+          "CVD + Price Divergence",
+          "SELL",
+          76,
+          `Bearish CVD Divergence (Price HH $${recentHigh.toFixed(1)} vs lower CVD) + BB (${(bb.percentB * 100).toFixed(0)}%) + EMA200 resistance.`,
+          false,
+          false,
+          true,
+          1.8
+        );
       }
     }
   }

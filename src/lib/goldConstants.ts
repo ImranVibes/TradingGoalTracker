@@ -3,12 +3,13 @@ export type GoldStrategyId =
   | "SESSION_TRADING"
   | "ASIAN_LONDON_BREAKOUT"
   | "EMA_CROSS_200"
-  | "ICT_OTE_KILLZONE";
+  | "ICT_OTE_KILLZONE"
+  | "CVD_DIVERGENCE";
 
 export const ALL_GOLD_STRATEGIES: {
   id: GoldStrategyId;
   name: string;
-  category: "Trend" | "Breakout" | "Liquidity" | "ICT / SMC";
+  category: "Trend" | "Breakout" | "Liquidity" | "ICT / SMC" | "Orderflow";
   desc: string;
 }[] = [
   {
@@ -40,5 +41,11 @@ export const ALL_GOLD_STRATEGIES: {
     name: "EMA 50/100 + 200 Trend Cross",
     category: "Trend",
     desc: "Institutional EMA 50/100 crossover aligned with EMA 200 (5m/1H/4H optimized)",
+  },
+  {
+    id: "CVD_DIVERGENCE",
+    name: "CVD + Price Divergence",
+    category: "Orderflow",
+    desc: "Detects Price vs Cumulative Volume Delta exhaustion + Bollinger + EMA200 + Orderflow confirmation (15m/1H/4H optimized)",
   },
 ];
