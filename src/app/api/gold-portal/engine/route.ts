@@ -31,6 +31,7 @@ import {
   processLocalDemoTick,
   saveLocalDemoAccount,
 } from "@/lib/goldDemoAccount";
+import { notifyGoldTradeClosed, notifyGoldTradeOpened } from "@/lib/goldTelegram";
 
 export const dynamic = "force-dynamic";
 
@@ -110,12 +111,33 @@ export async function GET(req: NextRequest) {
     const newsLockout = evaluateNewsLockout(cal.events, newsRestrictions);
 
     // Tick local demo open positions & pending orders
+    const prevClosedCount = localDemo.closedTrades.length;
     const tickRes = processLocalDemoTick(localDemo, livePrice, analysis.overview.atr, {
       autoBreakeven: config.autoBreakeven,
       autoTrailingStop: config.autoTrailingStop,
       partialTp1Pct: config.partialTp1Pct ?? 30,
       partialTp2Pct: config.partialTp2Pct ?? 30,
     });
+    const newlyClosedCount = localDemo.closedTrades.length - prevClosedCount;
+    if (newlyClosedCount > 0) {
+      const mAfter = computeDemoAccountMetrics(localDemo, livePrice);
+      for (const ct of localDemo.closedTrades.slice(0, newlyClosedCount)) {
+        const roiPct = mAfter.balance > 0 ? (ct.netPnl / Math.max(1, mAfter.balance - ct.netPnl)) * 100 : 0;
+        void notifyGoldTradeClosed({
+          accountMode: "Local Demo",
+          side: ct.side,
+          lots: ct.lots,
+          entryPrice: ct.entryPrice,
+          exitPrice: ct.exitPrice,
+          netPnl: ct.netPnl,
+          roiPct,
+          balance: mAfter.balance,
+          equity: mAfter.equity,
+          strategy: ct.strategy,
+          exitReason: ct.exitReason,
+        });
+      }
+    }
     for (const ev of tickRes.events) {
       state.auditLog.unshift({
         id: `demo_${Date.now()}_${Math.random()}`,
@@ -268,6 +290,21 @@ export async function GET(req: NextRequest) {
               type: "ORDER",
               message: `${autoActionMsg} (${topSignal.strategyLabel}, ${topSignal.confidence}%)`,
             });
+            void notifyGoldTradeOpened({
+              accountMode: active!.isLive ? "cTrader LIVE (Auto)" : "cTrader Demo (Auto)",
+              side: topSignal.side,
+              lots: topSignal.suggestedLots,
+              entryPrice: topSignal.entryPrice,
+              stopLoss: topSignal.stopLoss,
+              takeProfit: topSignal.tp2,
+              tp1: topSignal.tp1,
+              tp3: topSignal.tp3,
+              strategy: topSignal.strategyLabel,
+              balance: snapshot!.balance,
+              equity: snapshot!.equity,
+              riskUsd: topSignal.estimatedRiskUsd,
+              riskPct: config.riskPerTradePct,
+            });
           } catch (err: any) {
             state.auditLog.unshift({
               id: `err_${now}`,
@@ -301,6 +338,22 @@ export async function GET(req: NextRequest) {
             timestamp: now,
             type: "ORDER",
             message: `${autoActionMsg} (${topSignal.strategyLabel}, ${topSignal.confidence}%)`,
+          });
+          const mOpen = computeDemoAccountMetrics(localDemo, livePrice);
+          void notifyGoldTradeOpened({
+            accountMode: "Local Demo (Auto)",
+            side: topSignal.side,
+            lots: topSignal.suggestedLots,
+            entryPrice: livePrice,
+            stopLoss: topSignal.stopLoss,
+            takeProfit: topSignal.tp2,
+            tp1: topSignal.tp1,
+            tp3: topSignal.tp3,
+            strategy: topSignal.strategyLabel,
+            balance: mOpen.balance,
+            equity: mOpen.equity,
+            riskUsd: topSignal.estimatedRiskUsd,
+            riskPct: config.riskPerTradePct,
           });
         }
       }

@@ -1,0 +1,97 @@
+// Server-side Telegram trade notification helper for Gold Trading Portal
+
+function escapeHtml(text: string): string {
+  return String(text || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+export async function sendGoldTelegramMessage(htmlText: string): Promise<boolean> {
+  const token = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
+  const chatId = (process.env.TELEGRAM_CHAT_ID || "").trim();
+  if (!token || !chatId) return false;
+
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text: htmlText,
+        parse_mode: "HTML",
+        disable_web_page_preview: true,
+      }),
+      cache: "no-store",
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function notifyGoldTradeOpened(params: {
+  accountMode: string; // e.g. "Local Demo" | "cTrader Demo" | "cTrader Live"
+  side: "BUY" | "SELL";
+  lots: number;
+  entryPrice: number;
+  stopLoss?: number;
+  takeProfit?: number;
+  tp1?: number;
+  tp3?: number;
+  strategy: string;
+  balance: number;
+  equity: number;
+  riskUsd?: number;
+  riskPct?: number;
+}) {
+  const icon = params.side === "BUY" ? "🟢" : "🔴";
+  const slText = params.stopLoss ? `$${params.stopLoss.toFixed(2)}` : "None";
+  const tpText = params.takeProfit ? `$${params.takeProfit.toFixed(2)}` : "None";
+  const extraTp =
+    params.tp1 && params.tp3
+      ? ` (TP1 $${params.tp1.toFixed(2)} | TP3 $${params.tp3.toFixed(2)})`
+      : "";
+  const riskLine =
+    params.riskUsd !== undefined
+      ? `\n⚠️ <b>Risk:</b> $${params.riskUsd.toFixed(2)}${params.riskPct !== undefined ? ` (${params.riskPct.toFixed(2)}%)` : ""}`
+      : "";
+
+  const msg = [
+    `${icon} <b>XAUUSD ${params.side} OPENED</b> • <i>${escapeHtml(params.accountMode)}</i>`,
+    `📌 <b>Strategy:</b> ${escapeHtml(params.strategy)}`,
+    `📊 <b>Size:</b> ${params.lots.toFixed(2)} lots @ <b>$${params.entryPrice.toFixed(2)}</b>`,
+    `🛑 <b>SL:</b> ${slText} | 🎯 <b>TP:</b> ${tpText}${extraTp}${riskLine}`,
+    `💰 <b>Balance:</b> $${params.balance.toFixed(2)} | <b>Equity:</b> $${params.equity.toFixed(2)}`,
+  ].join("\n");
+
+  return sendGoldTelegramMessage(msg);
+}
+
+export async function notifyGoldTradeClosed(params: {
+  accountMode: string;
+  side: "BUY" | "SELL";
+  lots: number;
+  entryPrice: number;
+  exitPrice: number;
+  netPnl: number;
+  roiPct: number;
+  balance: number;
+  equity: number;
+  strategy: string;
+  exitReason: string;
+}) {
+  const win = params.netPnl >= 0;
+  const icon = win ? "✅" : "❌";
+  const sign = win ? "+" : "";
+
+  const msg = [
+    `${icon} <b>XAUUSD ${params.side} CLOSED</b> • <i>${escapeHtml(params.accountMode)}</i>`,
+    `📌 <b>Strategy:</b> ${escapeHtml(params.strategy)} (${escapeHtml(params.exitReason)})`,
+    `📊 <b>${params.lots.toFixed(2)} lots:</b> $${params.entryPrice.toFixed(2)} → $${params.exitPrice.toFixed(2)}`,
+    `💵 <b>Net PnL:</b> ${sign}$${params.netPnl.toFixed(2)} (<b>ROI ${sign}${params.roiPct.toFixed(2)}%</b>)`,
+    `💰 <b>New Balance:</b> $${params.balance.toFixed(2)} | <b>Equity:</b> $${params.equity.toFixed(2)}`,
+  ].join("\n");
+
+  return sendGoldTelegramMessage(msg);
+}

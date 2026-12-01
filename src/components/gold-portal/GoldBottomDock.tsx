@@ -88,6 +88,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
   onRunBacktest,
 }) => {
   const [expandedSignalId, setExpandedSignalId] = useState<string | null>(null);
+  const [signalFilter, setSignalFilter] = useState<"ALL" | "ACTIVE" | "BUY" | "SELL" | "FILTERED">("ALL");
   const [histDirFilter, setHistDirFilter] = useState<"ALL" | "BUY" | "SELL">("ALL");
   const [histResFilter, setHistResFilter] = useState<"ALL" | "WIN" | "LOSS">("ALL");
   const [histSearch, setHistSearch] = useState("");
@@ -270,88 +271,184 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
           )
         )}
 
-        {/* 2. SIGNAL FEED */}
+        {/* 2. SIGNAL FEED (Advanced Signal Intelligence) */}
         {dockTab === "signals" && (
-          combinedSignals.length === 0 ? (
-            <div className="text-center py-10 text-xs text-slate-400">
-              Scanning XAUUSD structure on confirmed candle closes. No active setups meeting your confluence threshold right now.
-            </div>
-          ) : (
-            <div className="space-y-2.5">
-              {combinedSignals.map((sig) => {
-                const isExpanded = expandedSignalId === sig.id;
-                return (
-                  <div
-                    key={sig.id}
-                    className="p-3 rounded-xl bg-slate-900/65 border border-slate-800 space-y-2"
+          <div className="space-y-3">
+            {/* Signal Summary & Filter Bar */}
+            <div className="p-3 rounded-xl bg-slate-900/70 border border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-3 text-xs">
+                <span className="font-semibold text-amber-300">
+                  {activeSignals.filter((s) => s.status === "ACTIVE").length} Actionable
+                </span>
+                <span className="text-slate-400">
+                  BUY: <strong className="text-emerald-400">{combinedSignals.filter((s) => s.side === "BUY" && s.status === "ACTIVE").length}</strong>
+                </span>
+                <span className="text-slate-400">
+                  SELL: <strong className="text-rose-400">{combinedSignals.filter((s) => s.side === "SELL" && s.status === "ACTIVE").length}</strong>
+                </span>
+              </div>
+              <div className="flex items-center gap-1 flex-wrap">
+                {(["ALL", "ACTIVE", "BUY", "SELL", "FILTERED"] as const).map((f) => (
+                  <button
+                    key={f}
+                    onClick={() => setSignalFilter(f)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold transition ${
+                      signalFilter === f
+                        ? "bg-amber-500 text-slate-950"
+                        : "bg-slate-950 text-slate-400 hover:text-white border border-slate-800"
+                    }`}
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2.5 flex-wrap">
-                        <span
-                          className={`px-2 py-0.5 rounded text-xs font-mono font-bold ${
-                            sig.side === "BUY"
-                              ? "bg-emerald-500/15 text-emerald-400"
-                              : "bg-rose-500/15 text-rose-400"
-                          }`}
-                        >
-                          {sig.side}
-                        </span>
-                        <span className="text-xs font-semibold text-white">{sig.strategyLabel}</span>
-                        <span className="text-xs font-mono text-amber-300">{sig.confidence}% strength</span>
-                        <span className="text-xs font-mono text-slate-400">
-                          {sig.timeframe} • {new Date(sig.timestamp).toLocaleTimeString()}
-                        </span>
-                        {sig.status === "EXECUTED" && (
-                          <span className="inline-flex items-center gap-1 text-xs text-emerald-400 font-medium">
-                            <CheckCircle2 className="w-3.5 h-3.5" /> Executed
-                          </span>
-                        )}
-                        {(sig.status === "BLOCKED_RISK" || sig.status === "CONFLICT_FILTERED") && (
-                          <span className="inline-flex items-center gap-1 text-xs text-rose-400 font-medium">
-                            <XCircle className="w-3.5 h-3.5" /> {sig.blockReason}
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        <button
-                          onClick={() => setExpandedSignalId(isExpanded ? null : sig.id)}
-                          className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 inline-flex items-center gap-1"
-                        >
-                          <span>Details</span>
-                          {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                        </button>
-                        <button
-                          onClick={() => onExecuteSignal(sig)}
-                          disabled={orderBusy}
-                          className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-semibold text-xs transition"
-                        >
-                          Execute
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="text-xs font-mono text-slate-300 flex flex-wrap gap-x-4 gap-y-1">
-                      <span>Entry: ~${sig.entryPrice.toFixed(2)}</span>
-                      <span className="text-rose-300">SL: ${sig.stopLoss.toFixed(2)}</span>
-                      <span className="text-emerald-300">TP1: ${(sig.tp1 || sig.takeProfit).toFixed(2)}</span>
-                      <span className="text-emerald-300">TP2: ${(sig.tp2 || sig.takeProfit).toFixed(2)}</span>
-                      <span className="text-emerald-300">TP3: ${(sig.tp3 || sig.takeProfit).toFixed(2)}</span>
-                    </div>
-
-                    {isExpanded && (
-                      <div className="pt-2 border-t border-slate-800/80 text-xs text-slate-300 space-y-1">
-                        <div><strong>Reason:</strong> {sig.reason}</div>
-                        <div className="font-mono text-slate-400">
-                          Market Direction: {sig.marketDirection} • Condition: {sig.marketCondition} • Suggested Size: {sig.suggestedLots} lots (~${sig.estimatedRiskUsd} risk, 1:{sig.rrRatio} R:R)
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+                    {f}
+                  </button>
+                ))}
+              </div>
             </div>
-          )
+
+            {combinedSignals.filter((s) => {
+              if (signalFilter === "ACTIVE") return s.status === "ACTIVE";
+              if (signalFilter === "BUY") return s.side === "BUY";
+              if (signalFilter === "SELL") return s.side === "SELL";
+              if (signalFilter === "FILTERED") return s.status === "CONFLICT_FILTERED" || s.status === "BLOCKED_RISK";
+              return true;
+            }).length === 0 ? (
+              <div className="text-center py-10 text-xs text-slate-400">
+                No signals match this filter. Signals are evaluated strictly on confirmed candle closes.
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {combinedSignals
+                  .filter((s) => {
+                    if (signalFilter === "ACTIVE") return s.status === "ACTIVE";
+                    if (signalFilter === "BUY") return s.side === "BUY";
+                    if (signalFilter === "SELL") return s.side === "SELL";
+                    if (signalFilter === "FILTERED") return s.status === "CONFLICT_FILTERED" || s.status === "BLOCKED_RISK";
+                    return true;
+                  })
+                  .map((sig) => {
+                    const isExpanded = expandedSignalId === sig.id;
+                    const isBuy = sig.side === "BUY";
+                    const strengthColor =
+                      sig.confidence >= 80
+                        ? "bg-emerald-500"
+                        : sig.confidence >= 68
+                        ? "bg-amber-400"
+                        : "bg-sky-400";
+
+                    return (
+                      <div
+                        key={sig.id}
+                        className={`p-3.5 rounded-xl bg-slate-900/70 border border-slate-800 border-l-4 ${
+                          isBuy ? "border-l-emerald-500" : "border-l-rose-500"
+                        } space-y-2.5`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2.5 flex-wrap">
+                            <span
+                              className={`px-2.5 py-0.5 rounded text-xs font-mono font-bold ${
+                                isBuy
+                                  ? "bg-emerald-500/15 text-emerald-400"
+                                  : "bg-rose-500/15 text-rose-400"
+                              }`}
+                            >
+                              {sig.side}
+                            </span>
+                            <span className="text-sm font-semibold text-white">{sig.strategyLabel}</span>
+                            <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-[11px] font-mono">
+                              {sig.timeframe} • {sig.confirmation || "CONFIRMED"}
+                            </span>
+                            {sig.status === "EXECUTED" && (
+                              <span className="inline-flex items-center gap-1 text-xs text-emerald-400 font-medium">
+                                <CheckCircle2 className="w-3.5 h-3.5" /> Executed
+                              </span>
+                            )}
+                            {(sig.status === "BLOCKED_RISK" || sig.status === "CONFLICT_FILTERED") && (
+                              <span className="inline-flex items-center gap-1 text-xs text-rose-400 font-medium">
+                                <XCircle className="w-3.5 h-3.5" /> {sig.blockReason}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-1.5 mr-1">
+                              <div className="w-16 h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                                <div
+                                  className={`h-full ${strengthColor}`}
+                                  style={{ width: `${Math.min(100, sig.confidence)}%` }}
+                                />
+                              </div>
+                              <span className="text-xs font-mono font-bold text-amber-300">{sig.confidence}%</span>
+                            </div>
+                            <button
+                              onClick={() => setExpandedSignalId(isExpanded ? null : sig.id)}
+                              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 inline-flex items-center gap-1"
+                            >
+                              <span>Details</span>
+                              {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                            </button>
+                            <button
+                              onClick={() => onExecuteSignal(sig)}
+                              disabled={orderBusy}
+                              className={`px-3.5 py-1.5 rounded-lg font-bold text-xs transition ${
+                                isBuy
+                                  ? "bg-emerald-500 hover:bg-emerald-400 text-slate-950"
+                                  : "bg-rose-500 hover:bg-rose-400 text-white"
+                              } disabled:opacity-40`}
+                            >
+                              Execute {sig.side}
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Price Ladder */}
+                        <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 p-2.5 rounded-lg bg-slate-950/70 border border-slate-800/70 font-mono text-xs">
+                          <div>
+                            <div className="text-[10px] text-slate-500">ENTRY</div>
+                            <div className="font-bold text-white">${sig.entryPrice.toFixed(2)}</div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] text-slate-500">STOP LOSS</div>
+                            <div className="font-bold text-rose-400">
+                              ${sig.stopLoss.toFixed(2)} (-${sig.slDistance})
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] text-slate-500">TP1 (30%)</div>
+                            <div className="font-bold text-emerald-300">${(sig.tp1 || sig.takeProfit).toFixed(2)}</div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] text-slate-500">TP2 (30%)</div>
+                            <div className="font-bold text-emerald-400">${(sig.tp2 || sig.takeProfit).toFixed(2)}</div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] text-slate-500">TP3 (Trail)</div>
+                            <div className="font-bold text-emerald-400">${(sig.tp3 || sig.takeProfit).toFixed(2)}</div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] text-slate-500">SIZE / RISK</div>
+                            <div className="font-bold text-amber-300">
+                              {sig.suggestedLots} lots (${sig.estimatedRiskUsd})
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="text-xs text-slate-300">
+                          <span className="text-slate-400">Setup:</span> {sig.reason}
+                        </div>
+
+                        {isExpanded && (
+                          <div className="pt-2 border-t border-slate-800/80 text-xs text-slate-400 font-mono flex flex-wrap gap-x-5 gap-y-1">
+                            <span>Time: {new Date(sig.timestamp).toLocaleString()}</span>
+                            <span>Market Direction: {sig.marketDirection}</span>
+                            <span>Condition: {sig.marketCondition}</span>
+                            <span>R:R Ratio: 1:{sig.rrRatio}</span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
+          </div>
         )}
 
         {/* 3. TRADE HISTORY (Sortable & Filterable Table) */}

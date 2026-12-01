@@ -9,6 +9,7 @@ import {
   openLocalDemoMarketOrder,
   saveLocalDemoAccount,
 } from "@/lib/goldDemoAccount";
+import { notifyGoldTradeClosed, notifyGoldTradeOpened } from "@/lib/goldTelegram";
 
 export const dynamic = "force-dynamic";
 
@@ -79,6 +80,27 @@ export async function POST(req: NextRequest) {
         reason: body.comment || "Manual Demo Ticket",
       });
       await saveLocalDemoAccount(state);
+      const m = computeDemoAccountMetrics(state, midPrice);
+      const riskUsd =
+        position.stopLoss !== undefined
+          ? Math.abs(position.entryPrice - position.stopLoss) * position.lots * 100
+          : undefined;
+      const riskPct = riskUsd !== undefined && m.equity > 0 ? (riskUsd / m.equity) * 100 : undefined;
+      void notifyGoldTradeOpened({
+        accountMode: "Local Demo",
+        side: position.side,
+        lots: position.lots,
+        entryPrice: position.entryPrice,
+        stopLoss: position.stopLoss,
+        takeProfit: position.takeProfit,
+        tp1: position.tp1,
+        tp3: position.tp3,
+        strategy: position.strategy,
+        balance: m.balance,
+        equity: m.equity,
+        riskUsd,
+        riskPct,
+      });
       return NextResponse.json({ success: true, position });
     }
 
@@ -115,6 +137,23 @@ export async function POST(req: NextRequest) {
         pct < 100 ? `Manual Partial Close (${pct}%)` : "Manual Close"
       );
       await saveLocalDemoAccount(state);
+      if (closedTrade) {
+        const m = computeDemoAccountMetrics(state, midPrice);
+        const roiPct = m.balance > 0 ? (closedTrade.netPnl / Math.max(1, m.balance - closedTrade.netPnl)) * 100 : 0;
+        void notifyGoldTradeClosed({
+          accountMode: "Local Demo",
+          side: closedTrade.side,
+          lots: closedTrade.lots,
+          entryPrice: closedTrade.entryPrice,
+          exitPrice: closedTrade.exitPrice,
+          netPnl: closedTrade.netPnl,
+          roiPct,
+          balance: m.balance,
+          equity: m.equity,
+          strategy: closedTrade.strategy,
+          exitReason: closedTrade.exitReason,
+        });
+      }
       return NextResponse.json({ success: true, closedTrade });
     }
 

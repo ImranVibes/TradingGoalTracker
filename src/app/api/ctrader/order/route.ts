@@ -8,6 +8,7 @@ import {
   getValidAccessToken,
   placeCTraderMarketOrder,
 } from "@/lib/ctrader";
+import { notifyGoldTradeOpened } from "@/lib/goldTelegram";
 
 export const dynamic = "force-dynamic";
 
@@ -69,6 +70,36 @@ export async function POST(req: NextRequest) {
         takeProfitDistance: data.tpDistance,
         comment: data.comment || "GoldPortalManual",
       });
+      try {
+        const snap = await fetchAccountSnapshot(active.ctidTraderAccountId, active.isLive, accessToken);
+        const refPrice = snap.spot?.mid || 0;
+        const slPrice =
+          data.slDistance && refPrice > 0
+            ? data.side === "BUY"
+              ? refPrice - data.slDistance
+              : refPrice + data.slDistance
+            : undefined;
+        const tpPrice =
+          data.tpDistance && refPrice > 0
+            ? data.side === "BUY"
+              ? refPrice + data.tpDistance
+              : refPrice - data.tpDistance
+            : undefined;
+        const riskUsd = data.slDistance ? data.slDistance * data.lots * 100 : undefined;
+        void notifyGoldTradeOpened({
+          accountMode: active.isLive ? "cTrader LIVE" : "cTrader Demo",
+          side: data.side,
+          lots: data.lots,
+          entryPrice: refPrice,
+          stopLoss: slPrice,
+          takeProfit: tpPrice,
+          strategy: data.comment || "Manual",
+          balance: snap.balance,
+          equity: snap.equity,
+          riskUsd,
+          riskPct: riskUsd && snap.equity > 0 ? (riskUsd / snap.equity) * 100 : undefined,
+        });
+      } catch {}
       return NextResponse.json({ success: true, result: res.payload || res });
     }
 

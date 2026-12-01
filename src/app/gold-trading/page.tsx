@@ -26,7 +26,10 @@ import {
   FlaskConical,
   Award,
   Calendar,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
+import { playGoldSound, triggerBrowserNotification } from "@/lib/goldSound";
 import { GoldLiveChart } from "@/components/gold-portal/GoldLiveChart";
 import { GoldBottomDock, DockTabId } from "@/components/gold-portal/GoldBottomDock";
 import { InfoTooltip } from "@/components/gold-portal/InfoTooltip";
@@ -130,7 +133,18 @@ export default function GoldTradingPortalPage() {
   const [slDistance, setSlDistance] = useState<number>(3.5);
   const [tpDistance, setTpDistance] = useState<number>(6.5);
   const [orderBusy, setOrderBusy] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState(true);
   const [toast, setToast] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+
+  useEffect(() => {
+    try {
+      const savedSound = localStorage.getItem("gold_portal_sound");
+      if (savedSound === "false") setSoundEnabled(false);
+      if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "default") {
+        Notification.requestPermission().catch(() => {});
+      }
+    } catch {}
+  }, []);
 
   const showToast = useCallback((type: "ok" | "err", text: string) => {
     setToast({ type, text });
@@ -249,6 +263,8 @@ export default function GoldTradingPortalPage() {
         if (e.auditLog) setAuditLog(e.auditLog);
         if (e.autoActionMsg) {
           showToast("ok", e.autoActionMsg);
+          playGoldSound("open", soundEnabled);
+          triggerBrowserNotification("Gold Portal Auto-Trade", e.autoActionMsg);
         }
       }
     } catch {
@@ -416,7 +432,10 @@ export default function GoldTradingPortalPage() {
         });
         const data = await res.json();
         if (data.success) {
-          showToast("ok", `${side} ${lots} lots XAUUSD (cTrader) submitted!`);
+          const msg = `${side} ${lots} lots XAUUSD (cTrader) submitted!`;
+          showToast("ok", msg);
+          playGoldSound("open", soundEnabled);
+          triggerBrowserNotification("Trade Executed", msg);
           refreshPortal(selectedTf);
         } else {
           showToast("err", data.error || "Order rejected");
@@ -459,12 +478,12 @@ export default function GoldTradingPortalPage() {
         });
         const data = await res.json();
         if (data.success) {
-          showToast(
-            "ok",
-            isPending
-              ? `Placed ${orderType} ${side} ${lots} lots @ $${triggerPrice || liveBid} (Local Demo)`
-              : `${side} ${lots} lots XAUUSD filled on Local Demo!`
-          );
+          const msg = isPending
+            ? `Placed ${orderType} ${side} ${lots} lots @ $${triggerPrice || liveBid} (Local Demo)`
+            : `${side} ${lots} lots XAUUSD filled on Local Demo!`;
+          showToast("ok", msg);
+          playGoldSound("open", soundEnabled);
+          triggerBrowserNotification("Trade Placed", msg);
           refreshPortal(selectedTf);
         } else {
           showToast("err", data.error || "Local Demo order failed");
@@ -702,6 +721,25 @@ export default function GoldTradingPortalPage() {
               ))}
             </div>
           )}
+
+          <button
+            onClick={() => {
+              const next = !soundEnabled;
+              setSoundEnabled(next);
+              try {
+                localStorage.setItem("gold_portal_sound", String(next));
+              } catch {}
+              if (next) playGoldSound("signal", true);
+            }}
+            className={`p-1.5 rounded-lg border transition ${
+              soundEnabled
+                ? "bg-slate-900 border-slate-700 text-amber-300 hover:bg-slate-800"
+                : "bg-slate-900 border-slate-800 text-slate-500 hover:text-slate-300"
+            }`}
+            title={soundEnabled ? "Sound Notifications ON" : "Sound Notifications OFF"}
+          >
+            {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+          </button>
 
           <button
             onClick={handleKillSwitch}
