@@ -20,8 +20,14 @@ import {
   CheckCircle2,
   AlertTriangle,
   XCircle,
+  Layers,
+  Database,
 } from "lucide-react";
 import { GoldLiveChart } from "@/components/gold-portal/GoldLiveChart";
+import {
+  DEFAULT_INDICATOR_SETTINGS,
+  IndicatorSettings,
+} from "@/lib/goldIndicators";
 import type {
   CTraderAccountInfo,
   CTraderDeal,
@@ -87,6 +93,38 @@ export default function GoldTradingPortalPage() {
   const [jumpDate, setJumpDate] = useState<string>("");
   const [focusTimestamp, setFocusTimestamp] = useState<number | null>(null);
   const [selectedTf, setSelectedTf] = useState<"1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d">("5m");
+  const [indicators, setIndicators] = useState<IndicatorSettings>(DEFAULT_INDICATOR_SETTINGS);
+  const [showIndicatorsModal, setShowIndicatorsModal] = useState(false);
+  const [showProvidersModal, setShowProvidersModal] = useState(false);
+  const [providersList, setProvidersList] = useState<any[]>([]);
+
+  useEffect(() => {
+    try {
+      const savedInd = localStorage.getItem("gold_portal_indicators_v1");
+      if (savedInd) setIndicators({ ...DEFAULT_INDICATOR_SETTINGS, ...JSON.parse(savedInd) });
+    } catch {}
+  }, []);
+
+  const updateIndicators = (patch: Partial<IndicatorSettings>) => {
+    setIndicators((prev) => {
+      const next = { ...prev, ...patch };
+      try {
+        localStorage.setItem("gold_portal_indicators_v1", JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  };
+
+  const openProvidersModal = async () => {
+    setShowProvidersModal(true);
+    try {
+      const r = await fetch("/api/gold-portal/providers", { cache: "no-store" });
+      if (r.ok) {
+        const d = await r.json();
+        setProvidersList(d.providers || []);
+      }
+    } catch {}
+  };
 
   // Manual Order Ticket State
   const [orderLots, setOrderLots] = useState<number>(0.01);
@@ -644,6 +682,16 @@ export default function GoldTradingPortalPage() {
                   )}
                 </div>
 
+                <button
+                  onClick={() => setShowIndicatorsModal(true)}
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs text-amber-300 transition"
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>
+                    Indicators ({Object.values(indicators).filter((v: any) => v.enabled).length})
+                  </span>
+                </button>
+
                 <div className="flex rounded-lg bg-slate-900 border border-slate-800 p-0.5">
                   <button
                     onClick={() => setChartMode("engine")}
@@ -690,9 +738,16 @@ export default function GoldTradingPortalPage() {
                     </strong>
                   </span>
                 )}
-                <span>
-                  Source: <strong className="text-sky-300">{candleSource}</strong>
-                </span>
+                <button
+                  onClick={openProvidersModal}
+                  className="inline-flex items-center gap-1 hover:text-sky-200 transition"
+                  title="Inspect Gold Data Providers & Limits"
+                >
+                  <Database className="w-3 h-3 text-sky-400" />
+                  <span>
+                    Source: <strong className="text-sky-300 underline decoration-dotted">{candleSource}</strong>
+                  </span>
+                </button>
               </div>
               <div className="flex items-center gap-2">
                 {chartCandles.length < 10000 && hasMoreHistory && (
@@ -710,9 +765,9 @@ export default function GoldTradingPortalPage() {
             <GoldLiveChart
               candles={chartCandles.length > 0 ? chartCandles : candles}
               positions={positions}
-              vwap={telemetry?.vwap}
               mode={chartMode}
               timeframe={selectedTf}
+              indicators={indicators}
               hasMoreHistory={hasMoreHistory}
               loadingHistory={loadingHistory}
               onLoadMoreHistory={loadMoreHistory}
@@ -1247,6 +1302,162 @@ export default function GoldTradingPortalPage() {
           )}
         </div>
       </div>
+
+      {/* Indicators & Overlays Modal */}
+      {showIndicatorsModal && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-[#0b101b] border border-amber-500/30 rounded-2xl max-w-2xl w-full max-h-[85vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-amber-300">Chart Indicators & Liquidity Overlays</h3>
+                <p className="text-[11px] text-slate-400">
+                  Toggle indicators and adjust parameters. Keep only what you need for a clean chart.
+                </p>
+              </div>
+              <button
+                onClick={() => setShowIndicatorsModal(false)}
+                className="text-slate-400 hover:text-white text-sm px-2 py-1"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="p-5 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              {[
+                { key: "ema9", label: "EMA 9", hasPeriod: true },
+                { key: "ema21", label: "EMA 21", hasPeriod: true },
+                { key: "ema50", label: "EMA 50", hasPeriod: true },
+                { key: "ema200", label: "EMA 200", hasPeriod: true },
+                { key: "vwap", label: "Session VWAP" },
+                { key: "bollinger", label: "Bollinger Bands (20, 2)", hasPeriod: true },
+                { key: "volume", label: "Volume Histogram" },
+                { key: "rsi", label: "RSI Oscillator (Sub-pane)", hasPeriod: true },
+                { key: "macd", label: "MACD (Sub-pane)" },
+                { key: "atr", label: "ATR Volatility (Sub-pane)", hasPeriod: true },
+                { key: "prevDayHL", label: "Previous Day High & Low (PDH/PDL)" },
+                { key: "prevWeekHL", label: "Previous Week High & Low (PWH/PWL)" },
+                { key: "sessionHL", label: "Asian / London / NY Session H & L" },
+                { key: "supportResistance", label: "Support & Resistance Clusters" },
+                { key: "equalHL", label: "Equal Highs & Lows (BSL/SSL)" },
+                { key: "fvg", label: "Fair Value Gaps (FVG)" },
+                { key: "orderBlocks", label: "Order Blocks (OB)" },
+                { key: "liquiditySweeps", label: "Liquidity Sweep Markers" },
+              ].map((item) => {
+                const cfg: any = (indicators as any)[item.key];
+                return (
+                  <div
+                    key={item.key}
+                    className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 ${
+                      cfg.enabled
+                        ? "bg-amber-500/10 border-amber-500/30 text-white"
+                        : "bg-slate-900/60 border-slate-800 text-slate-400"
+                    }`}
+                  >
+                    <label className="flex items-center gap-2 cursor-pointer flex-1">
+                      <input
+                        type="checkbox"
+                        checked={cfg.enabled}
+                        onChange={(e) =>
+                          updateIndicators({
+                            [item.key]: { ...cfg, enabled: e.target.checked },
+                          } as any)
+                        }
+                        className="accent-amber-500"
+                      />
+                      <span>{item.label}</span>
+                    </label>
+                    {item.hasPeriod && (
+                      <input
+                        type="number"
+                        min={2}
+                        max={500}
+                        value={cfg.period}
+                        onChange={(e) =>
+                          updateIndicators({
+                            [item.key]: { ...cfg, period: Math.max(2, Number(e.target.value) || cfg.period) },
+                          } as any)
+                        }
+                        className="w-14 bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-[11px] font-mono text-amber-300"
+                      />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            <div className="px-5 py-3 border-t border-slate-800 flex items-center justify-between">
+              <button
+                onClick={() => updateIndicators(DEFAULT_INDICATOR_SETTINGS)}
+                className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-xs text-slate-300"
+              >
+                Reset to Clean Defaults
+              </button>
+              <button
+                onClick={() => setShowIndicatorsModal(false)}
+                className="px-4 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs"
+              >
+                Apply
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Gold Market Data Providers Modal */}
+      {showProvidersModal && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-[#0b101b] border border-sky-500/30 rounded-2xl max-w-2xl w-full max-h-[85vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-sky-300">Gold (XAUUSD) Data Providers & Free Limits</h3>
+                <p className="text-[11px] text-slate-400">
+                  Live diagnostics of historical & real-time data feeds without requiring cTrader approval.
+                </p>
+              </div>
+              <button
+                onClick={() => setShowProvidersModal(false)}
+                className="text-slate-400 hover:text-white text-sm px-2 py-1"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="p-5 overflow-y-auto space-y-3 text-xs">
+              {providersList.length === 0 ? (
+                <div className="text-center py-6 text-slate-500">Checking live provider endpoints...</div>
+              ) : (
+                providersList.map((p) => (
+                  <div key={p.id} className="p-3 rounded-xl bg-slate-900/70 border border-slate-800 space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-white">{p.name}</span>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
+                          p.status === "ACTIVE"
+                            ? "bg-emerald-500/20 text-emerald-300"
+                            : p.status === "AVAILABLE"
+                            ? "bg-sky-500/20 text-sky-300"
+                            : p.status === "PENDING_APPROVAL" || p.status === "NEEDS_KEY"
+                            ? "bg-amber-500/20 text-amber-300"
+                            : "bg-rose-500/20 text-rose-300"
+                        }`}
+                      >
+                        {p.status}
+                      </span>
+                    </div>
+                    <div className="text-slate-300">
+                      <span className="text-slate-500">Limits:</span> {p.freeLimits}
+                    </div>
+                    <div className="text-slate-300">
+                      <span className="text-slate-500">History:</span> {p.historicalDepth}
+                    </div>
+                    <div className="text-slate-300">
+                      <span className="text-slate-500">Real-time:</span> {p.realtimeSupport}
+                    </div>
+                    <div className="text-[11px] text-slate-400 pt-0.5">{p.note}</div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
