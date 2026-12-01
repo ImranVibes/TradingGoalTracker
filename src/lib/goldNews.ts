@@ -1,0 +1,275 @@
+import { getSettingValue, setSettingValue } from "./db";
+
+export type NewsImpactLevel = "VERY_HIGH" | "HIGH" | "MEDIUM" | "LOW";
+
+export interface GoldNewsRestrictions {
+  enabled: boolean;
+  veryHighMins: number; // default 45
+  highMins: number; // default 30
+  mediumMins: number; // default 15
+  lowMins: number; // default 5
+  blockUsdOnly: boolean;
+}
+
+export const DEFAULT_NEWS_RESTRICTIONS: GoldNewsRestrictions = {
+  enabled: true,
+  veryHighMins: 45,
+  highMins: 30,
+  mediumMins: 15,
+  lowMins: 5,
+  blockUsdOnly: false,
+};
+
+export const NEWS_RESTRICTIONS_KEY = "gold_news_restrictions_v1";
+
+export async function getNewsRestrictions(): Promise<GoldNewsRestrictions> {
+  const saved = await getSettingValue<Partial<GoldNewsRestrictions>>(NEWS_RESTRICTIONS_KEY);
+  return { ...DEFAULT_NEWS_RESTRICTIONS, ...(saved || {}) };
+}
+
+export async function saveNewsRestrictions(patch: Partial<GoldNewsRestrictions>): Promise<GoldNewsRestrictions> {
+  const cur = await getNewsRestrictions();
+  const next = { ...cur, ...patch };
+  await setSettingValue(NEWS_RESTRICTIONS_KEY, next);
+  return next;
+}
+
+export interface EconomicEventItem {
+  id: string;
+  title: string;
+  country: string;
+  impact: NewsImpactLevel;
+  rawImpact: string;
+  timestampMs: number;
+  bdtTime: string; // Bangladesh Time UTC+6
+  forecast: string;
+  previous: string;
+  source: string;
+  minutesUntil: number;
+}
+
+export interface MacroMarketSnapshot {
+  dxyPrice: number | null;
+  dxyChangePct: number | null;
+  us10yYield: number | null;
+  us10yChangePct: number | null;
+  macroNote: string;
+  updatedAt: number;
+}
+
+export interface NewsLockoutStatus {
+  isLocked: boolean;
+  reason: string | null;
+  activeEvent: EconomicEventItem | null;
+  nextHighEvent: EconomicEventItem | null;
+}
+
+let cachedCalendar: { events: EconomicEventItem[]; fetchedAt: number } | null = null;
+let cachedMacro: { data: MacroMarketSnapshot; fetchedAt: number } | null = null;
+
+function classifyImpact(title: string, rawImpact: string, country: string): NewsImpactLevel {
+  const t = title.toLowerCase();
+  const isUsd = country.toUpperCase() === "USD" || country.toUpperCase() === "ALL";
+  const veryHighKeywords = [
+    "fomc",
+    "federal funds",
+    "fed interest",
+    "non-farm",
+    "nonfarm",
+    "nfp",
+    "cpi",
+    "pce",
+    "unemployment rate",
+    "powell",
+    "gdp",
+  ];
+  if (isUsd && veryHighKeywords.some((k) => t.includes(k))) {
+    return "VERY_HIGH";
+  }
+  const r = rawImpact.toLowerCase();
+  if (r === "high") return "HIGH";
+  if (r === "medium") return "MEDIUM";
+  return "LOW";
+}
+
+export function formatBangladeshTime(ms: number): string {
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Dhaka",
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  }).format(new Date(ms));
+}
+
+export async function fetchEconomicCalendar(): Promise<{
+  events: EconomicEventItem[];
+  error: string | null;
+}> {
+  if (cachedCalendar && Date.now() - cachedCalendar.fetchedAt < 5 * 60 * 1000) {
+    return { events: cachedCalendar.events, error: null };
+  }
+
+  try {
+    const res = await fetch("https://nfs.faireconomy.media/ff_calendar_thisweek.json", {
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      return { events: cachedCalendar?.events || [], error: `Calendar HTTP ${res.status}` };
+    }
+    const raw = await res.json();
+    if (!Array.isArray(raw)) {
+      return { events: cachedCalendar?.events || [], error: "Unexpected calendar payload" };
+    }
+
+    const now = Date.now();
+    const events: EconomicEventItem[] = raw
+      .map((item: any, idx: number) => {
+        const ts = Date.parse(item.date || "");
+        if (!Number.isFinite(ts)) return null;
+        const country = String(item.country || "USD");
+        const title = String(item.title || "Economic Event");
+        const rawImpact = String(item.impact || "Low");
+        const impact = classifyImpact(title, rawImpact, country);
+        return {
+          id: `${ts}_${country}_${idx}`,
+          title,
+          country,
+          impact,
+          rawImpact,
+          timestampMs: ts,
+          bdtTime: `${formatBangladeshTime(ts)} (UTC+6)`,
+          forecast: String(item.forecast || "-"),
+          previous: String(item.previous || "-"),
+          source: "ForexFactory Weekly Feed",
+          minutesUntil: Math.round((ts - now) / 60000),
+        } as EconomicEventItem;
+      })
+      .filter((e): e is EconomicEventItem => e !== null)
+      .sort((a, b) => a.timestampMs - b.timestampMs);
+
+    cachedCalendar = { events, fetchedAt: Date.now() };
+    return { events, error: null };
+  } catch (err: any) {
+    return { events: cachedCalendar?.events || [], error: err?.message || "Calendar fetch failed" };
+  }
+}
+
+export async function fetchMacroMarketSnapshot(): Promise<MacroMarketSnapshot> {
+  if (cachedMacro && Date.now() - cachedMacro.fetchedAt < 3 * 60 * 1000) {
+    return cachedMacro.data;
+  }
+
+  let dxyPrice: number | null = null;
+  let dxyChangePct: number | null = null;
+  let us10yYield: number | null = null;
+  let us10yChangePct: number | null = null;
+
+  try {
+    const [rDxy, rTnx] = await Promise.all([
+      fetch("https://query1.finance.yahoo.com/v8/finance/chart/DX-Y.NYB?range=2d&interval=1h", {
+        headers: { "User-Agent": "Mozilla/5.0" },
+        cache: "no-store",
+      }),
+      fetch("https://query1.finance.yahoo.com/v8/finance/chart/%5ETNX?range=2d&interval=1h", {
+        headers: { "User-Agent": "Mozilla/5.0" },
+        cache: "no-store",
+      }),
+    ]);
+
+    if (rDxy.ok) {
+      const d = await rDxy.json();
+      const meta = d?.chart?.result?.[0]?.meta;
+      if (meta?.regularMarketPrice) {
+        dxyPrice = Number(meta.regularMarketPrice.toFixed(3));
+        const prev = Number(meta.chartPreviousClose || meta.previousClose || dxyPrice);
+        if (prev > 0) dxyChangePct = Number((((dxyPrice - prev) / prev) * 100).toFixed(2));
+      }
+    }
+
+    if (rTnx.ok) {
+      const d = await rTnx.json();
+      const meta = d?.chart?.result?.[0]?.meta;
+      if (meta?.regularMarketPrice) {
+        us10yYield = Number(meta.regularMarketPrice.toFixed(3));
+        const prev = Number(meta.chartPreviousClose || meta.previousClose || us10yYield);
+        if (prev > 0) us10yChangePct = Number((((us10yYield - prev) / prev) * 100).toFixed(2));
+      }
+    }
+  } catch {}
+
+  let macroNote = "DXY & US 10Y Treasury yields monitored live.";
+  if (dxyChangePct !== null && us10yChangePct !== null) {
+    if (dxyChangePct > 0.25 && us10yChangePct > 0.5) {
+      macroNote = "DXY & US 10Y Yields rising together — watch for Gold headwinds, verify actual XAU price reaction.";
+    } else if (dxyChangePct < -0.25 && us10yChangePct < -0.5) {
+      macroNote = "DXY & US 10Y Yields softening — supportive macro backdrop for Gold, confirm with structure.";
+    } else {
+      macroNote = "Mixed DXY / US 10Y yield flows — rely primarily on XAUUSD technical structure & liquidity.";
+    }
+  }
+
+  const data: MacroMarketSnapshot = {
+    dxyPrice,
+    dxyChangePct,
+    us10yYield,
+    us10yChangePct,
+    macroNote,
+    updatedAt: Date.now(),
+  };
+  cachedMacro = { data, fetchedAt: Date.now() };
+  return data;
+}
+
+export function evaluateNewsLockout(
+  events: EconomicEventItem[],
+  restrictions: GoldNewsRestrictions
+): NewsLockoutStatus {
+  const now = Date.now();
+  // Refresh minutesUntil relative to current time
+  const relevant = events
+    .map((e) => ({ ...e, minutesUntil: Math.round((e.timestampMs - now) / 60000) }))
+    .filter((e) => {
+      if (e.impact === "LOW") return true;
+      return e.country.toUpperCase() === "USD" || e.country.toUpperCase() === "ALL" || e.impact === "VERY_HIGH";
+    });
+
+  const nextHighEvent =
+    relevant.find(
+      (e) => (e.impact === "VERY_HIGH" || e.impact === "HIGH") && e.minutesUntil >= -60
+    ) || null;
+
+  if (!restrictions.enabled) {
+    return { isLocked: false, reason: null, activeEvent: null, nextHighEvent };
+  }
+
+  for (const ev of relevant) {
+    if (restrictions.blockUsdOnly && ev.country.toUpperCase() !== "USD" && ev.country.toUpperCase() !== "ALL") {
+      continue;
+    }
+    const windowMins =
+      ev.impact === "VERY_HIGH"
+        ? restrictions.veryHighMins
+        : ev.impact === "HIGH"
+        ? restrictions.highMins
+        : ev.impact === "MEDIUM"
+        ? restrictions.mediumMins
+        : restrictions.lowMins;
+
+    if (Math.abs(ev.minutesUntil) <= windowMins) {
+      const timing =
+        ev.minutesUntil >= 0
+          ? `in ${ev.minutesUntil}m`
+          : `${Math.abs(ev.minutesUntil)}m ago`;
+      return {
+        isLocked: true,
+        reason: `News Lockout (${ev.impact}): ${ev.title} (${ev.country}) ${timing} [±${windowMins}m window]`,
+        activeEvent: ev,
+        nextHighEvent,
+      };
+    }
+  }
+
+  return { isLocked: false, reason: null, activeEvent: null, nextHighEvent };
+}

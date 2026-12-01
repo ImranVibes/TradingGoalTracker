@@ -17,10 +17,23 @@ import {
   saveGoldEngineState,
   saveGoldPortalConfig,
 } from "@/lib/goldEngine";
+import {
+  evaluateNewsLockout,
+  fetchEconomicCalendar,
+  fetchMacroMarketSnapshot,
+  getNewsRestrictions,
+} from "@/lib/goldNews";
+import {
+  buildStrategyPerformanceSummary,
+  computeDemoAccountMetrics,
+  getLocalDemoAccount,
+  openLocalDemoMarketOrder,
+  processLocalDemoTick,
+  saveLocalDemoAccount,
+} from "@/lib/goldDemoAccount";
 
 export const dynamic = "force-dynamic";
 
-// Short-lived HTF candle cache to keep 4.5s polling fast
 const htfCache: Record<string, { candles: GoldCandle[]; fetchedAt: number }> = {};
 
 async function getCachedHtfCandles(tf: "1h" | "4h" | "1d", ttlMs: number): Promise<GoldCandle[]> {
@@ -58,24 +71,32 @@ export async function GET(req: NextRequest) {
           timeframe,
           240
         );
-      } catch {
-        // fallback below
-      }
+      } catch {}
     }
 
-    const [fallbackCandles, h1Candles, h4Candles, d1Candles] = await Promise.all([
-      candles.length === 0 ? fetchFallbackGoldCandles(timeframe, 240) : Promise.resolve([]),
-      getCachedHtfCandles("1h", 60 * 1000),
-      getCachedHtfCandles("4h", 3 * 60 * 1000),
-      getCachedHtfCandles("1d", 10 * 60 * 1000),
-    ]);
+    const [fallbackCandles, h1Candles, h4Candles, d1Candles, cal, macro, newsRestrictions, localDemo] =
+      await Promise.all([
+        candles.length === 0 ? fetchFallbackGoldCandles(timeframe, 240) : Promise.resolve([]),
+        getCachedHtfCandles("1h", 60 * 1000),
+        getCachedHtfCandles("4h", 3 * 60 * 1000),
+        getCachedHtfCandles("1d", 10 * 60 * 1000),
+        fetchEconomicCalendar(),
+        fetchMacroMarketSnapshot(),
+        getNewsRestrictions(),
+        getLocalDemoAccount(),
+      ]);
 
     if (candles.length === 0) {
       candles = fallbackCandles;
     }
 
-    const equity = snapshot?.equity || 100;
-    const livePrice = snapshot?.spot?.mid || candles[candles.length - 1]?.close;
+    const livePrice = snapshot?.spot?.mid || candles[candles.length - 1]?.close || 2650;
+    const isCTraderLive = Boolean(accessToken && active && snapshot);
+
+    // Always process Local Demo ticks (SL / TP1 / TP2 / TP3 / Break-Even / Trailing)
+    const demoPreMetrics = computeDemoAccountMetrics(localDemo, livePrice);
+    const equity = isCTraderLive ? snapshot!.equity : demoPreMetrics.equity;
+
     const analysis = analyzeGoldSignals({
       candles,
       h1Candles,
@@ -85,6 +106,24 @@ export async function GET(req: NextRequest) {
       equity,
       currentPrice: livePrice,
     });
+
+    const newsLockout = evaluateNewsLockout(cal.events, newsRestrictions);
+
+    // Tick local demo open positions & pending orders
+    const tickRes = processLocalDemoTick(localDemo, livePrice, analysis.overview.atr, {
+      autoBreakeven: config.autoBreakeven,
+      autoTrailingStop: config.autoTrailingStop,
+      partialTp1Pct: config.partialTp1Pct ?? 30,
+      partialTp2Pct: config.partialTp2Pct ?? 30,
+    });
+    for (const ev of tickRes.events) {
+      state.auditLog.unshift({
+        id: `demo_${Date.now()}_${Math.random()}`,
+        timestamp: Date.now(),
+        type: "SLTP_MANAGE",
+        message: `[Local Demo] ${ev}`,
+      });
+    }
 
     if (analysis.conflictSummary) {
       const lastAudit = state.auditLog[0];
@@ -98,9 +137,8 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    // Auto-manage open positions & execute top non-conflicted signal if FULL_AUTO is enabled
     let autoActionMsg: string | null = null;
-    if (config.mode === "FULL_AUTO" && accessToken && active && snapshot) {
+    if (config.mode === "FULL_AUTO") {
       const now = Date.now();
       const session = getCurrentTradingSession().session;
       const sessionAllowed =
@@ -109,80 +147,95 @@ export async function GET(req: NextRequest) {
         ((session === "NEW_YORK" || session === "NY_OVERLAP") && config.allowNySession) ||
         session === "OFF_HOURS";
 
-      // 1. Dynamic SL/TP management (Never widens SL beyond original stop!)
-      for (const pos of snapshot.positions) {
-        if (!pos.stopLoss || !livePrice) continue;
-        const origRiskDist = Math.abs(pos.entryPrice - pos.stopLoss);
-        if (origRiskDist <= 0.2) continue;
-        const favMove = pos.side === "BUY" ? livePrice - pos.entryPrice : pos.entryPrice - livePrice;
+      // cTrader SL/TP management if connected
+      if (isCTraderLive && snapshot) {
+        for (const pos of snapshot.positions) {
+          if (!pos.stopLoss || !livePrice) continue;
+          const origRiskDist = Math.abs(pos.entryPrice - pos.stopLoss);
+          if (origRiskDist <= 0.2) continue;
+          const favMove = pos.side === "BUY" ? livePrice - pos.entryPrice : pos.entryPrice - livePrice;
 
-        if (config.autoBreakeven && favMove >= origRiskDist * 1.0) {
-          const bePrice = Number((pos.side === "BUY" ? pos.entryPrice + 0.2 : pos.entryPrice - 0.2).toFixed(2));
-          const improves = pos.side === "BUY" ? pos.stopLoss < pos.entryPrice : pos.stopLoss > pos.entryPrice;
-          if (improves) {
-            try {
-              await amendCTraderPositionSLTP({
-                ctidTraderAccountId: active.ctidTraderAccountId,
-                isLive: active.isLive,
-                accessToken,
-                positionId: pos.positionId,
-                stopLoss: bePrice,
-                takeProfit: pos.takeProfit,
-              });
-              state.auditLog.unshift({
-                id: `be_${pos.positionId}_${now}`,
-                timestamp: now,
-                type: "SLTP_MANAGE",
-                message: `Moved #${pos.positionId} (${pos.side}) SL to Breakeven ($${bePrice}) at 1.0R.`,
-              });
-            } catch {}
+          if (config.autoBreakeven && favMove >= origRiskDist * 1.0) {
+            const bePrice = Number((pos.side === "BUY" ? pos.entryPrice + 0.2 : pos.entryPrice - 0.2).toFixed(2));
+            const improves = pos.side === "BUY" ? pos.stopLoss < pos.entryPrice : pos.stopLoss > pos.entryPrice;
+            if (improves) {
+              try {
+                await amendCTraderPositionSLTP({
+                  ctidTraderAccountId: active!.ctidTraderAccountId,
+                  isLive: active!.isLive,
+                  accessToken: accessToken!,
+                  positionId: pos.positionId,
+                  stopLoss: bePrice,
+                  takeProfit: pos.takeProfit,
+                });
+                state.auditLog.unshift({
+                  id: `be_${pos.positionId}_${now}`,
+                  timestamp: now,
+                  type: "SLTP_MANAGE",
+                  message: `Moved #${pos.positionId} (${pos.side}) SL to Breakeven ($${bePrice}) at 1.0R.`,
+                });
+              } catch {}
+            }
           }
-        }
 
-        if (config.autoTrailingStop && favMove >= origRiskDist * 1.5) {
-          const trailDist = Math.max(1.2, analysis.overview.atr * 1.3);
-          const targetSl = Number((pos.side === "BUY" ? livePrice - trailDist : livePrice + trailDist).toFixed(2));
-          // Strictly tighten SL only—never widen!
-          const improves = pos.side === "BUY" ? targetSl > pos.stopLoss + 0.3 : targetSl < pos.stopLoss - 0.3;
-          if (improves) {
-            try {
-              await amendCTraderPositionSLTP({
-                ctidTraderAccountId: active.ctidTraderAccountId,
-                isLive: active.isLive,
-                accessToken,
-                positionId: pos.positionId,
-                stopLoss: targetSl,
-                takeProfit: pos.takeProfit,
-              });
-              state.auditLog.unshift({
-                id: `tr_${pos.positionId}_${now}`,
-                timestamp: now,
-                type: "SLTP_MANAGE",
-                message: `Trailed #${pos.positionId} (${pos.side}) SL tighter to $${targetSl}.`,
-              });
-            } catch {}
+          if (config.autoTrailingStop && favMove >= origRiskDist * 1.5) {
+            const trailDist = Math.max(1.2, analysis.overview.atr * 1.3);
+            const targetSl = Number((pos.side === "BUY" ? livePrice - trailDist : livePrice + trailDist).toFixed(2));
+            const improves = pos.side === "BUY" ? targetSl > pos.stopLoss + 0.3 : targetSl < pos.stopLoss - 0.3;
+            if (improves) {
+              try {
+                await amendCTraderPositionSLTP({
+                  ctidTraderAccountId: active!.ctidTraderAccountId,
+                  isLive: active!.isLive,
+                  accessToken: accessToken!,
+                  positionId: pos.positionId,
+                  stopLoss: targetSl,
+                  takeProfit: pos.takeProfit,
+                });
+                state.auditLog.unshift({
+                  id: `tr_${pos.positionId}_${now}`,
+                  timestamp: now,
+                  type: "SLTP_MANAGE",
+                  message: `Trailed #${pos.positionId} (${pos.side}) SL tighter to $${targetSl}.`,
+                });
+              } catch {}
+            }
           }
         }
       }
 
-      // 2. Auto-Entry on top ACTIVE (non-filtered) signal
+      // Auto-Entry on top ACTIVE signal (works on cTrader if connected, OR Local Demo!)
       const topSignal = analysis.signals.find((s) => s.status === "ACTIVE");
       if (topSignal && topSignal.id !== state.lastSignalId) {
         const cooldownMs = config.cooldownMinutes * 60 * 1000;
-        const spread = snapshot.spot?.spread ?? 0.3;
+        const spread = isCTraderLive ? (snapshot?.spot?.spread ?? 0.3) : localDemo.settings.spreadUsd;
+        const openCount = isCTraderLive ? snapshot!.positions.length : localDemo.positions.length;
         const minLotRiskUsd = 0.01 * topSignal.slDistance * 100;
         const maxAllowedRiskUsd = equity * (config.riskPerTradePct / 100) * 1.5;
 
         let blockReason: string | null = null;
-        if (!sessionAllowed) blockReason = `Session (${session}) disabled in settings`;
-        else if (snapshot.positions.length >= config.maxOpenPositions)
+        if (newsLockout.isLocked) blockReason = newsLockout.reason;
+        else if (!sessionAllowed) blockReason = `Session (${session}) disabled in settings`;
+        else if (openCount >= config.maxOpenPositions)
           blockReason = `Max open positions (${config.maxOpenPositions}) reached`;
         else if (spread > config.maxSpreadUsd)
           blockReason = `Spread ($${spread.toFixed(2)}) > Max ($${config.maxSpreadUsd.toFixed(2)})`;
         else if (now - state.lastAutoOrderAt < cooldownMs)
           blockReason = `Cooldown active (${config.cooldownMinutes}m)`;
         else if (config.skipIfMinLotExceedsRisk && minLotRiskUsd > maxAllowedRiskUsd)
-          blockReason = `0.01 lot risk ($${minLotRiskUsd.toFixed(2)}) exceeds max risk cap ($${maxAllowedRiskUsd.toFixed(2)})`;
+          blockReason = `0.01 lot risk ($${minLotRiskUsd.toFixed(2)}) exceeds max risk cap`;
+        else if (!isCTraderLive) {
+          // Local Demo strict risk guards
+          if (demoPreMetrics.dailyPnl <= -(localDemo.balance * (config.maxDailyLossPct / 100))) {
+            blockReason = `Daily loss limit (${config.maxDailyLossPct}%) reached`;
+          } else if (demoPreMetrics.drawdownPct >= localDemo.settings.maxDrawdownPct) {
+            blockReason = `Max drawdown (${localDemo.settings.maxDrawdownPct}%) reached`;
+          } else if (demoPreMetrics.consecutiveLosses >= localDemo.settings.maxConsecutiveLosses) {
+            blockReason = `Max consecutive losses (${localDemo.settings.maxConsecutiveLosses}) reached`;
+          } else if (demoPreMetrics.marginUsagePct >= localDemo.settings.maxMarginUsagePct) {
+            blockReason = `Margin usage (${demoPreMetrics.marginUsagePct}%) exceeds cap`;
+          }
+        }
 
         if (blockReason) {
           topSignal.status = "BLOCKED_RISK";
@@ -193,12 +246,12 @@ export async function GET(req: NextRequest) {
             type: "RISK_GUARD",
             message: `Blocked ${topSignal.side} (${topSignal.strategyLabel}): ${blockReason}`,
           });
-        } else {
+        } else if (isCTraderLive) {
           try {
             await placeCTraderMarketOrder({
-              ctidTraderAccountId: active.ctidTraderAccountId,
-              isLive: active.isLive,
-              accessToken,
+              ctidTraderAccountId: active!.ctidTraderAccountId,
+              isLive: active!.isLive,
+              accessToken: accessToken!,
               side: topSignal.side,
               lots: topSignal.suggestedLots,
               stopLossDistance: topSignal.slDistance,
@@ -208,7 +261,7 @@ export async function GET(req: NextRequest) {
             topSignal.status = "EXECUTED";
             state.lastAutoOrderAt = now;
             state.lastSignalId = topSignal.id;
-            autoActionMsg = `Auto-executed ${topSignal.side} ${topSignal.suggestedLots} lots @ ~$${topSignal.entryPrice}`;
+            autoActionMsg = `Auto-executed (cTrader) ${topSignal.side} ${topSignal.suggestedLots} lots @ ~$${topSignal.entryPrice}`;
             state.auditLog.unshift({
               id: `ord_${now}`,
               timestamp: now,
@@ -220,9 +273,35 @@ export async function GET(req: NextRequest) {
               id: `err_${now}`,
               timestamp: now,
               type: "RISK_GUARD",
-              message: `Auto-order failed: ${err?.message || "Unknown error"}`,
+              message: `cTrader auto-order failed: ${err?.message || "Unknown error"}`,
             });
           }
+        } else {
+          // Execute on Persistent Local Demo Account
+          openLocalDemoMarketOrder(localDemo, {
+            side: topSignal.side,
+            lots: topSignal.suggestedLots,
+            midPrice: livePrice,
+            slDistance: topSignal.slDistance,
+            tpDistance: topSignal.tpDistance,
+            tp1: topSignal.tp1,
+            tp2: topSignal.tp2,
+            tp3: topSignal.tp3,
+            strategy: topSignal.strategyLabel,
+            marketCondition: analysis.overview.conditionLabel,
+            newsState: newsLockout.isLocked ? "Restricted" : "Clear",
+            reason: topSignal.reason,
+          });
+          topSignal.status = "EXECUTED";
+          state.lastAutoOrderAt = now;
+          state.lastSignalId = topSignal.id;
+          autoActionMsg = `Auto-executed (Local Demo) ${topSignal.side} ${topSignal.suggestedLots} lots @ ~$${livePrice.toFixed(2)}`;
+          state.auditLog.unshift({
+            id: `ord_${now}`,
+            timestamp: now,
+            type: "ORDER",
+            message: `${autoActionMsg} (${topSignal.strategyLabel}, ${topSignal.confidence}%)`,
+          });
         }
       }
     }
@@ -234,7 +313,11 @@ export async function GET(req: NextRequest) {
         state.signals = [...fresh, ...state.signals].slice(0, 40);
       }
     }
-    await saveGoldEngineState(state);
+
+    await Promise.all([saveGoldEngineState(state), saveLocalDemoAccount(localDemo)]);
+
+    const demoMetrics = computeDemoAccountMetrics(localDemo, livePrice);
+    const performance = buildStrategyPerformanceSummary(localDemo.closedTrades);
 
     return NextResponse.json({
       success: true,
@@ -242,8 +325,20 @@ export async function GET(req: NextRequest) {
       candles,
       overview: analysis.overview,
       conflictSummary: analysis.conflictSummary,
+      news: {
+        macro,
+        lockout: newsLockout,
+        restrictions: newsRestrictions,
+      },
+      localDemo: {
+        settings: localDemo.settings,
+        metrics: demoMetrics,
+        pendingOrders: localDemo.pendingOrders,
+        closedTrades: localDemo.closedTrades,
+        performance,
+      },
       telemetry: {
-        price: livePrice ? Number(livePrice.toFixed(2)) : 0,
+        price: Number(livePrice.toFixed(2)),
         atr: analysis.overview.atr,
         rsi: analysis.overview.rsi,
         vwap: analysis.overview.vwap,
