@@ -62,6 +62,16 @@ export interface SweepMarker {
   text: string;
 }
 
+export interface ChartZone {
+  id: string;
+  top: number;
+  bottom: number;
+  label: string;
+  fillColor: string;
+  borderColor: string;
+  category: "SR" | "FVG" | "OB" | "PD_EQ";
+}
+
 export function computeEmaLine(candles: GoldCandle[], period: number) {
   const out: { time: number; value: number }[] = [];
   if (candles.length === 0 || period < 1) return out;
@@ -200,10 +210,11 @@ export function computeAtrSeries(candles: GoldCandle[], period = 14) {
 export function computeChartPriceLevels(
   candles: GoldCandle[],
   settings: IndicatorSettings
-): { levels: PriceLevelLine[]; sweeps: SweepMarker[] } {
+): { levels: PriceLevelLine[]; sweeps: SweepMarker[]; zones: ChartZone[] } {
   const levels: PriceLevelLine[] = [];
   const sweeps: SweepMarker[] = [];
-  if (candles.length < 30) return { levels, sweeps };
+  const zones: ChartZone[] = [];
+  if (candles.length < 30) return { levels, sweeps, zones };
 
   const lastPrice = candles[candles.length - 1].close;
 
@@ -296,27 +307,34 @@ export function computeChartPriceLevels(
 
   if (settings.supportResistance.enabled) {
     const allPivots = [...swingHighs.map((s) => s.price), ...swingLows.map((s) => s.price)];
-    const clusters: { price: number; count: number }[] = [];
+    const clusters: { price: number; minP: number; maxP: number; count: number }[] = [];
     for (const p of allPivots) {
-      const match = clusters.find((cl) => Math.abs(cl.price - p) <= lastPrice * 0.0012);
+      const match = clusters.find((cl) => Math.abs(cl.price - p) <= lastPrice * 0.0014);
       if (match) {
         match.price = (match.price * match.count + p) / (match.count + 1);
+        match.minP = Math.min(match.minP, p);
+        match.maxP = Math.max(match.maxP, p);
         match.count += 1;
       } else {
-        clusters.push({ price: p, count: 1 });
+        clusters.push({ price: p, minP: p, maxP: p, count: 1 });
       }
     }
+    const zonePad = Math.max(0.9, lastPrice * 0.00045);
     clusters
       .filter((cl) => cl.count >= 2)
       .sort((a, b) => b.count - a.count)
       .slice(0, 6)
-      .forEach((cl) => {
+      .forEach((cl, idx) => {
         const isRes = cl.price >= lastPrice;
-        levels.push({
-          price: Number(cl.price.toFixed(2)),
-          label: `${isRes ? "RES" : "SUP"} (${cl.count}x)`,
-          color: isRes ? "#f43f5e" : "#22c55e",
-          style: "dashed",
+        const top = Number((Math.max(cl.maxP, cl.price) + zonePad).toFixed(2));
+        const bottom = Number((Math.min(cl.minP, cl.price) - zonePad).toFixed(2));
+        zones.push({
+          id: `sr_${idx}_${bottom}`,
+          top,
+          bottom,
+          label: `${isRes ? "Resistance Zone" : "Support Zone"} (${cl.count}x)`,
+          fillColor: isRes ? "rgba(244, 63, 94, 0.12)" : "rgba(16, 185, 129, 0.12)",
+          borderColor: isRes ? "rgba(244, 63, 94, 0.45)" : "rgba(16, 185, 129, 0.45)",
           category: "SR",
         });
       });
@@ -347,52 +365,82 @@ export function computeChartPriceLevels(
     }
   }
 
-  // 6. Fair Value Gaps (Unmitigated recent 3-candle gaps)
+  // 6. Fair Value Gaps (Unmitigated recent 3-candle shaded zones)
   if (settings.fvg.enabled) {
-    const fvgFound: PriceLevelLine[] = [];
-    for (let i = recentWindow.length - 2; i >= 2 && fvgFound.length < 4; i--) {
+    let fvgCount = 0;
+    for (let i = recentWindow.length - 2; i >= 2 && fvgCount < 4; i--) {
       const c1 = recentWindow[i - 2];
       const c3 = recentWindow[i];
       if (c3.low > c1.high + 0.5) {
-        const mid = Number(((c3.low + c1.high) / 2).toFixed(2));
         const mitigated = recentWindow.slice(i + 1).some((x) => x.low <= c1.high);
         if (!mitigated) {
-          fvgFound.push({ price: mid, label: "+FVG", color: "#34d399", style: "dotted", category: "FVG" });
+          zones.push({
+            id: `fvg_bull_${c3.time}`,
+            top: Number(c3.low.toFixed(2)),
+            bottom: Number(c1.high.toFixed(2)),
+            label: "+FVG (Discount)",
+            fillColor: "rgba(52, 211, 153, 0.14)",
+            borderColor: "rgba(52, 211, 153, 0.45)",
+            category: "FVG",
+          });
+          fvgCount++;
         }
       } else if (c3.high < c1.low - 0.5) {
-        const mid = Number(((c3.high + c1.low) / 2).toFixed(2));
         const mitigated = recentWindow.slice(i + 1).some((x) => x.high >= c1.low);
         if (!mitigated) {
-          fvgFound.push({ price: mid, label: "-FVG", color: "#fb7185", style: "dotted", category: "FVG" });
+          zones.push({
+            id: `fvg_bear_${c3.time}`,
+            top: Number(c1.low.toFixed(2)),
+            bottom: Number(c3.high.toFixed(2)),
+            label: "-FVG (Premium)",
+            fillColor: "rgba(251, 113, 133, 0.14)",
+            borderColor: "rgba(251, 113, 133, 0.45)",
+            category: "FVG",
+          });
+          fvgCount++;
         }
       }
     }
-    levels.push(...fvgFound);
   }
 
-  // 7. Order Blocks (Recent opposing candle before strong displacement)
+  // 7. Order Blocks (SMC shaded OB zones)
   if (settings.orderBlocks.enabled) {
-    const obs: PriceLevelLine[] = [];
-    for (let i = recentWindow.length - 4; i >= 2 && obs.length < 4; i--) {
+    let obCount = 0;
+    for (let i = recentWindow.length - 4; i >= 2 && obCount < 4; i--) {
       const c = recentWindow[i];
       const next = recentWindow[i + 1];
       const bodyNext = Math.abs(next.close - next.open);
       const bodyCur = Math.abs(c.close - c.open);
       if (c.close < c.open && next.close > next.open && bodyNext > bodyCur * 2.0) {
-        const mid = Number(((c.open + c.close) / 2).toFixed(2));
         const broken = recentWindow.slice(i + 2).some((x) => x.close < c.low);
         if (!broken) {
-          obs.push({ price: mid, label: "Bull OB", color: "#2dd4bf", style: "dashed", category: "OB" });
+          zones.push({
+            id: `ob_bull_${c.time}`,
+            top: Number(c.high.toFixed(2)),
+            bottom: Number(c.low.toFixed(2)),
+            label: "Bullish OB",
+            fillColor: "rgba(45, 212, 191, 0.14)",
+            borderColor: "rgba(45, 212, 191, 0.5)",
+            category: "OB",
+          });
+          obCount++;
         }
       } else if (c.close > c.open && next.close < next.open && bodyNext > bodyCur * 2.0) {
-        const mid = Number(((c.open + c.close) / 2).toFixed(2));
         const broken = recentWindow.slice(i + 2).some((x) => x.close > c.high);
         if (!broken) {
-          obs.push({ price: mid, label: "Bear OB", color: "#f472b6", style: "dashed", category: "OB" });
+          zones.push({
+            id: `ob_bear_${c.time}`,
+            top: Number(c.high.toFixed(2)),
+            bottom: Number(c.low.toFixed(2)),
+            label: "Bearish OB",
+            fillColor: "rgba(244, 114, 182, 0.14)",
+            borderColor: "rgba(244, 114, 182, 0.5)",
+            category: "OB",
+          });
+          obCount++;
         }
       }
     }
-    levels.push(...obs);
   }
 
   // 8. Liquidity Sweep Markers
@@ -432,5 +480,5 @@ export function computeChartPriceLevels(
     }
   }
 
-  return { levels: dedupedLevels.slice(0, 10), sweeps: sweeps.slice(-12) };
+  return { levels: dedupedLevels.slice(0, 10), sweeps: sweeps.slice(-12), zones };
 }

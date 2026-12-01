@@ -626,12 +626,12 @@ export function analyzeGoldSignals(params: {
     }
   }
 
-  // 3. EMA 50/100 + 200 Trend Cross (Aligned with ADX >= 22 & orderflow)
+  // 3. EMA 50/100 + 200 Trend Cross (5m/1H/4H optimized — skipped on 15m where crosses lag)
   const ema100Arr = calcEMA(closes, Math.min(100, closes.length));
   const ema100 = ema100Arr[ema100Arr.length - 1];
   const ema100Prev = ema100Arr[ema100Arr.length - 2];
   const ema50Prev = ema50Arr[ema50Arr.length - 2];
-  if (adx >= 22 && cLast.close > ema200 && ema50Prev <= ema100Prev && ema50 > ema100 && buyPressure >= 0.6) {
+  if (config.timeframe !== "15m" && adx >= 22 && cLast.close > ema200 && ema50Prev <= ema100Prev && ema50 > ema100 && buyPressure >= 0.6) {
     addCandidate(
       "EMA_CROSS_200",
       "EMA 50/100 + 200 Trend Cross",
@@ -641,7 +641,7 @@ export function analyzeGoldSignals(params: {
       true,
       false
     );
-  } else if (adx >= 22 && cLast.close < ema200 && ema50Prev >= ema100Prev && ema50 < ema100 && sellPressure >= 0.6) {
+  } else if (config.timeframe !== "15m" && adx >= 22 && cLast.close < ema200 && ema50Prev >= ema100Prev && ema50 < ema100 && sellPressure >= 0.6) {
     addCandidate(
       "EMA_CROSS_200",
       "EMA 50/100 + 200 Trend Cross",
@@ -651,6 +651,42 @@ export function analyzeGoldSignals(params: {
       true,
       false
     );
+  }
+
+  // 5. ICT Killzone + OTE / Premium-Discount Equilibrium (SMC)
+  const inKillzone = (barHourUtc >= 7 && barHourUtc <= 10) || (barHourUtc >= 12 && barHourUtc <= 15);
+  if (inKillzone) {
+    const dealWindow = confirmedCandles.slice(-36);
+    const dealHigh = Math.max(...dealWindow.map((c) => c.high));
+    const dealLow = Math.min(...dealWindow.map((c) => c.low));
+    const dealRange = Math.max(1.5, dealHigh - dealLow);
+    const fibPos = (cLast.close - dealLow) / dealRange; // <0.5 = Discount, >0.5 = Premium; OTE = 0.21-0.38 (buy) / 0.62-0.79 (sell)
+    const bullMss = cLast.close > cPrev.high && cLast.close > ema21 && buyPressure >= 0.64;
+    const bearMss = cLast.close < cPrev.low && cLast.close < ema21 && sellPressure >= 0.64;
+
+    if (fibPos >= 0.15 && fibPos <= 0.42 && bullMss && volRatio >= 1.05) {
+      addCandidate(
+        "ICT_OTE_KILLZONE",
+        "ICT Killzone + OTE / Discount",
+        "BUY",
+        75,
+        `ICT Killzone Discount OTE (${(fibPos * 100).toFixed(0)}% of range) + Bullish MSS & orderflow.`,
+        false,
+        false,
+        true
+      );
+    } else if (fibPos >= 0.58 && fibPos <= 0.85 && bearMss && volRatio >= 1.05) {
+      addCandidate(
+        "ICT_OTE_KILLZONE",
+        "ICT Killzone + OTE / Discount",
+        "SELL",
+        75,
+        `ICT Killzone Premium OTE (${(fibPos * 100).toFixed(0)}% of range) + Bearish MSS & orderflow.`,
+        false,
+        false,
+        true
+      );
+    }
   }
 
   // 4. Asia 00-07 London Breakout (Works on both 5m & 15m during 07-14 UTC)

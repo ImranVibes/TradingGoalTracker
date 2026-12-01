@@ -2,12 +2,13 @@ export type GoldStrategyId =
   | "LIQUIDITY_FVG"
   | "SESSION_TRADING"
   | "ASIAN_LONDON_BREAKOUT"
-  | "EMA_CROSS_200";
+  | "EMA_CROSS_200"
+  | "ICT_OTE_KILLZONE";
 
 export const ALL_GOLD_STRATEGIES: {
   id: GoldStrategyId;
   name: string;
-  category: "Trend" | "Breakout" | "Liquidity";
+  category: "Trend" | "Breakout" | "Liquidity" | "ICT / SMC";
   desc: string;
 }[] = [
   {
@@ -15,6 +16,12 @@ export const ALL_GOLD_STRATEGIES: {
     name: "Liquidity Sweep + FVG",
     category: "Liquidity",
     desc: "High-conviction sweep rejection + Fair Value Gap displacement + orderflow confirmation",
+  },
+  {
+    id: "ICT_OTE_KILLZONE",
+    name: "ICT Killzone + OTE / Discount",
+    category: "ICT / SMC",
+    desc: "Trades London/NY Killzone MSS & FVG/OB retracements inside Premium/Discount OTE (0.618-0.786)",
   },
   {
     id: "SESSION_TRADING",
@@ -32,6 +39,6 @@ export const ALL_GOLD_STRATEGIES: {
     id: "EMA_CROSS_200",
     name: "EMA 50/100 + 200 Trend Cross",
     category: "Trend",
-    desc: "Institutional EMA 50/100 crossover aligned with EMA 200 & ADX trend filter",
+    desc: "Institutional EMA 50/100 crossover aligned with EMA 200 (5m/1H/4H optimized)",
   },
 ];
