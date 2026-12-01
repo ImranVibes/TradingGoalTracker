@@ -56,7 +56,8 @@ interface GoldBottomDockProps {
   btLoading: boolean;
   btResult: any;
   btComparisons: any[];
-  onRunBacktest: (mode: "combined" | "compare_all") => void;
+  btSuite: any[];
+  onRunBacktest: (mode: "combined" | "compare_all" | "compare_suite") => void;
 }
 
 export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
@@ -85,6 +86,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
   btLoading,
   btResult,
   btComparisons,
+  btSuite,
   onRunBacktest,
 }) => {
   const [expandedSignalId, setExpandedSignalId] = useState<string | null>(null);
@@ -672,7 +674,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                   <option value={8000}>8,000 bars</option>
                 </select>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <button
                   onClick={() => onRunBacktest("combined")}
                   disabled={btLoading}
@@ -686,6 +688,14 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                   className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 font-semibold text-xs transition"
                 >
                   Compare All {ALL_GOLD_STRATEGIES.length}
+                </button>
+                <button
+                  onClick={() => onRunBacktest("compare_suite")}
+                  disabled={btLoading}
+                  className="px-3.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 font-semibold text-xs transition"
+                  title="Test all strategies across 2,500, 4,500, and 8,000 bars in one click"
+                >
+                  {btLoading ? "Running..." : "1-Click Suite (2.5k + 4.5k + 8k)"}
                 </button>
               </div>
             </div>
@@ -756,6 +766,55 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                     ))}
                   </tbody>
                 </table>
+              </div>
+            )}
+
+            {btSuite && btSuite.length > 0 && (
+              <div className="space-y-4">
+                {btSuite.map((block: any) => (
+                  <div key={block.barCount} className="p-3 rounded-xl bg-slate-900/60 border border-slate-800 space-y-2">
+                    <div className="flex items-center justify-between text-xs font-mono">
+                      <span className="font-bold text-amber-300">
+                        {btTimeframe.toUpperCase()} • {block.barCount.toLocaleString()} Bars
+                      </span>
+                      <span className="text-slate-400">
+                        {block.fromDate} → {block.toDate}
+                      </span>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs font-mono">
+                        <thead>
+                          <tr className="text-slate-400 border-b border-slate-800 text-left">
+                            <th className="py-1.5 pr-3">Strategy</th>
+                            <th className="py-1.5 pr-3">Trades</th>
+                            <th className="py-1.5 pr-3">Win%</th>
+                            <th className="py-1.5 pr-3">Net PnL</th>
+                            <th className="py-1.5 pr-3">PF</th>
+                            <th className="py-1.5 pr-3">MaxDD</th>
+                            <th className="py-1.5 text-right">OOS Net</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(block.comparisons || []).map((c: any) => (
+                            <tr key={c.id} className="border-b border-slate-800/50">
+                              <td className="py-1.5 pr-3 font-sans font-medium text-white">{c.name}</td>
+                              <td className="py-1.5 pr-3">{c.overall.totalTrades}</td>
+                              <td className="py-1.5 pr-3">{c.overall.winRate}%</td>
+                              <td className={`py-1.5 pr-3 font-bold ${c.overall.netProfit >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                                ${c.overall.netProfit}
+                              </td>
+                              <td className="py-1.5 pr-3">{c.overall.profitFactor}</td>
+                              <td className="py-1.5 pr-3 text-rose-300">{c.overall.maxDrawdownPct}%</td>
+                              <td className={`py-1.5 text-right font-bold ${c.outOfSample.netProfit >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                                ${c.outOfSample.netProfit}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
           </div>

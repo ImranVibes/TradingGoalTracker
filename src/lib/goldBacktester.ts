@@ -208,8 +208,12 @@ export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): 
     entryPrice: number;
     stopLoss: number;
     origRiskDist: number;
-    takeProfit: number;
+    tp1: number;
+    tp2: number;
+    tp1Hit: boolean;
     lots: number;
+    remainingLots: number;
+    realizedPartialPnl: number;
     riskUsd: number;
     movedBe: boolean;
     split: "TRAIN" | "VALIDATION" | "OUT_OF_SAMPLE";
@@ -223,61 +227,88 @@ export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): 
     const split: "TRAIN" | "VALIDATION" | "OUT_OF_SAMPLE" =
       i < trainEnd ? "TRAIN" : i < valEnd ? "VALIDATION" : "OUT_OF_SAMPLE";
 
-    // 1. Check exit on open position using conservative intra-bar SL-first rule + BE/Trailing
+    // 1. Check exit on open position using conservative intra-bar SL-first rule + TP1 partial (50%) + BE/Trailing
     if (openPos) {
-      let exitPrice: number | null = null;
+      let fullExitPrice: number | null = null;
       let exitReason = "";
 
       if (openPos.side === "BUY") {
         const hitSl = bar.low - halfSpread <= openPos.stopLoss;
-        const hitTp = bar.high - halfSpread >= openPos.takeProfit;
+        const hitTp1 = !openPos.tp1Hit && bar.high - halfSpread >= openPos.tp1;
+        const hitTp2 = bar.high - halfSpread >= openPos.tp2;
+
         if (hitSl) {
-          exitPrice = openPos.stopLoss - params.slippageUsd;
-          exitReason = openPos.movedBe ? "Trailing / BE Stop" : "Stop Loss";
-        } else if (hitTp) {
-          exitPrice = openPos.takeProfit;
-          exitReason = "Take Profit";
+          fullExitPrice = openPos.stopLoss - params.slippageUsd;
+          exitReason = openPos.movedBe ? "Breakeven / Trail" : "Stop Loss";
         } else {
-          // Simulate Break-Even at 1.0R & Trailing at 1.5R after bar close (strictly tighten)
-          const favMove = bar.close - halfSpread - openPos.entryPrice;
-          if (favMove >= openPos.origRiskDist * 1.0 && !openPos.movedBe) {
-            openPos.stopLoss = Number((openPos.entryPrice + 0.2).toFixed(2));
+          if (hitTp1 && openPos.remainingLots >= 0.02) {
+            const partLots = Number((openPos.remainingLots * 0.5).toFixed(2));
+            const partGross = (openPos.tp1 - openPos.entryPrice) * partLots * 100;
+            const partComm = params.commissionPerLot * partLots;
+            openPos.realizedPartialPnl += partGross - partComm;
+            openPos.remainingLots = Number((openPos.remainingLots - partLots).toFixed(2));
+            openPos.tp1Hit = true;
+            openPos.stopLoss = Number((openPos.entryPrice + 0.25).toFixed(2));
             openPos.movedBe = true;
           }
-          if (favMove >= openPos.origRiskDist * 1.5) {
-            const trail = Number((bar.close - openPos.origRiskDist * 0.85).toFixed(2));
-            if (trail > openPos.stopLoss) openPos.stopLoss = trail;
+          if (hitTp2) {
+            fullExitPrice = openPos.tp2;
+            exitReason = "TP2 Target";
+          } else {
+            const favMove = bar.close - halfSpread - openPos.entryPrice;
+            if (favMove >= openPos.origRiskDist * 0.85 && !openPos.movedBe) {
+              openPos.stopLoss = Number((openPos.entryPrice + 0.25).toFixed(2));
+              openPos.movedBe = true;
+            }
+            if (favMove >= openPos.origRiskDist * 1.25) {
+              const trail = Number((bar.close - openPos.origRiskDist * 0.65).toFixed(2));
+              if (trail > openPos.stopLoss) openPos.stopLoss = trail;
+            }
           }
         }
       } else {
         const hitSl = bar.high + halfSpread >= openPos.stopLoss;
-        const hitTp = bar.low + halfSpread <= openPos.takeProfit;
+        const hitTp1 = !openPos.tp1Hit && bar.low + halfSpread <= openPos.tp1;
+        const hitTp2 = bar.low + halfSpread <= openPos.tp2;
+
         if (hitSl) {
-          exitPrice = openPos.stopLoss + params.slippageUsd;
-          exitReason = openPos.movedBe ? "Trailing / BE Stop" : "Stop Loss";
-        } else if (hitTp) {
-          exitPrice = openPos.takeProfit;
-          exitReason = "Take Profit";
+          fullExitPrice = openPos.stopLoss + params.slippageUsd;
+          exitReason = openPos.movedBe ? "Breakeven / Trail" : "Stop Loss";
         } else {
-          const favMove = openPos.entryPrice - (bar.close + halfSpread);
-          if (favMove >= openPos.origRiskDist * 1.0 && !openPos.movedBe) {
-            openPos.stopLoss = Number((openPos.entryPrice - 0.2).toFixed(2));
+          if (hitTp1 && openPos.remainingLots >= 0.02) {
+            const partLots = Number((openPos.remainingLots * 0.5).toFixed(2));
+            const partGross = (openPos.entryPrice - openPos.tp1) * partLots * 100;
+            const partComm = params.commissionPerLot * partLots;
+            openPos.realizedPartialPnl += partGross - partComm;
+            openPos.remainingLots = Number((openPos.remainingLots - partLots).toFixed(2));
+            openPos.tp1Hit = true;
+            openPos.stopLoss = Number((openPos.entryPrice - 0.25).toFixed(2));
             openPos.movedBe = true;
           }
-          if (favMove >= openPos.origRiskDist * 1.5) {
-            const trail = Number((bar.close + openPos.origRiskDist * 0.85).toFixed(2));
-            if (trail < openPos.stopLoss) openPos.stopLoss = trail;
+          if (hitTp2) {
+            fullExitPrice = openPos.tp2;
+            exitReason = "TP2 Target";
+          } else {
+            const favMove = openPos.entryPrice - (bar.close + halfSpread);
+            if (favMove >= openPos.origRiskDist * 0.85 && !openPos.movedBe) {
+              openPos.stopLoss = Number((openPos.entryPrice - 0.25).toFixed(2));
+              openPos.movedBe = true;
+            }
+            if (favMove >= openPos.origRiskDist * 1.25) {
+              const trail = Number((bar.close + openPos.origRiskDist * 0.65).toFixed(2));
+              if (trail < openPos.stopLoss) openPos.stopLoss = trail;
+            }
           }
         }
       }
 
-      if (exitPrice !== null) {
+      if (fullExitPrice !== null) {
         const gross =
-          (openPos.side === "BUY" ? exitPrice - openPos.entryPrice : openPos.entryPrice - exitPrice) *
-          openPos.lots *
+          (openPos.side === "BUY" ? fullExitPrice - openPos.entryPrice : openPos.entryPrice - fullExitPrice) *
+          openPos.remainingLots *
           100;
-        const comm = params.commissionPerLot * openPos.lots;
-        const netPnl = Number((gross - comm).toFixed(2));
+        const comm = params.commissionPerLot * openPos.remainingLots;
+        const netPnl = Number((openPos.realizedPartialPnl + gross - comm).toFixed(2));
         equity = Number((equity + netPnl).toFixed(2));
 
         trades.push({
@@ -286,7 +317,7 @@ export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): 
           entryTime: openPos.entryTime,
           exitTime: bar.time,
           entryPrice: openPos.entryPrice,
-          exitPrice: Number(exitPrice.toFixed(2)),
+          exitPrice: Number(fullExitPrice.toFixed(2)),
           lots: openPos.lots,
           netPnl,
           rMultiple: openPos.riskUsd > 0 ? Number((netPnl / openPos.riskUsd).toFixed(2)) : 0,
@@ -297,13 +328,13 @@ export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): 
       }
     }
 
-    // 2. Evaluate new signal strictly on closed history `0..i` (where analyzeGoldSignals slices `0..-1` internally)
-    if (!openPos && i + 1 < n && equity > 10) {
+    // 2. Evaluate new signal strictly on closed history `0..i` (do NOT halt early on small $20 balance!)
+    if (!openPos && i + 1 < n) {
       const windowSlice = candles.slice(Math.max(0, i - 140), i + 1);
       const res = analyzeGoldSignals({
         candles: windowSlice,
         config: cfg,
-        equity,
+        equity: Math.max(100, equity),
         currentPrice: bar.close,
       });
 
@@ -319,8 +350,11 @@ export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): 
         const sl = Number(
           (sig.side === "BUY" ? fillPrice - sig.slDistance : fillPrice + sig.slDistance).toFixed(2)
         );
-        const tp = Number(
-          (sig.side === "BUY" ? fillPrice + sig.tpDistance : fillPrice - sig.tpDistance).toFixed(2)
+        const tp1 = Number(
+          (sig.side === "BUY" ? fillPrice + sig.slDistance * 0.9 : fillPrice - sig.slDistance * 0.9).toFixed(2)
+        );
+        const tp2 = Number(
+          (sig.side === "BUY" ? fillPrice + sig.slDistance * 1.5 : fillPrice - sig.slDistance * 1.5).toFixed(2)
         );
 
         openPos = {
@@ -330,8 +364,12 @@ export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): 
           entryPrice: fillPrice,
           stopLoss: sl,
           origRiskDist: sig.slDistance,
-          takeProfit: tp,
+          tp1,
+          tp2,
+          tp1Hit: false,
           lots: sig.suggestedLots,
+          remainingLots: sig.suggestedLots,
+          realizedPartialPnl: 0,
           riskUsd: sig.estimatedRiskUsd,
           movedBe: false,
           split,

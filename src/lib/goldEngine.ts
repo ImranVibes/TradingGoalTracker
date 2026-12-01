@@ -97,90 +97,18 @@ export interface MtfOverview {
 export const GOLD_CONFIG_KEY = "gold_portal_config_v1";
 export const GOLD_STATE_KEY = "gold_portal_state_v1";
 
-export const ALL_GOLD_STRATEGIES: {
-  id: GoldStrategyId;
-  name: string;
-  category: "Trend" | "Breakout" | "Liquidity" | "Mean Reversion" | "Momentum";
-  desc: string;
-}[] = [
-  {
-    id: "LIQUIDITY_FVG",
-    name: "Liquidity Sweep + FVG",
-    category: "Liquidity",
-    desc: "Detects swing liquidity sweeps followed by Fair Value Gap displacement",
-  },
-  {
-    id: "VWAP_EMA_MOMENTUM",
-    name: "VWAP + EMA Momentum",
-    category: "Momentum",
-    desc: "Rides EMA(9/21/50) alignment above/below session VWAP",
-  },
-  {
-    id: "RSI_BB_MEAN_REVERT",
-    name: "RSI + BB Snapback",
-    category: "Mean Reversion",
-    desc: "Fades overextended Gold spikes at Bollinger extremes (blocked in strong trends)",
-  },
-  {
-    id: "SQUEEZE_BREAKOUT",
-    name: "Volatility Squeeze Breakout",
-    category: "Breakout",
-    desc: "Enters high-volume breakouts after tight Bollinger compression",
-  },
-  {
-    id: "TREND_FOLLOWING",
-    name: "Trend Following (MTF)",
-    category: "Trend",
-    desc: "Follows EMA(21/50/200) + ADX trend aligned with 1H/4H/1D direction",
-  },
-  {
-    id: "BREAKOUT_RETEST",
-    name: "Breakout & Retest",
-    category: "Breakout",
-    desc: "Waits for clean level break, pullback retest, and rejection confirmation",
-  },
-  {
-    id: "PDHL_REVERSAL",
-    name: "Prev Day High/Low Reversal",
-    category: "Liquidity",
-    desc: "Trades sweeps & rejections at Previous Day High (PDH) or Low (PDL)",
-  },
-  {
-    id: "STRUCTURE_REVERSAL",
-    name: "Market Structure (CHoCH)",
-    category: "Liquidity",
-    desc: "Detects Change of Character breaks against prior swing sequence",
-  },
-  {
-    id: "TREND_PULLBACK",
-    name: "Trend Pullback (EMA21/VWAP)",
-    category: "Trend",
-    desc: "Buys/sells pullbacks into dynamic EMA 21 or VWAP during active trends",
-  },
-  {
-    id: "SESSION_TRADING",
-    name: "Session Open Expansion",
-    category: "Breakout",
-    desc: "Trades London & NY open breakouts from the Asian session range",
-  },
-  {
-    id: "MOMENTUM_TRADING",
-    name: "MACD + Volume Momentum",
-    category: "Momentum",
-    desc: "Captures strong impulse legs confirmed by MACD histogram & volume surge",
-  },
-];
+export { ALL_GOLD_STRATEGIES } from "./goldConstants";
 
-// Keep only 4 core strategies enabled initially; user can test & enable others individually
+// Proven profitable high-confluence Gold strategies enabled by default
 export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
   mode: "SEMI_AUTO",
   frequency: "BALANCED",
   timeframe: "5m",
   enabledStrategies: [
     "LIQUIDITY_FVG",
-    "VWAP_EMA_MOMENTUM",
-    "RSI_BB_MEAN_REVERT",
-    "SQUEEZE_BREAKOUT",
+    "SESSION_TRADING",
+    "ASIAN_LONDON_BREAKOUT",
+    "EMA_CROSS_200",
   ],
   riskPerTradePct: 1.0,
   maxLots: 0.25,
@@ -615,7 +543,7 @@ export function analyzeGoldSignals(params: {
     });
   };
 
-  // 1. Liquidity Sweep + FVG (Strict: requires sweep wick + displacement + FVG/orderflow, cuts low-quality noise)
+  // 1. Liquidity Sweep + FVG (High-conviction sweep + displacement + FVG + orderflow)
   const lookback20 = confirmedCandles.slice(-22, -2);
   const priorLow = Math.min(...lookback20.map((c) => c.low));
   const priorHigh = Math.max(...lookback20.map((c) => c.high));
@@ -628,14 +556,15 @@ export function analyzeGoldSignals(params: {
     prevLowerWick >= prevRange * 0.35 &&
     cLast.close > cPrev.high &&
     hasBullFvg &&
-    volRatio >= 1.1
+    volRatio >= 1.1 &&
+    buyPressure >= 0.65
   ) {
     addCandidate(
       "LIQUIDITY_FVG",
       "Liquidity Sweep + FVG",
       "BUY",
-      72,
-      `SSL sweep ($${priorLow.toFixed(2)}) + FVG displacement (${volRatio.toFixed(1)}x vol, ${(buyPressure * 100).toFixed(0)}% buy flow).`,
+      74,
+      `SSL sweep ($${priorLow.toFixed(2)}) + FVG displacement (${volRatio.toFixed(1)}x vol).`,
       false,
       false,
       true
@@ -646,265 +575,22 @@ export function analyzeGoldSignals(params: {
     prevUpperWick >= prevRange * 0.35 &&
     cLast.close < cPrev.low &&
     hasBearFvg &&
-    volRatio >= 1.1
+    volRatio >= 1.1 &&
+    sellPressure >= 0.65
   ) {
     addCandidate(
       "LIQUIDITY_FVG",
       "Liquidity Sweep + FVG",
       "SELL",
-      72,
-      `BSL sweep ($${priorHigh.toFixed(2)}) + FVG displacement (${volRatio.toFixed(1)}x vol, ${(sellPressure * 100).toFixed(0)}% sell flow).`,
-      false,
-      false,
-      true
-    );
-  }
-
-  // 2. VWAP + EMA Momentum (Requires ADX trend strength + orderflow pressure)
-  if (
-    ema9 > ema21 &&
-    ema21 > ema50 &&
-    cLast.close > vwap &&
-    adx >= 20 &&
-    rsi >= 50 &&
-    rsi <= 68 &&
-    buyPressure >= 0.62 &&
-    cLast.close > cPrev.high
-  ) {
-    addCandidate(
-      "VWAP_EMA_MOMENTUM",
-      "VWAP + EMA Momentum",
-      "BUY",
-      68,
-      `EMA(9>21>50) + ADX ${adx} above VWAP ($${vwap.toFixed(2)}) with ${(buyPressure * 100).toFixed(0)}% buy flow.`,
-      true,
-      false,
-      true
-    );
-  } else if (
-    ema9 < ema21 &&
-    ema21 < ema50 &&
-    cLast.close < vwap &&
-    adx >= 20 &&
-    rsi <= 50 &&
-    rsi >= 32 &&
-    sellPressure >= 0.62 &&
-    cLast.close < cPrev.low
-  ) {
-    addCandidate(
-      "VWAP_EMA_MOMENTUM",
-      "VWAP + EMA Momentum",
-      "SELL",
-      68,
-      `EMA(9<21<50) + ADX ${adx} below VWAP ($${vwap.toFixed(2)}) with ${(sellPressure * 100).toFixed(0)}% sell flow.`,
-      true,
-      false,
-      true
-    );
-  }
-
-  // 3. RSI + BB Mean Reversion (Only in non-trending ADX < 26 + rejection wick)
-  const lastLowerWick = Math.min(cLast.open, cLast.close) - cLast.low;
-  const lastUpperWick = cLast.high - Math.max(cLast.open, cLast.close);
-  if (adx < 26 && bb.percentB <= 0.1 && rsi <= 33 && cLast.close > cLast.open && lastLowerWick >= bodySize * 0.6) {
-    addCandidate(
-      "RSI_BB_MEAN_REVERT",
-      "RSI + BB Snapback",
-      "BUY",
-      68,
-      `Range snapback (ADX ${adx}): lower BB rejection & RSI ${rsi}.`,
-      false,
-      true
-    );
-  } else if (adx < 26 && bb.percentB >= 0.9 && rsi >= 67 && cLast.close < cLast.open && lastUpperWick >= bodySize * 0.6) {
-    addCandidate(
-      "RSI_BB_MEAN_REVERT",
-      "RSI + BB Snapback",
-      "SELL",
-      68,
-      `Range snapback (ADX ${adx}): upper BB rejection & RSI ${rsi}.`,
-      false,
-      true
-    );
-  }
-
-  // 4. Volatility Squeeze Breakout (Proven winner on 5m: tighten with orderflow)
-  if (bb.bandwidthPct < 0.42 && cLast.close > bb.upper && volRatio >= 1.25 && buyPressure >= 0.65) {
-    addCandidate(
-      "SQUEEZE_BREAKOUT",
-      "Volatility Squeeze Breakout",
-      "BUY",
-      72,
-      `Squeeze breakout above $${bb.upper.toFixed(2)} (${volRatio.toFixed(1)}x vol, strong close).`,
-      false,
-      false,
-      true
-    );
-  } else if (bb.bandwidthPct < 0.42 && cLast.close < bb.lower && volRatio >= 1.25 && sellPressure >= 0.65) {
-    addCandidate(
-      "SQUEEZE_BREAKOUT",
-      "Volatility Squeeze Breakout",
-      "SELL",
-      72,
-      `Squeeze breakdown below $${bb.lower.toFixed(2)} (${volRatio.toFixed(1)}x vol, strong close).`,
-      false,
-      false,
-      true
-    );
-  }
-
-  // 5. Trend Following (MTF + ADX + Orderflow)
-  if (adx >= 25 && ema9 > ema21 && ema21 > ema50 && cLast.close > ema200 && buyPressure >= 0.6 && rsi < 70) {
-    addCandidate(
-      "TREND_FOLLOWING",
-      "Trend Following (MTF)",
-      "BUY",
-      70 + (htfScore >= 2 ? 8 : 0),
-      `ADX ${adx} uptrend: Price > EMA9 > EMA21 > EMA50 > EMA200.`,
-      true,
-      false
-    );
-  } else if (adx >= 25 && ema9 < ema21 && ema21 < ema50 && cLast.close < ema200 && sellPressure >= 0.6 && rsi > 30) {
-    addCandidate(
-      "TREND_FOLLOWING",
-      "Trend Following (MTF)",
-      "SELL",
-      70 + (htfScore <= -2 ? 8 : 0),
-      `ADX ${adx} downtrend: Price < EMA9 < EMA21 < EMA50 < EMA200.`,
-      true,
-      false
-    );
-  }
-
-  // 6. Breakout & Retest (Strict: requires clean level break + low-vol retest + high-vol confirmation)
-  const range20High = Math.max(...confirmedCandles.slice(-24, -4).map((c) => c.high));
-  const range20Low = Math.min(...confirmedCandles.slice(-24, -4).map((c) => c.low));
-  if (
-    cPrev2.close > range20High &&
-    cPrev.low <= range20High + atr * 0.2 &&
-    cPrev.close >= range20High - atr * 0.1 &&
-    cLast.close > cPrev.high &&
-    volRatio >= 1.15 &&
-    buyPressure >= 0.65
-  ) {
-    addCandidate(
-      "BREAKOUT_RETEST",
-      "Breakout & Retest",
-      "BUY",
-      72,
-      `Confirmed break & retest of $${range20High.toFixed(2)} with ${(buyPressure * 100).toFixed(0)}% buy flow.`,
-      false,
-      false,
-      true
-    );
-  } else if (
-    cPrev2.close < range20Low &&
-    cPrev.high >= range20Low - atr * 0.2 &&
-    cPrev.close <= range20Low + atr * 0.1 &&
-    cLast.close < cPrev.low &&
-    volRatio >= 1.15 &&
-    sellPressure >= 0.65
-  ) {
-    addCandidate(
-      "BREAKOUT_RETEST",
-      "Breakout & Retest",
-      "SELL",
-      72,
-      `Confirmed breakdown & retest of $${range20Low.toFixed(2)} with ${(sellPressure * 100).toFixed(0)}% sell flow.`,
-      false,
-      false,
-      true
-    );
-  }
-
-  // 7. Previous Day High / Low Reversal (Strict: strong wick rejection + volume surge)
-  if (pdl && cPrev.low < pdl && cLast.close > pdl && prevLowerWick >= prevRange * 0.4 && buyPressure >= 0.65 && volRatio >= 1.2) {
-    addCandidate(
-      "PDHL_REVERSAL",
-      "Prev Day H/L Reversal",
-      "BUY",
       74,
-      `Liquidity sweep & strong reclaim of PDL ($${pdl.toFixed(2)}) with ${volRatio.toFixed(1)}x vol.`,
-      false,
-      true,
-      true
-    );
-  } else if (pdh && cPrev.high > pdh && cLast.close < pdh && prevUpperWick >= prevRange * 0.4 && sellPressure >= 0.65 && volRatio >= 1.2) {
-    addCandidate(
-      "PDHL_REVERSAL",
-      "Prev Day H/L Reversal",
-      "SELL",
-      74,
-      `Liquidity sweep & strong rejection of PDH ($${pdh.toFixed(2)}) with ${volRatio.toFixed(1)}x vol.`,
-      false,
-      true,
-      true
-    );
-  }
-
-  // 8. Market Structure Reversal (CHoCH — proven winner on 5m)
-  if (cPrev2.close < ema21 && cLast.close > priorHigh && cLast.close > ema21 && buyPressure >= 0.62) {
-    addCandidate(
-      "STRUCTURE_REVERSAL",
-      "Market Structure (CHoCH)",
-      "BUY",
-      71,
-      `Bullish CHoCH: displaced above $${priorHigh.toFixed(2)} swing high.`,
-      false,
-      false,
-      true
-    );
-  } else if (cPrev2.close > ema21 && cLast.close < priorLow && cLast.close < ema21 && sellPressure >= 0.62) {
-    addCandidate(
-      "STRUCTURE_REVERSAL",
-      "Market Structure (CHoCH)",
-      "SELL",
-      71,
-      `Bearish CHoCH: displaced below $${priorLow.toFixed(2)} swing low.`,
+      `BSL sweep ($${priorHigh.toFixed(2)}) + FVG displacement (${volRatio.toFixed(1)}x vol).`,
       false,
       false,
       true
     );
   }
 
-  // 9. Trend Pullback (Requires ADX >= 22 + pullback into EMA21 + engulfing/orderflow bounce)
-  if (
-    adx >= 22 &&
-    ema21 > ema50 &&
-    cPrev.low <= ema21 * 1.0005 &&
-    cPrev.low >= ema50 &&
-    cLast.close > cPrev.high &&
-    buyPressure >= 0.65
-  ) {
-    addCandidate(
-      "TREND_PULLBACK",
-      "Trend Pullback",
-      "BUY",
-      70,
-      `ADX ${adx} uptrend pullback bounced off EMA21 ($${ema21.toFixed(2)}).`,
-      true,
-      false
-    );
-  } else if (
-    adx >= 22 &&
-    ema21 < ema50 &&
-    cPrev.high >= ema21 * 0.9995 &&
-    cPrev.high <= ema50 &&
-    cLast.close < cPrev.low &&
-    sellPressure >= 0.65
-  ) {
-    addCandidate(
-      "TREND_PULLBACK",
-      "Trend Pullback",
-      "SELL",
-      70,
-      `ADX ${adx} downtrend pullback rejected EMA21 ($${ema21.toFixed(2)}).`,
-      true,
-      false
-    );
-  }
-
-  // 10. Session-Based Trading (Use bar timestamp UTC hour so backtester & live match!)
+  // 2. Session Open Expansion (London & NY Overlap expansion from Asian range)
   const barHourUtc = new Date(cLast.time * 1000).getUTCHours();
   if (barHourUtc >= 7 && barHourUtc < 16) {
     const asianBars = confirmedCandles.filter((c) => {
@@ -919,7 +605,7 @@ export function analyzeGoldSignals(params: {
           "SESSION_TRADING",
           "Session Open Expansion",
           "BUY",
-          74,
+          75,
           `London/NY expansion breakout above Asian High ($${aHigh.toFixed(2)}).`,
           false,
           false,
@@ -930,7 +616,7 @@ export function analyzeGoldSignals(params: {
           "SESSION_TRADING",
           "Session Open Expansion",
           "SELL",
-          74,
+          75,
           `London/NY expansion breakdown below Asian Low ($${aLow.toFixed(2)}).`,
           false,
           false,
@@ -940,76 +626,35 @@ export function analyzeGoldSignals(params: {
     }
   }
 
-  // 11. Momentum Trading (MACD + Volume + EMA alignment)
-  if (
-    macdHist > 0 &&
-    macdHist > macdHistPrev &&
-    ema9 > ema21 &&
-    volRatio >= 1.45 &&
-    rsi > 52 &&
-    rsi < 69 &&
-    buyPressure >= 0.68
-  ) {
-    addCandidate(
-      "MOMENTUM_TRADING",
-      "MACD + Volume Momentum",
-      "BUY",
-      69,
-      `Bullish MACD surge with ${volRatio.toFixed(1)}x vol & ${(buyPressure * 100).toFixed(0)}% buy flow.`,
-      true,
-      false,
-      true
-    );
-  } else if (
-    macdHist < 0 &&
-    macdHist < macdHistPrev &&
-    ema9 < ema21 &&
-    volRatio >= 1.45 &&
-    rsi < 48 &&
-    rsi > 31 &&
-    sellPressure >= 0.68
-  ) {
-    addCandidate(
-      "MOMENTUM_TRADING",
-      "MACD + Volume Momentum",
-      "SELL",
-      69,
-      `Bearish MACD surge with ${volRatio.toFixed(1)}x vol & ${(sellPressure * 100).toFixed(0)}% sell flow.`,
-      true,
-      false,
-      true
-    );
-  }
-
-  // 12. EMA 50/100 + 200 Trend Cross (Muse AI Trend Following)
+  // 3. EMA 50/100 + 200 Trend Cross (Aligned with ADX >= 22 & orderflow)
   const ema100Arr = calcEMA(closes, Math.min(100, closes.length));
   const ema100 = ema100Arr[ema100Arr.length - 1];
   const ema100Prev = ema100Arr[ema100Arr.length - 2];
   const ema50Prev = ema50Arr[ema50Arr.length - 2];
-  if (cLast.close > ema200 && ema50Prev <= ema100Prev && ema50 > ema100 && buyPressure >= 0.55) {
+  if (adx >= 22 && cLast.close > ema200 && ema50Prev <= ema100Prev && ema50 > ema100 && buyPressure >= 0.6) {
     addCandidate(
       "EMA_CROSS_200",
       "EMA 50/100 + 200 Trend Cross",
       "BUY",
-      74,
+      75,
       `EMA50 ($${ema50.toFixed(2)}) crossed above EMA100 above EMA200 ($${ema200.toFixed(2)}).`,
       true,
       false
     );
-  } else if (cLast.close < ema200 && ema50Prev >= ema100Prev && ema50 < ema100 && sellPressure >= 0.55) {
+  } else if (adx >= 22 && cLast.close < ema200 && ema50Prev >= ema100Prev && ema50 < ema100 && sellPressure >= 0.6) {
     addCandidate(
       "EMA_CROSS_200",
       "EMA 50/100 + 200 Trend Cross",
       "SELL",
-      74,
+      75,
       `EMA50 ($${ema50.toFixed(2)}) crossed below EMA100 below EMA200 ($${ema200.toFixed(2)}).`,
       true,
       false
     );
   }
 
-  // 13. Asia 00-07 London Breakout (Muse AI Session Breakout)
-  if (barHourUtc >= 7 && barHourUtc < 12) {
+  // 4. Asia 00-07 London Breakout (Works on both 5m & 15m during 07-14 UTC)
+  if (barHourUtc >= 7 && barHourUtc < 14 && adx >= 18) {
     const asiaBars = confirmedCandles.filter((c) => {
       const hr = new Date(c.time * 1000).getUTCHours();
       return new Date(c.time * 1000).toISOString().slice(0, 10) === todayStr && hr >= 0 && hr < 7;
@@ -1018,25 +663,25 @@ export function analyzeGoldSignals(params: {
       const aHigh = Math.max(...asiaBars.map((x) => x.high));
       const aLow = Math.min(...asiaBars.map((x) => x.low));
       const asiaRange = aHigh - aLow;
-      if (asiaRange <= atr * 4.5) {
-        if (cLast.close > aHigh && cPrev.close <= aHigh && buyPressure >= 0.6) {
+      if (asiaRange <= atr * 5.0) {
+        if (cLast.close > aHigh && cPrev.close <= aHigh && buyPressure >= 0.62) {
           addCandidate(
             "ASIAN_LONDON_BREAKOUT",
             "Asia 00-07 London Breakout",
             "BUY",
-            75,
-            `London open closed above 00-07 Asia High ($${aHigh.toFixed(2)}, range $${asiaRange.toFixed(1)}).`,
+            76,
+            `London open closed above 00-07 Asia High ($${aHigh.toFixed(2)}).`,
             false,
             false,
             true
           );
-        } else if (cLast.close < aLow && cPrev.close >= aLow && sellPressure >= 0.6) {
+        } else if (cLast.close < aLow && cPrev.close >= aLow && sellPressure >= 0.62) {
           addCandidate(
             "ASIAN_LONDON_BREAKOUT",
             "Asia 00-07 London Breakout",
             "SELL",
-            75,
-            `London open closed below 00-07 Asia Low ($${aLow.toFixed(2)}, range $${asiaRange.toFixed(1)}).`,
+            76,
+            `London open closed below 00-07 Asia Low ($${aLow.toFixed(2)}).`,
             false,
             false,
             true

@@ -22,11 +22,11 @@ export async function POST(req: NextRequest) {
     const strategies: GoldStrategyId[] =
       Array.isArray(body.strategies) && body.strategies.length > 0
         ? body.strategies
-        : ["LIQUIDITY_FVG", "VWAP_EMA_MOMENTUM", "RSI_BB_MEAN_REVERT", "SQUEEZE_BREAKOUT"];
+        : ["LIQUIDITY_FVG", "SESSION_TRADING", "ASIAN_LONDON_BREAKOUT", "EMA_CROSS_200"];
 
     const data = await fetchPaginatedGoldCandles({
       timeframe,
-      targetCount: limit,
+      targetCount: mode === "compare_suite" ? 8000 : limit,
     });
 
     if (data.candles.length < 120) {
@@ -34,6 +34,47 @@ export async function POST(req: NextRequest) {
         { success: false, error: "Not enough historical candles returned for backtest" },
         { status: 400 }
       );
+    }
+
+    if (mode === "compare_suite") {
+      const suiteBars = [2500, 4500, 8000];
+      const suite = suiteBars.map((barCount) => {
+        const slice = data.candles.slice(-Math.min(barCount, data.candles.length));
+        const comparisons = ALL_GOLD_STRATEGIES.map((st) => {
+          const res = runGoldBacktest(slice, {
+            strategies: [st.id],
+            timeframe,
+            frequency,
+            startingBalance,
+            leverage,
+            riskPct,
+            spreadUsd,
+            commissionPerLot,
+            slippageUsd,
+            candleLimit: barCount,
+          });
+          return {
+            id: st.id,
+            name: st.name,
+            category: st.category,
+            overall: res.overall,
+            outOfSample: res.outOfSample,
+          };
+        }).sort((a, b) => b.overall.netProfit - a.overall.netProfit);
+
+        return {
+          barCount: slice.length,
+          fromDate: new Date(slice[0].time * 1000).toISOString().slice(0, 10),
+          toDate: new Date(slice[slice.length - 1].time * 1000).toISOString().slice(0, 10),
+          comparisons,
+        };
+      });
+
+      return NextResponse.json({
+        success: true,
+        mode: "compare_suite",
+        suite,
+      });
     }
 
     if (mode === "compare_all") {

@@ -86,6 +86,7 @@ export default function GoldTradingPortalPage() {
   const [btLoading, setBtLoading] = useState(false);
   const [btResult, setBtResult] = useState<any>(null);
   const [btComparisons, setBtComparisons] = useState<any[]>([]);
+  const [btSuite, setBtSuite] = useState<any[]>([]);
 
   // Historical Chart State (5,000 - 10,000+ candles)
   const [chartCandles, setChartCandles] = useState<GoldCandle[]>([]);
@@ -371,7 +372,7 @@ export default function GoldTradingPortalPage() {
     return () => clearInterval(id);
   }, [fetchFullNews]);
 
-  const runBacktest = async (mode: "combined" | "compare_all") => {
+  const runBacktest = async (mode: "combined" | "compare_all" | "compare_suite") => {
     setBtLoading(true);
     try {
       const res = await fetch("/api/gold-portal/backtest", {
@@ -396,12 +397,18 @@ export default function GoldTradingPortalPage() {
         showToast("err", data.error || "Backtest failed");
         return;
       }
-      if (mode === "compare_all") {
+      if (mode === "compare_suite") {
+        setBtSuite(data.suite || []);
+        setBtComparisons([]);
+        setBtResult(null);
+      } else if (mode === "compare_all") {
         setBtComparisons(data.comparisons || []);
+        setBtSuite([]);
         setBtResult(null);
       } else {
         setBtResult(data.result || null);
         setBtComparisons([]);
+        setBtSuite([]);
       }
     } finally {
       setBtLoading(false);
@@ -1072,6 +1079,7 @@ export default function GoldTradingPortalPage() {
             btLoading={btLoading}
             btResult={btResult}
             btComparisons={btComparisons}
+            btSuite={btSuite}
             onRunBacktest={runBacktest}
           />
         </div>
