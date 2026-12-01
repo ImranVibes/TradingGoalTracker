@@ -873,10 +873,16 @@ export default function GoldTradingPortalPage() {
           ))}
 
           <div className="px-3 py-2 rounded-lg bg-slate-900/60 border border-slate-800/70">
-            <div className="text-xs text-slate-400">Market Condition</div>
-            <div className="text-xs font-semibold text-amber-300 mt-0.5 truncate" title={overview.conditionLabel}>
-              {overview.conditionLabel} (ADX {overview.adx})
+            <div className="text-xs text-slate-400">Regime &amp; Sentiment</div>
+            <div className="text-xs font-semibold text-amber-300 mt-0.5 truncate" title={overview.sentimentLabel || overview.conditionLabel}>
+              {overview.sentimentLabel || `${overview.conditionLabel} (ADX ${overview.adx})`}
             </div>
+            {(overview.nearSupport || overview.nearResistance) && (
+              <div className="text-[10px] font-mono text-slate-400 truncate">
+                {overview.nearSupport ? `S:$${overview.nearSupport}` : ""}{" "}
+                {overview.nearResistance ? `R:$${overview.nearResistance}` : ""}
+              </div>
+            )}
           </div>
 
           <div className="px-3 py-2 rounded-lg bg-slate-900/60 border border-slate-800/70">

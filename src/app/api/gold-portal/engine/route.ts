@@ -104,6 +104,7 @@ export async function GET(req: NextRequest) {
       h1Candles,
       h4Candles,
       d1Candles,
+      macro,
       config: { ...config, timeframe },
       equity,
       currentPrice: livePrice,

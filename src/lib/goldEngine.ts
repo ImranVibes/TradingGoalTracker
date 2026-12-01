@@ -92,6 +92,9 @@ export interface MtfOverview {
   pdh: number | null;
   pdl: number | null;
   session: string;
+  sentimentLabel?: string;
+  nearSupport?: number | null;
+  nearResistance?: number | null;
 }
 
 export const GOLD_CONFIG_KEY = "gold_portal_config_v1";
@@ -349,6 +352,7 @@ export function analyzeGoldSignals(params: {
   h1Candles?: GoldCandle[];
   h4Candles?: GoldCandle[];
   d1Candles?: GoldCandle[];
+  macro?: { dxyChangePct?: number | null; us10yChangePct?: number | null };
   config: GoldPortalConfig;
   equity: number;
   currentPrice?: number;
@@ -457,6 +461,65 @@ export function analyzeGoldSignals(params: {
     (h4Dir === "BULLISH" ? 1 : h4Dir === "BEARISH" ? -1 : 0) +
     (d1Dir === "BULLISH" ? 1 : d1Dir === "BEARISH" ? -1 : 0);
 
+  // Macro + Multi-Timeframe Sentiment & HTF Support/Resistance Location Intelligence
+  const dxyChg = params.macro?.dxyChangePct ?? 0;
+  const us10yChg = params.macro?.us10yChangePct ?? 0;
+  const macroWeight =
+    (dxyChg > 0.2 ? -0.75 : dxyChg < -0.2 ? 0.75 : 0) +
+    (us10yChg > 0.5 ? -0.45 : us10yChg < -0.5 ? 0.45 : 0);
+  const sentimentScore =
+    (d1Dir === "BULLISH" ? 2.0 : d1Dir === "BEARISH" ? -2.0 : 0) +
+    (h4Dir === "BULLISH" ? 1.5 : h4Dir === "BEARISH" ? -1.5 : 0) +
+    (h1Dir === "BULLISH" ? 1.0 : h1Dir === "BEARISH" ? -1.0 : 0) +
+    macroWeight;
+
+  // Extract HTF Support & Resistance levels (from 4H/1H swings + PDH/PDL)
+  const htfSupports: number[] = [];
+  const htfResistances: number[] = [];
+  if (pdl !== null) htfSupports.push(pdl);
+  if (pdh !== null) htfResistances.push(pdh);
+  const htfSource =
+    params.h4Candles && params.h4Candles.length >= 12
+      ? params.h4Candles.slice(-36)
+      : params.h1Candles && params.h1Candles.length >= 12
+      ? params.h1Candles.slice(-48)
+      : confirmedCandles.slice(-96);
+  for (let idx = 1; idx < htfSource.length - 1; idx++) {
+    if (htfSource[idx].low <= htfSource[idx - 1].low && htfSource[idx].low <= htfSource[idx + 1].low) {
+      htfSupports.push(htfSource[idx].low);
+    }
+    if (htfSource[idx].high >= htfSource[idx - 1].high && htfSource[idx].high >= htfSource[idx + 1].high) {
+      htfResistances.push(htfSource[idx].high);
+    }
+  }
+  const nearSupportList = htfSupports.filter((s) => s <= livePrice + atr * 0.5);
+  const nearResistList = htfResistances.filter((r) => r >= livePrice - atr * 0.5);
+  const nearSupport = nearSupportList.length > 0 ? Math.max(...nearSupportList) : null;
+  const nearResistance = nearResistList.length > 0 ? Math.min(...nearResistList) : null;
+
+  const zoneProx = Math.max(4.0, atr * 1.8);
+  const atSupportZone = nearSupport !== null && livePrice - nearSupport <= zoneProx;
+  const atResistanceZone = nearResistance !== null && nearResistance - livePrice <= zoneProx;
+
+  const htfHigh = Math.max(...htfSource.map((c) => c.high));
+  const htfLow = Math.min(...htfSource.map((c) => c.low));
+  const htfRangePos = htfHigh > htfLow ? (livePrice - htfLow) / (htfHigh - htfLow) : 0.5;
+
+  let sentimentLabel = "NEUTRAL";
+  if (sentimentScore >= 1.0) {
+    sentimentLabel = atResistanceZone
+      ? "BULLISH (At HTF Resistance — Caution)"
+      : atSupportZone || htfRangePos <= 0.35
+      ? "BULLISH (Support/Discount — Buy Bias)"
+      : "BULLISH";
+  } else if (sentimentScore <= -1.0) {
+    sentimentLabel = atSupportZone
+      ? "BEARISH (At HTF Support — Reversal Watch)"
+      : atResistanceZone || htfRangePos >= 0.65
+      ? "BEARISH (Resistance/Premium — Sell Bias)"
+      : "BEARISH";
+  }
+
   const rawCandidates: GoldSignal[] = [];
 
   const addCandidate = (
@@ -478,10 +541,31 @@ export function analyzeGoldSignals(params: {
     if (side === "SELL" && sellPressure >= 0.65 && volRatio >= 1.15) conf += 6;
     if (isLiquidityOrOrderflow) conf += 4;
 
-    if (side === "BUY" && htfScore > 0) conf += htfScore * 3;
-    if (side === "SELL" && htfScore < 0) conf += Math.abs(htfScore) * 3;
-    if (side === "BUY" && htfScore < -1) conf -= 12;
-    if (side === "SELL" && htfScore > 1) conf -= 12;
+    // Location-Aware Macro & HTF Sentiment Adjustment (prevents shorting into Support or buying into Resistance!)
+    if (sentimentScore >= 1.0) {
+      if (side === "BUY") {
+        if (atSupportZone || htfRangePos <= 0.35) conf += 10;
+        else if (atResistanceZone && htfRangePos >= 0.78) conf -= 10;
+        else conf += 5;
+      } else {
+        if (atResistanceZone && sellPressure >= 0.65 && volRatio >= 1.15) conf += 6;
+        else conf -= 10;
+      }
+    } else if (sentimentScore <= -1.0) {
+      if (side === "SELL") {
+        if (atResistanceZone || htfRangePos >= 0.65) conf += 10;
+        else if (atSupportZone && htfRangePos <= 0.25) conf -= 14;
+        else conf += 5;
+      } else {
+        if (atSupportZone && buyPressure >= 0.62 && volRatio >= 1.1) conf += 8;
+        else conf -= 10;
+      }
+    } else {
+      if (side === "BUY" && htfScore > 0) conf += htfScore * 3;
+      if (side === "SELL" && htfScore < 0) conf += Math.abs(htfScore) * 3;
+      if (side === "BUY" && htfScore < -1) conf -= 12;
+      if (side === "SELL" && htfScore > 1) conf -= 12;
+    }
 
     // Regime compatibility checks
     if (isTrendStrategy && (condition === "SIDEWAYS" || condition === "CONSOLIDATION")) {
@@ -748,8 +832,10 @@ export function analyzeGoldSignals(params: {
   let finalSignals = rawCandidates;
 
   if (buys.length > 0 && sells.length > 0) {
-    const buyScore = buys.reduce((s, x) => s + x.confidence, 0) + (htfScore > 0 ? htfScore * 8 : 0);
-    const sellScore = sells.reduce((s, x) => s + x.confidence, 0) + (htfScore < 0 ? Math.abs(htfScore) * 8 : 0);
+    const buyBias = (sentimentScore > 0 ? sentimentScore * 6 : 0) + (atSupportZone ? 12 : 0);
+    const sellBias = (sentimentScore < 0 ? Math.abs(sentimentScore) * 6 : 0) + (atResistanceZone ? 12 : 0);
+    const buyScore = buys.reduce((s, x) => s + x.confidence, 0) + buyBias;
+    const sellScore = sells.reduce((s, x) => s + x.confidence, 0) + sellBias;
     const winnerSide: "BUY" | "SELL" = buyScore >= sellScore ? "BUY" : "SELL";
 
     finalSignals = rawCandidates.map((s) =>
@@ -780,6 +866,9 @@ export function analyzeGoldSignals(params: {
       pdh,
       pdl,
       session: sessionInfo.label,
+      sentimentLabel,
+      nearSupport: nearSupport !== null ? Number(nearSupport.toFixed(2)) : null,
+      nearResistance: nearResistance !== null ? Number(nearResistance.toFixed(2)) : null,
     },
   };
 }
