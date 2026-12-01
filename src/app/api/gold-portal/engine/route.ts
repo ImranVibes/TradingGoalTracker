@@ -20,6 +20,21 @@ import {
 
 export const dynamic = "force-dynamic";
 
+// Short-lived HTF candle cache to keep 4.5s polling fast
+const htfCache: Record<string, { candles: GoldCandle[]; fetchedAt: number }> = {};
+
+async function getCachedHtfCandles(tf: "1h" | "4h" | "1d", ttlMs: number): Promise<GoldCandle[]> {
+  const entry = htfCache[tf];
+  if (entry && Date.now() - entry.fetchedAt < ttlMs) {
+    return entry.candles;
+  }
+  const candles = await fetchFallbackGoldCandles(tf, 120);
+  if (candles.length > 0) {
+    htfCache[tf] = { candles, fetchedAt: Date.now() };
+  }
+  return candles;
+}
+
 export async function GET(req: NextRequest) {
   try {
     const config = await getGoldPortalConfig();
@@ -41,27 +56,49 @@ export async function GET(req: NextRequest) {
           active.isLive,
           accessToken,
           timeframe,
-          180
+          240
         );
       } catch {
-        // fallback candles below if cTrader trendbars fail
+        // fallback below
       }
     }
 
+    const [fallbackCandles, h1Candles, h4Candles, d1Candles] = await Promise.all([
+      candles.length === 0 ? fetchFallbackGoldCandles(timeframe, 240) : Promise.resolve([]),
+      getCachedHtfCandles("1h", 60 * 1000),
+      getCachedHtfCandles("4h", 3 * 60 * 1000),
+      getCachedHtfCandles("1d", 10 * 60 * 1000),
+    ]);
+
     if (candles.length === 0) {
-      candles = await fetchFallbackGoldCandles(timeframe, 180);
+      candles = fallbackCandles;
     }
 
     const equity = snapshot?.equity || 100;
     const livePrice = snapshot?.spot?.mid || candles[candles.length - 1]?.close;
     const analysis = analyzeGoldSignals({
       candles,
+      h1Candles,
+      h4Candles,
+      d1Candles,
       config: { ...config, timeframe },
       equity,
       currentPrice: livePrice,
     });
 
-    // Manage auto-execution & auto-SL/TP if FULL_AUTO is enabled and connected
+    if (analysis.conflictSummary) {
+      const lastAudit = state.auditLog[0];
+      if (!lastAudit || lastAudit.message !== analysis.conflictSummary) {
+        state.auditLog.unshift({
+          id: `cfl_${Date.now()}`,
+          timestamp: Date.now(),
+          type: "CONFLICT",
+          message: analysis.conflictSummary,
+        });
+      }
+    }
+
+    // Auto-manage open positions & execute top non-conflicted signal if FULL_AUTO is enabled
     let autoActionMsg: string | null = null;
     if (config.mode === "FULL_AUTO" && accessToken && active && snapshot) {
       const now = Date.now();
@@ -72,7 +109,7 @@ export async function GET(req: NextRequest) {
         ((session === "NEW_YORK" || session === "NY_OVERLAP") && config.allowNySession) ||
         session === "OFF_HOURS";
 
-      // 1. Auto-Breakeven & Trailing Stop on open positions
+      // 1. Dynamic SL/TP management (Never widens SL beyond original stop!)
       for (const pos of snapshot.positions) {
         if (!pos.stopLoss || !livePrice) continue;
         const origRiskDist = Math.abs(pos.entryPrice - pos.stopLoss);
@@ -81,8 +118,8 @@ export async function GET(req: NextRequest) {
 
         if (config.autoBreakeven && favMove >= origRiskDist * 1.0) {
           const bePrice = Number((pos.side === "BUY" ? pos.entryPrice + 0.2 : pos.entryPrice - 0.2).toFixed(2));
-          const needsBe = pos.side === "BUY" ? pos.stopLoss < pos.entryPrice : pos.stopLoss > pos.entryPrice;
-          if (needsBe) {
+          const improves = pos.side === "BUY" ? pos.stopLoss < pos.entryPrice : pos.stopLoss > pos.entryPrice;
+          if (improves) {
             try {
               await amendCTraderPositionSLTP({
                 ctidTraderAccountId: active.ctidTraderAccountId,
@@ -96,15 +133,16 @@ export async function GET(req: NextRequest) {
                 id: `be_${pos.positionId}_${now}`,
                 timestamp: now,
                 type: "SLTP_MANAGE",
-                message: `Moved #${pos.positionId} (${pos.side}) SL to Breakeven ($${bePrice}) at 1R.`,
+                message: `Moved #${pos.positionId} (${pos.side}) SL to Breakeven ($${bePrice}) at 1.0R.`,
               });
             } catch {}
           }
         }
 
         if (config.autoTrailingStop && favMove >= origRiskDist * 1.5) {
-          const trailDist = Math.max(1.2, analysis.telemetry.atr * 1.3);
+          const trailDist = Math.max(1.2, analysis.overview.atr * 1.3);
           const targetSl = Number((pos.side === "BUY" ? livePrice - trailDist : livePrice + trailDist).toFixed(2));
+          // Strictly tighten SL only—never widen!
           const improves = pos.side === "BUY" ? targetSl > pos.stopLoss + 0.3 : targetSl < pos.stopLoss - 0.3;
           if (improves) {
             try {
@@ -120,15 +158,15 @@ export async function GET(req: NextRequest) {
                 id: `tr_${pos.positionId}_${now}`,
                 timestamp: now,
                 type: "SLTP_MANAGE",
-                message: `Trailed #${pos.positionId} (${pos.side}) SL to $${targetSl}.`,
+                message: `Trailed #${pos.positionId} (${pos.side}) SL tighter to $${targetSl}.`,
               });
             } catch {}
           }
         }
       }
 
-      // 2. Auto-Entry on top signal if risk guards pass
-      const topSignal = analysis.signals[0];
+      // 2. Auto-Entry on top ACTIVE (non-filtered) signal
+      const topSignal = analysis.signals.find((s) => s.status === "ACTIVE");
       if (topSignal && topSignal.id !== state.lastSignalId) {
         const cooldownMs = config.cooldownMinutes * 60 * 1000;
         const spread = snapshot.spot?.spread ?? 0.3;
@@ -189,12 +227,11 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    // Merge new signals into state history
     if (analysis.signals.length > 0) {
       const existingIds = new Set(state.signals.map((s) => s.id));
       const fresh = analysis.signals.filter((s) => !existingIds.has(s.id));
       if (fresh.length > 0) {
-        state.signals = [...fresh, ...state.signals].slice(0, 30);
+        state.signals = [...fresh, ...state.signals].slice(0, 40);
       }
     }
     await saveGoldEngineState(state);
@@ -203,7 +240,16 @@ export async function GET(req: NextRequest) {
       success: true,
       config,
       candles,
-      telemetry: analysis.telemetry,
+      overview: analysis.overview,
+      conflictSummary: analysis.conflictSummary,
+      telemetry: {
+        price: livePrice ? Number(livePrice.toFixed(2)) : 0,
+        atr: analysis.overview.atr,
+        rsi: analysis.overview.rsi,
+        vwap: analysis.overview.vwap,
+        session: analysis.overview.session,
+        bias: analysis.overview.h1,
+      },
       activeSignals: analysis.signals,
       signalHistory: state.signals,
       auditLog: state.auditLog,
@@ -226,7 +272,7 @@ export async function POST(req: NextRequest) {
       id: `cfg_${Date.now()}`,
       timestamp: Date.now(),
       type: "INFO",
-      message: `Updated Gold Portal config: Mode=${updated.mode}, Freq=${updated.frequency}, TF=${updated.timeframe}, Risk=${updated.riskPerTradePct}%`,
+      message: `Updated Gold Portal config: Mode=${updated.mode}, Freq=${updated.frequency}, TF=${updated.timeframe}, Strategies=${updated.enabledStrategies.length}`,
     });
     await saveGoldEngineState(state);
     return NextResponse.json({ success: true, config: updated });

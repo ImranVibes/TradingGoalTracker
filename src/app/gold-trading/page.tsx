@@ -34,37 +34,15 @@ import type {
   CTraderPosition,
   GoldCandle,
 } from "@/lib/ctrader";
+import { ALL_GOLD_STRATEGIES } from "@/lib/goldConstants";
 import type {
   BotExecutionMode,
   GoldAuditEntry,
   GoldPortalConfig,
   GoldSignal,
-  GoldStrategyId,
+  MtfOverview,
   SignalFrequencyMode,
 } from "@/lib/goldEngine";
-
-const STRATEGY_META: { id: GoldStrategyId; name: string; desc: string }[] = [
-  {
-    id: "LIQUIDITY_FVG",
-    name: "Liquidity Sweep + FVG",
-    desc: "Catches Asian/London high-low sweeps & Fair Value Gap reversals",
-  },
-  {
-    id: "VWAP_EMA_MOMENTUM",
-    name: "VWAP + EMA Momentum",
-    desc: "Rides EMA(9/21/50) trend expansions above/below session VWAP",
-  },
-  {
-    id: "RSI_BB_MEAN_REVERT",
-    name: "RSI + BB Snapback",
-    desc: "Fades overextended Gold spikes at Bollinger Band extremes",
-  },
-  {
-    id: "SQUEEZE_BREAKOUT",
-    name: "Volatility Squeeze Breakout",
-    desc: "Enters high-volume breakouts after tight Gold consolidation",
-  },
-];
 
 export default function GoldTradingPortalPage() {
   const [connected, setConnected] = useState(false);
@@ -77,6 +55,8 @@ export default function GoldTradingPortalPage() {
   const [config, setConfig] = useState<GoldPortalConfig | null>(null);
   const [candles, setCandles] = useState<GoldCandle[]>([]);
   const [telemetry, setTelemetry] = useState<any>(null);
+  const [overview, setOverview] = useState<MtfOverview | null>(null);
+  const [conflictSummary, setConflictSummary] = useState<string | null>(null);
   const [activeSignals, setActiveSignals] = useState<GoldSignal[]>([]);
   const [signalHistory, setSignalHistory] = useState<GoldSignal[]>([]);
   const [auditLog, setAuditLog] = useState<GoldAuditEntry[]>([]);
@@ -241,6 +221,8 @@ export default function GoldTradingPortalPage() {
           });
         }
         if (e.telemetry) setTelemetry(e.telemetry);
+        if (e.overview) setOverview(e.overview);
+        setConflictSummary(e.conflictSummary || null);
         if (e.activeSignals) setActiveSignals(e.activeSignals);
         if (e.signalHistory) setSignalHistory(e.signalHistory);
         if (e.auditLog) setAuditLog(e.auditLog);
@@ -627,6 +609,61 @@ export default function GoldTradingPortalPage() {
         ))}
       </div>
 
+      {/* Market Overview Strip (MTF Direction, Condition, Key Liquidity) */}
+      {overview && (
+        <div className="mx-4 mt-2.5 px-3.5 py-2 rounded-xl bg-[#0b101b] border border-slate-800/80 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-3 flex-wrap">
+            <span className="text-[11px] font-bold text-amber-300 uppercase tracking-wider">
+              Market Overview
+            </span>
+            {[
+              { label: "Daily", dir: overview.daily },
+              { label: "4H", dir: overview.h4 },
+              { label: "1H", dir: overview.h1 },
+            ].map((tf) => (
+              <span
+                key={tf.label}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900 border border-slate-800 font-mono text-[11px]"
+              >
+                <span className="text-slate-400">{tf.label}:</span>
+                <span
+                  className={
+                    tf.dir === "BULLISH"
+                      ? "text-emerald-400 font-bold"
+                      : tf.dir === "BEARISH"
+                      ? "text-rose-400 font-bold"
+                      : "text-slate-300"
+                  }
+                >
+                  {tf.dir}
+                </span>
+              </span>
+            ))}
+            <span className="px-2.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 font-mono text-[11px] font-semibold">
+              {overview.conditionLabel} (ADX {overview.adx})
+            </span>
+          </div>
+
+          <div className="flex items-center gap-3 flex-wrap font-mono text-[11px] text-slate-400">
+            {overview.pdh && (
+              <span>
+                PDH: <strong className="text-rose-300">${overview.pdh.toFixed(2)}</strong>
+                {liveBid > 0 && ` (${(overview.pdh - liveBid >= 0 ? "+" : "")}${(overview.pdh - liveBid).toFixed(1)})`}
+              </span>
+            )}
+            {overview.pdl && (
+              <span>
+                PDL: <strong className="text-emerald-300">${overview.pdl.toFixed(2)}</strong>
+                {liveBid > 0 && ` (${(overview.pdl - liveBid >= 0 ? "+" : "")}${(overview.pdl - liveBid).toFixed(1)})`}
+              </span>
+            )}
+            {conflictSummary && (
+              <span className="text-sky-300 font-sans">{conflictSummary}</span>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Main Trading Workspace */}
       <div className="flex-1 grid grid-cols-1 xl:grid-cols-12 gap-3 p-4">
         {/* Left/Center: Chart + Bottom Dock */}
@@ -890,14 +927,14 @@ export default function GoldTradingPortalPage() {
                               {sig.strategyLabel}
                             </span>
                             <span className="text-[11px] font-mono text-slate-400">
-                              {sig.timeframe} • {sig.confidence}% conf
+                              {sig.timeframe} • {sig.confidence}% • {sig.confirmation || "CONFIRMED"}
                             </span>
                             {sig.status === "EXECUTED" && (
                               <span className="inline-flex items-center gap-1 text-[10px] text-emerald-400 font-mono">
                                 <CheckCircle2 className="w-3 h-3" /> EXECUTED
                               </span>
                             )}
-                            {sig.status === "BLOCKED_RISK" && (
+                            {(sig.status === "BLOCKED_RISK" || sig.status === "CONFLICT_FILTERED") && (
                               <span className="inline-flex items-center gap-1 text-[10px] text-rose-400 font-mono">
                                 <XCircle className="w-3 h-3" /> {sig.blockReason}
                               </span>
@@ -905,7 +942,7 @@ export default function GoldTradingPortalPage() {
                           </div>
                           <p className="text-[11px] text-slate-300">{sig.reason}</p>
                           <div className="text-[11px] font-mono text-slate-400">
-                            Entry ~${sig.entryPrice} | SL ${sig.stopLoss} (-${sig.slDistance}) | TP ${sig.takeProfit} (+${sig.tpDistance}) | {sig.suggestedLots} lots (~${sig.estimatedRiskUsd} risk)
+                            Entry ~${sig.entryPrice} | SL ${sig.stopLoss} (-${sig.slDistance}) | TP1 ${sig.tp1 || sig.takeProfit} | TP2 ${sig.tp2 || sig.takeProfit} | TP3 ${sig.tp3 || sig.takeProfit} | {sig.suggestedLots} lots (~${sig.estimatedRiskUsd} risk)
                           </div>
                         </div>
 
@@ -1188,15 +1225,15 @@ export default function GoldTradingPortalPage() {
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                    Active Gold Strategies
+                    Gold Strategies ({config.enabledStrategies.length}/{ALL_GOLD_STRATEGIES.length} active)
                   </label>
-                  <div className="space-y-2">
-                    {STRATEGY_META.map((st) => {
+                  <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                    {ALL_GOLD_STRATEGIES.map((st) => {
                       const enabled = config.enabledStrategies.includes(st.id);
                       return (
                         <label
                           key={st.id}
-                          className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition ${
+                          className={`flex items-start gap-2.5 p-2 rounded-xl border cursor-pointer transition ${
                             enabled
                               ? "bg-amber-500/5 border-amber-500/30"
                               : "bg-slate-900/50 border-slate-800/80 opacity-60"
@@ -1213,8 +1250,13 @@ export default function GoldTradingPortalPage() {
                             }}
                             className="mt-0.5 accent-amber-500"
                           />
-                          <div>
-                            <div className="text-xs font-semibold text-white">{st.name}</div>
+                          <div className="flex-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-white">{st.name}</span>
+                              <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-amber-300">
+                                {st.category}
+                              </span>
+                            </div>
                             <div className="text-[11px] text-slate-400">{st.desc}</div>
                           </div>
                         </label>
