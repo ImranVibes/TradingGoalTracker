@@ -36,6 +36,7 @@ export interface GoldPortalConfig {
   allowAsianSession: boolean;
   allowLondonSession: boolean;
   allowNySession: boolean;
+  skipDeadChop?: boolean;
 }
 
 export interface GoldSignal {
@@ -130,6 +131,7 @@ export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
   allowAsianSession: true,
   allowLondonSession: true,
   allowNySession: true,
+  skipDeadChop: true,
 };
 
 export async function getGoldPortalConfig(): Promise<GoldPortalConfig> {
@@ -456,6 +458,9 @@ export function analyzeGoldSignals(params: {
 
   const minConfidence =
     config.frequency === "AGGRESSIVE" ? 60 : config.frequency === "BALANCED" ? 70 : 80;
+  const filterChop = config.skipDeadChop !== false;
+  const adxEff = filterChop ? adx : Math.max(adx, 24);
+  const minVolGate = filterChop ? 1.1 : 0.75;
 
   const htfScore =
     (h1Dir === "BULLISH" ? 1 : h1Dir === "BEARISH" ? -1 : 0) +
@@ -569,7 +574,7 @@ export function analyzeGoldSignals(params: {
     }
 
     // Regime compatibility checks
-    if (isTrendStrategy && (condition === "SIDEWAYS" || condition === "CONSOLIDATION")) {
+    if (filterChop && isTrendStrategy && (condition === "SIDEWAYS" || condition === "CONSOLIDATION")) {
       conf -= 20;
     }
     if (isMeanRevert && ((condition === "STRONG_BULL_TREND" && side === "SELL") || (condition === "STRONG_BEAR_TREND" && side === "BUY"))) {
@@ -679,7 +684,7 @@ export function analyzeGoldSignals(params: {
     prevLowerWick >= prevRange * 0.35 &&
     cLast.close > cPrev.high &&
     hasBullFvg &&
-    volRatio >= 1.1 &&
+    volRatio >= minVolGate &&
     buyPressure >= 0.65
   ) {
     addCandidate(
@@ -698,7 +703,7 @@ export function analyzeGoldSignals(params: {
     prevUpperWick >= prevRange * 0.35 &&
     cLast.close < cPrev.low &&
     hasBearFvg &&
-    volRatio >= 1.1 &&
+    volRatio >= minVolGate &&
     sellPressure >= 0.65
   ) {
     addCandidate(
@@ -754,7 +759,7 @@ export function analyzeGoldSignals(params: {
   const ema100 = ema100Arr[ema100Arr.length - 1];
   const ema100Prev = ema100Arr[ema100Arr.length - 2];
   const ema50Prev = ema50Arr[ema50Arr.length - 2];
-  if (config.timeframe !== "15m" && adx >= 22 && cLast.close > ema200 && ema50Prev <= ema100Prev && ema50 > ema100 && buyPressure >= 0.6) {
+  if (config.timeframe !== "15m" && adxEff >= 22 && cLast.close > ema200 && ema50Prev <= ema100Prev && ema50 > ema100 && buyPressure >= 0.6) {
     addCandidate(
       "EMA_CROSS_200",
       "EMA 50/100 + 200 Trend Cross",
@@ -764,7 +769,7 @@ export function analyzeGoldSignals(params: {
       true,
       false
     );
-  } else if (config.timeframe !== "15m" && adx >= 22 && cLast.close < ema200 && ema50Prev >= ema100Prev && ema50 < ema100 && sellPressure >= 0.6) {
+  } else if (config.timeframe !== "15m" && adxEff >= 22 && cLast.close < ema200 && ema50Prev >= ema100Prev && ema50 < ema100 && sellPressure >= 0.6) {
     addCandidate(
       "EMA_CROSS_200",
       "EMA 50/100 + 200 Trend Cross",
@@ -778,7 +783,7 @@ export function analyzeGoldSignals(params: {
 
   // 5. ICT Killzone + OTE / Liquidity Sweep Reversal (London 07-11 UTC + NY 13-16 UTC, skipping 12:00 NY Open whipsaw)
   const inIctKillzone = (barHourUtc >= 7 && barHourUtc <= 11) || (barHourUtc >= 13 && barHourUtc <= 16);
-  if (inIctKillzone && adx >= 18 && adx <= 55 && volRatio >= 1.1) {
+  if (inIctKillzone && adxEff >= 18 && adx <= 55 && volRatio >= minVolGate) {
     const dealWindow = confirmedCandles.slice(-72);
     const dealHigh = Math.max(...dealWindow.map((c) => c.high));
     const dealLow = Math.min(...dealWindow.map((c) => c.low));
@@ -824,7 +829,7 @@ export function analyzeGoldSignals(params: {
   }
 
   // 4. Asia 00-07 London Breakout (Works on both 5m & 15m during 07-14 UTC)
-  if (barHourUtc >= 7 && barHourUtc < 14 && adx >= 18) {
+  if (barHourUtc >= 7 && barHourUtc < 14 && adxEff >= 18) {
     const asiaBars = confirmedCandles.filter((c) => {
       const hr = new Date(c.time * 1000).getUTCHours();
       return new Date(c.time * 1000).toISOString().slice(0, 10) === todayStr && hr >= 0 && hr < 7;
@@ -862,7 +867,7 @@ export function analyzeGoldSignals(params: {
   }
 
   // 6. CVD + Price Divergence (15m/1H/4H optimized — Price HH/LL vs CVD LH/HL + BB + EMA200 + Orderflow)
-  if (config.timeframe !== "5m" && config.timeframe !== "1m" && adx >= 16 && confirmedCandles.length >= 45) {
+  if (config.timeframe !== "5m" && config.timeframe !== "1m" && adxEff >= 16 && confirmedCandles.length >= 45) {
     const cvdWin = confirmedCandles.slice(-60);
     const cvdArr: number[] = [];
     let cvdSum = 0;

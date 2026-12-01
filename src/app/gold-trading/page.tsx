@@ -1426,6 +1426,34 @@ export default function GoldTradingPortalPage() {
               <div className="p-4 space-y-4 overflow-y-auto max-h-[680px]">
                 <div>
                   <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                    Signal &amp; Auto-Trade Timeframe (24/7 Engine)
+                  </label>
+                  <div className="grid grid-cols-7 gap-1">
+                    {(["1m", "5m", "15m", "30m", "1h", "4h", "1d"] as const).map((tf) => (
+                      <button
+                        key={tf}
+                        onClick={() => {
+                          setSelectedTf(tf);
+                          try {
+                            localStorage.setItem("gold_portal_timeframe", tf);
+                          } catch {}
+                          loadHistoricalCandles(tf, { limit: 5000 });
+                          updateConfig({ timeframe: tf }, true);
+                        }}
+                        className={`py-1.5 rounded-lg text-[11px] font-mono font-semibold border transition ${
+                          config.timeframe === tf
+                            ? "bg-amber-500 text-slate-950 border-amber-400"
+                            : "bg-slate-900 border-slate-800 text-slate-400 hover:text-white"
+                        }`}
+                      >
+                        {tf}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 mb-1.5">
                     Signal Frequency Mode
                   </label>
                   <div className="grid grid-cols-3 gap-1.5">
@@ -1542,10 +1570,96 @@ export default function GoldTradingPortalPage() {
                       className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
                     />
                   </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Cooldown (min)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="120"
+                      value={config.cooldownMinutes}
+                      onChange={(e) =>
+                        updateConfig({ cooldownMinutes: Math.max(0, Number(e.target.value) || 0) })
+                      }
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Max Daily Loss %</label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="1"
+                      max="50"
+                      value={config.maxDailyLossPct}
+                      onChange={(e) =>
+                        updateConfig({ maxDailyLossPct: Number(e.target.value) || 4 })
+                      }
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Max Lots Cap</label>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min="0.01"
+                      max="50"
+                      value={config.maxLots}
+                      onChange={(e) =>
+                        updateConfig({ maxLots: Number(e.target.value) || 0.25 })
+                      }
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">ATR SL Multiplier</label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min="0.8"
+                      max="4"
+                      value={config.atrSlMultiplier}
+                      onChange={(e) =>
+                        updateConfig({ atrSlMultiplier: Number(e.target.value) || 1.35 })
+                      }
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Partial TP1 %</label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      value={config.partialTp1Pct}
+                      onChange={(e) =>
+                        updateConfig({ partialTp1Pct: Number(e.target.value) || 30 })
+                      }
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Partial TP2 %</label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      value={config.partialTp2Pct}
+                      onChange={(e) =>
+                        updateConfig({ partialTp2Pct: Number(e.target.value) || 30 })
+                      }
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
+                    />
+                  </div>
                 </div>
 
                 <div className="space-y-2.5 pt-1 text-xs">
                   {[
+                    {
+                      key: "skipDeadChop",
+                      label: "Skip Dead Chop (Low-ADX Sideways)",
+                      tip: "ON = blocks low-ADX sideways chop to protect capital. Turn OFF to allow signals even in dead chop.",
+                    },
                     {
                       key: "autoBreakeven",
                       label: "Auto-Breakeven SL at 1.0R",
