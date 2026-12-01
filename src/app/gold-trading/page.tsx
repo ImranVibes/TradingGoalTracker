@@ -79,6 +79,15 @@ export default function GoldTradingPortalPage() {
   const [dockTab, setDockTab] = useState<"positions" | "signals" | "history" | "audit">("positions");
   const [rightTab, setRightTab] = useState<"ticket" | "strategy">("ticket");
 
+  // Historical Chart State (5,000 - 10,000+ candles)
+  const [chartCandles, setChartCandles] = useState<GoldCandle[]>([]);
+  const [hasMoreHistory, setHasMoreHistory] = useState(true);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [candleSource, setCandleSource] = useState<string>("Binance Futures (XAUUSDT)");
+  const [jumpDate, setJumpDate] = useState<string>("");
+  const [focusTimestamp, setFocusTimestamp] = useState<number | null>(null);
+  const [selectedTf, setSelectedTf] = useState<"1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d">("5m");
+
   // Manual Order Ticket State
   const [orderLots, setOrderLots] = useState<number>(0.01);
   const [slDistance, setSlDistance] = useState<number>(3.5);
@@ -91,11 +100,77 @@ export default function GoldTradingPortalPage() {
     setTimeout(() => setToast(null), 5000);
   }, []);
 
+  const loadHistoricalCandles = useCallback(
+    async (tf: string, opts?: { limit?: number; jumpDate?: string }) => {
+      setLoadingHistory(true);
+      try {
+        const params = new URLSearchParams({
+          timeframe: tf,
+          limit: String(opts?.limit || 5000),
+        });
+        if (opts?.jumpDate) {
+          params.set("jumpDate", opts.jumpDate);
+        }
+        const res = await fetch(`/api/gold-portal/candles?${params.toString()}`, {
+          cache: "no-store",
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.success && Array.isArray(data.candles)) {
+          setChartCandles(data.candles);
+          setHasMoreHistory(Boolean(data.hasMoreHistory));
+          if (data.source) setCandleSource(data.source);
+          if (opts?.jumpDate) {
+            const targetSec = Math.floor(Date.parse(`${opts.jumpDate}T12:00:00Z`) / 1000);
+            setFocusTimestamp(Number.isFinite(targetSec) ? targetSec : null);
+          } else {
+            setFocusTimestamp(null);
+          }
+        }
+      } finally {
+        setLoadingHistory(false);
+      }
+    },
+    []
+  );
+
+  const loadMoreHistory = useCallback(async () => {
+    if (loadingHistory || !hasMoreHistory || chartCandles.length === 0) return;
+    setLoadingHistory(true);
+    try {
+      const oldest = chartCandles[0].time;
+      const params = new URLSearchParams({
+        timeframe: selectedTf,
+        limit: "3000",
+        endTime: String(oldest),
+      });
+      const res = await fetch(`/api/gold-portal/candles?${params.toString()}`, {
+        cache: "no-store",
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.success && Array.isArray(data.candles) && data.candles.length > 0) {
+        setChartCandles((prev) => {
+          const map = new Map<number, GoldCandle>();
+          for (const c of data.candles) map.set(c.time, c);
+          for (const c of prev) map.set(c.time, c);
+          return Array.from(map.values()).sort((a, b) => a.time - b.time);
+        });
+        setHasMoreHistory(Boolean(data.hasMoreHistory));
+      } else {
+        setHasMoreHistory(false);
+      }
+    } finally {
+      setLoadingHistory(false);
+    }
+  }, [loadingHistory, hasMoreHistory, chartCandles, selectedTf]);
+
   const refreshPortal = useCallback(async (tfOverride?: string) => {
     try {
+      const activeTf = tfOverride || selectedTf;
       const [statusRes, engineRes] = await Promise.all([
         fetch("/api/ctrader/status", { cache: "no-store" }),
-        fetch(`/api/gold-portal/engine${tfOverride ? `?timeframe=${tfOverride}` : ""}`, {
+        fetch(`/api/gold-portal/engine?timeframe=${activeTf}`, {
           cache: "no-store",
         }),
       ]);
@@ -113,7 +188,20 @@ export default function GoldTradingPortalPage() {
       if (engineRes.ok) {
         const e = await engineRes.json();
         if (e.config) setConfig(e.config);
-        if (e.candles) setCandles(e.candles);
+        if (Array.isArray(e.candles) && e.candles.length > 0) {
+          setCandles(e.candles);
+          // Merge latest live candles into full historical chartCandles without losing scroll-back history
+          setChartCandles((prev) => {
+            if (prev.length === 0) return e.candles;
+            const prevLast = prev[prev.length - 1].time;
+            const incomingFirst = e.candles[0].time;
+            if (incomingFirst > prevLast + 86400 * 7) return prev; // don't overwrite if viewing an older jumped date
+            const map = new Map<number, GoldCandle>();
+            for (const c of prev) map.set(c.time, c);
+            for (const c of e.candles) map.set(c.time, c);
+            return Array.from(map.values()).sort((a, b) => a.time - b.time);
+          });
+        }
         if (e.telemetry) setTelemetry(e.telemetry);
         if (e.activeSignals) setActiveSignals(e.activeSignals);
         if (e.signalHistory) setSignalHistory(e.signalHistory);
@@ -125,7 +213,7 @@ export default function GoldTradingPortalPage() {
     } catch {
       // silent background poll retry
     }
-  }, [showToast]);
+  }, [showToast, selectedTf]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -136,15 +224,34 @@ export default function GoldTradingPortalPage() {
       showToast("err", `cTrader OAuth error: ${params.get("auth_error")}`);
       window.history.replaceState({}, "", "/gold-trading");
     }
-    refreshPortal();
-  }, [refreshPortal, showToast]);
+
+    const savedTf = localStorage.getItem("gold_portal_timeframe") as any;
+    const validTfs = ["1m", "5m", "15m", "30m", "1h", "4h", "1d"];
+    const initTf = validTfs.includes(savedTf) ? savedTf : "5m";
+    setSelectedTf(initTf);
+
+    loadHistoricalCandles(initTf, { limit: 5000 });
+    refreshPortal(initTf);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     const id = setInterval(() => {
-      refreshPortal(config?.timeframe);
+      refreshPortal(selectedTf);
     }, 4500);
     return () => clearInterval(id);
-  }, [refreshPortal, config?.timeframe]);
+  }, [refreshPortal, selectedTf]);
+
+  const handleTimeframeChange = async (tf: "1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d") => {
+    setSelectedTf(tf);
+    localStorage.setItem("gold_portal_timeframe", tf);
+    setJumpDate("");
+    setFocusTimestamp(null);
+    await Promise.all([
+      loadHistoricalCandles(tf, { limit: 5000 }),
+      updateConfig({ timeframe: tf }),
+    ]);
+  };
 
   const updateConfig = async (patch: Partial<GoldPortalConfig>) => {
     const optimistic = config ? { ...config, ...patch } : null;
@@ -488,23 +595,55 @@ export default function GoldTradingPortalPage() {
         <div className="xl:col-span-8 flex flex-col gap-3">
           <div className="bg-[#0b101b] border border-slate-800/80 rounded-xl overflow-hidden">
             <div className="px-3.5 py-2 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                {(["1m", "5m", "15m", "1h"] as const).map((tf) => (
+              <div className="flex items-center gap-1 flex-wrap">
+                {(["1m", "5m", "15m", "30m", "1h", "4h", "1d"] as const).map((tf) => (
                   <button
                     key={tf}
-                    onClick={() => updateConfig({ timeframe: tf })}
+                    onClick={() => handleTimeframeChange(tf)}
                     className={`px-2.5 py-1 rounded-md text-xs font-mono font-semibold transition ${
-                      (config?.timeframe || "5m") === tf
+                      selectedTf === tf
                         ? "bg-amber-500 text-slate-950"
                         : "bg-slate-900 text-slate-400 hover:text-white"
                     }`}
                   >
-                    {tf}
+                    {tf === "1d" ? "1D" : tf}
                   </button>
                 ))}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                {/* Date Jump Control */}
+                <div className="flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-lg px-2 py-0.5">
+                  <input
+                    type="date"
+                    value={jumpDate}
+                    onChange={(e) => setJumpDate(e.target.value)}
+                    className="bg-transparent text-[11px] font-mono text-slate-200 focus:outline-none"
+                    title="Jump to historical date"
+                  />
+                  <button
+                    onClick={() => {
+                      if (jumpDate) loadHistoricalCandles(selectedTf, { limit: 5000, jumpDate });
+                    }}
+                    disabled={!jumpDate || loadingHistory}
+                    className="px-1.5 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 disabled:opacity-40 text-[10px] font-mono text-amber-300"
+                  >
+                    Go
+                  </button>
+                  {focusTimestamp && (
+                    <button
+                      onClick={() => {
+                        setJumpDate("");
+                        loadHistoricalCandles(selectedTf, { limit: 5000 });
+                      }}
+                      className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-mono text-slate-300"
+                      title="Return to latest price"
+                    >
+                      Latest
+                    </button>
+                  )}
+                </div>
+
                 <div className="flex rounded-lg bg-slate-900 border border-slate-800 p-0.5">
                   <button
                     onClick={() => setChartMode("engine")}
@@ -524,21 +663,60 @@ export default function GoldTradingPortalPage() {
                   </button>
                 </div>
                 <button
-                  onClick={() => refreshPortal(config?.timeframe)}
+                  onClick={() => loadHistoricalCandles(selectedTf, { limit: Math.max(5000, chartCandles.length) })}
                   className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-amber-300 transition"
-                  title="Refresh now"
+                  title="Reload historical candles"
                 >
-                  <RefreshCw className="w-3.5 h-3.5" />
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingHistory ? "animate-spin text-amber-400" : ""}`} />
                 </button>
               </div>
             </div>
 
+            {/* Historical Data Telemetry Sub-bar */}
+            <div className="px-3.5 py-1.5 bg-slate-950/60 border-b border-slate-800/60 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-400">
+              <div className="flex items-center gap-3 flex-wrap">
+                <span>
+                  Loaded: <strong className="text-amber-300">{(chartCandles.length || candles.length).toLocaleString()}</strong> candles
+                </span>
+                {chartCandles.length > 0 && (
+                  <span>
+                    Oldest:{" "}
+                    <strong className="text-slate-200">
+                      {new Date(chartCandles[0].time * 1000).toLocaleDateString("en-GB", {
+                        day: "2-digit",
+                        month: "short",
+                        year: "numeric",
+                      })}
+                    </strong>
+                  </span>
+                )}
+                <span>
+                  Source: <strong className="text-sky-300">{candleSource}</strong>
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                {chartCandles.length < 10000 && hasMoreHistory && (
+                  <button
+                    onClick={loadMoreHistory}
+                    disabled={loadingHistory}
+                    className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 text-[10px] transition"
+                  >
+                    {loadingHistory ? "Loading..." : "+ Load Older (up to 10k)"}
+                  </button>
+                )}
+              </div>
+            </div>
+
             <GoldLiveChart
-              candles={candles}
+              candles={chartCandles.length > 0 ? chartCandles : candles}
               positions={positions}
               vwap={telemetry?.vwap}
               mode={chartMode}
-              timeframe={config?.timeframe || "5m"}
+              timeframe={selectedTf}
+              hasMoreHistory={hasMoreHistory}
+              loadingHistory={loadingHistory}
+              onLoadMoreHistory={loadMoreHistory}
+              focusTimestamp={focusTimestamp}
             />
           </div>
 

@@ -25,7 +25,7 @@ export async function GET(req: NextRequest) {
     const config = await getGoldPortalConfig();
     const state = await getGoldEngineState();
     const tfParam = req.nextUrl.searchParams.get("timeframe");
-    const timeframe = (tfParam || config.timeframe) as "1m" | "5m" | "15m" | "1h";
+    const timeframe = (tfParam || config.timeframe) as "1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d";
 
     const accessToken = await getValidAccessToken();
     const active = await getActiveSelection();

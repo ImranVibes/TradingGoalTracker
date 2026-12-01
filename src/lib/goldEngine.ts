@@ -13,7 +13,7 @@ export type SignalFrequencyMode = "AGGRESSIVE" | "BALANCED" | "CONSERVATIVE";
 export interface GoldPortalConfig {
   mode: BotExecutionMode;
   frequency: SignalFrequencyMode;
-  timeframe: "1m" | "5m" | "15m" | "1h";
+  timeframe: "1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d";
   enabledStrategies: GoldStrategyId[];
   riskPerTradePct: number;
   maxLots: number;
