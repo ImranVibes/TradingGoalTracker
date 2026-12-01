@@ -467,7 +467,8 @@ export function analyzeGoldSignals(params: {
     reason: string,
     isTrendStrategy: boolean,
     isMeanRevert: boolean,
-    isLiquidityOrOrderflow = false
+    isLiquidityOrOrderflow = false,
+    slMultOverride?: number
   ) => {
     if (!config.enabledStrategies.includes(strategy)) return;
 
@@ -493,7 +494,7 @@ export function analyzeGoldSignals(params: {
     if (conf < minConfidence) return;
 
     // Dynamic SL bounded by ATR & recent swing structure (never wider than 2.2x ATR)
-    const atrSl = atr * config.atrSlMultiplier;
+    const atrSl = atr * (slMultOverride ?? config.atrSlMultiplier);
     const structDist =
       side === "BUY"
         ? Math.max(1.1, livePrice - recentSwingLow + atr * 0.25)
@@ -653,38 +654,49 @@ export function analyzeGoldSignals(params: {
     );
   }
 
-  // 5. ICT Killzone + OTE / Premium-Discount Equilibrium (SMC)
-  const inKillzone = (barHourUtc >= 7 && barHourUtc <= 10) || (barHourUtc >= 12 && barHourUtc <= 15);
-  if (inKillzone) {
-    const dealWindow = confirmedCandles.slice(-36);
+  // 5. ICT Killzone + OTE / Liquidity Sweep Reversal (London 07-11 UTC + NY 13-16 UTC, skipping 12:00 NY Open whipsaw)
+  const inIctKillzone = (barHourUtc >= 7 && barHourUtc <= 11) || (barHourUtc >= 13 && barHourUtc <= 16);
+  if (inIctKillzone && adx >= 18 && adx <= 55 && volRatio >= 1.1) {
+    const dealWindow = confirmedCandles.slice(-72);
     const dealHigh = Math.max(...dealWindow.map((c) => c.high));
     const dealLow = Math.min(...dealWindow.map((c) => c.low));
-    const dealRange = Math.max(1.5, dealHigh - dealLow);
-    const fibPos = (cLast.close - dealLow) / dealRange; // <0.5 = Discount, >0.5 = Premium; OTE = 0.21-0.38 (buy) / 0.62-0.79 (sell)
-    const bullMss = cLast.close > cPrev.high && cLast.close > ema21 && buyPressure >= 0.64;
-    const bearMss = cLast.close < cPrev.low && cLast.close < ema21 && sellPressure >= 0.64;
+    const dealRange = Math.max(2.0, dealHigh - dealLow);
+    const fibPos = (cLast.close - dealLow) / dealRange;
 
-    if (fibPos >= 0.15 && fibPos <= 0.42 && bullMss && volRatio >= 1.05) {
+    const bullSweepMss =
+      cLast.low < cPrev.low &&
+      cLast.close > cPrev.high &&
+      cLast.close > cLast.open &&
+      rsi <= 55;
+    const bearSweepMss =
+      cLast.high > cPrev.high &&
+      cLast.close < cPrev.low &&
+      cLast.close < cLast.open &&
+      rsi >= 45;
+
+    if (fibPos >= 0.10 && fibPos <= 0.42 && bullSweepMss) {
       addCandidate(
         "ICT_OTE_KILLZONE",
         "ICT Killzone + OTE / Discount",
         "BUY",
-        75,
-        `ICT Killzone Discount OTE (${(fibPos * 100).toFixed(0)}% of range) + Bullish MSS & orderflow.`,
+        78,
+        `ICT Killzone Discount OTE (${(fibPos * 100).toFixed(0)}%) + Sell-Side Sweep & Bullish Displacement.`,
         false,
         false,
-        true
+        true,
+        2.0
       );
-    } else if (fibPos >= 0.58 && fibPos <= 0.85 && bearMss && volRatio >= 1.05) {
+    } else if (fibPos >= 0.58 && fibPos <= 0.90 && bearSweepMss) {
       addCandidate(
         "ICT_OTE_KILLZONE",
         "ICT Killzone + OTE / Discount",
         "SELL",
-        75,
-        `ICT Killzone Premium OTE (${(fibPos * 100).toFixed(0)}% of range) + Bearish MSS & orderflow.`,
+        78,
+        `ICT Killzone Premium OTE (${(fibPos * 100).toFixed(0)}%) + Buy-Side Sweep & Bearish Displacement.`,
         false,
         false,
-        true
+        true,
+        2.0
       );
     }
   }

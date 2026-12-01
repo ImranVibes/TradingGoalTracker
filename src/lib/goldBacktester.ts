@@ -2,6 +2,10 @@ import type { GoldCandle } from "./ctrader";
 import type { GoldStrategyId } from "./goldConstants";
 import {
   analyzeGoldSignals,
+  calcADX,
+  calcATR,
+  calcEMA,
+  calcRSI,
   DEFAULT_GOLD_CONFIG,
   GoldPortalConfig,
   SignalFrequencyMode,
@@ -42,6 +46,17 @@ export interface BacktestMetrics {
   avgHoldingMinutes: number;
 }
 
+export interface TradeEnvironmentSnapshot {
+  session: string;
+  marketCondition: string;
+  adx: number;
+  rsi: number;
+  atr: number;
+  volRatio: number;
+  orderflowPct: number;
+  trendAligned: boolean;
+}
+
 export interface BacktestTradeRecord {
   side: "BUY" | "SELL";
   strategy: string;
@@ -52,8 +67,22 @@ export interface BacktestTradeRecord {
   lots: number;
   netPnl: number;
   rMultiple: number;
+  mfeR: number;
   exitReason: string;
   split: "TRAIN" | "VALIDATION" | "OUT_OF_SAMPLE";
+  env: TradeEnvironmentSnapshot;
+  forensicNote: string;
+}
+
+export interface ForensicSummary {
+  winAvgAdx: number;
+  lossAvgAdx: number;
+  winAvgVolRatio: number;
+  lossAvgVolRatio: number;
+  winAvgOrderflow: number;
+  lossAvgOrderflow: number;
+  sessionBreakdown: { session: string; trades: number; winRate: number; netPnl: number }[];
+  lossCauses: { cause: string; count: number; totalLoss: number; advice: string }[];
 }
 
 export interface BacktestResult {
@@ -64,6 +93,7 @@ export interface BacktestResult {
   train: BacktestMetrics;
   validation: BacktestMetrics;
   outOfSample: BacktestMetrics;
+  forensics: ForensicSummary;
   equityCurve: { time: number; equity: number }[];
   recentTrades: BacktestTradeRecord[];
 }
@@ -178,6 +208,90 @@ function computeMetrics(trades: BacktestTradeRecord[], startingBalance: number):
   };
 }
 
+function getBarSession(unixSec: number): string {
+  const hr = new Date(unixSec * 1000).getUTCHours();
+  if (hr >= 12 && hr < 16) return "NY_OVERLAP";
+  if (hr >= 7 && hr < 12) return "LONDON";
+  if (hr >= 16 && hr < 21) return "NEW_YORK";
+  if (hr >= 0 && hr < 7) return "ASIAN";
+  return "ROLLOVER";
+}
+
+function buildForensics(trades: BacktestTradeRecord[]): ForensicSummary {
+  const wins = trades.filter((t) => t.netPnl > 0);
+  const losses = trades.filter((t) => t.netPnl <= 0);
+  const avg = (arr: BacktestTradeRecord[], fn: (t: BacktestTradeRecord) => number) =>
+    arr.length > 0 ? Number((arr.reduce((s, t) => s + fn(t), 0) / arr.length).toFixed(2)) : 0;
+
+  const sessMap = new Map<string, BacktestTradeRecord[]>();
+  for (const t of trades) {
+    const k = t.env.session;
+    if (!sessMap.has(k)) sessMap.set(k, []);
+    sessMap.get(k)!.push(t);
+  }
+  const sessionBreakdown = Array.from(sessMap.entries()).map(([session, list]) => {
+    const w = list.filter((x) => x.netPnl > 0).length;
+    return {
+      session,
+      trades: list.length,
+      winRate: Number(((w / list.length) * 100).toFixed(1)),
+      netPnl: Number(list.reduce((s, x) => s + x.netPnl, 0).toFixed(2)),
+    };
+  });
+
+  const causeBuckets = [
+    {
+      cause: "Counter-Trend (Against EMA 200)",
+      match: (t: BacktestTradeRecord) => !t.env.trendAligned,
+      advice: "Enable EMA 200 trend alignment filter to avoid fighting higher-timeframe flow.",
+    },
+    {
+      cause: "Low-Liquidity Asian / Rollover Session",
+      match: (t: BacktestTradeRecord) => t.env.session === "ASIAN" || t.env.session === "ROLLOVER",
+      advice: "Restrict trading to London & NY sessions where Gold liquidity is cleaner.",
+    },
+    {
+      cause: "Sideways / Choppy Market (ADX < 20)",
+      match: (t: BacktestTradeRecord) => t.env.adx < 20,
+      advice: "Require ADX >= 20 so trend/breakout setups skip choppy consolidation.",
+    },
+    {
+      cause: "Reversed After +0.5R MFE (Missed Partial)",
+      match: (t: BacktestTradeRecord) => t.mfeR >= 0.5,
+      advice: "Tighten Auto-Breakeven trigger (e.g. 0.7R) or take earlier partial profit.",
+    },
+    {
+      cause: "Weak Volume (< 1.1x Avg)",
+      match: (t: BacktestTradeRecord) => t.env.volRatio < 1.1,
+      advice: "Increase minimum relative volume threshold to >= 1.15x.",
+    },
+  ];
+
+  const lossCauses = causeBuckets
+    .map((b) => {
+      const matched = losses.filter(b.match);
+      return {
+        cause: b.cause,
+        count: matched.length,
+        totalLoss: Number(matched.reduce((s, t) => s + t.netPnl, 0).toFixed(2)),
+        advice: b.advice,
+      };
+    })
+    .filter((x) => x.count > 0)
+    .sort((a, b) => a.totalLoss - b.totalLoss);
+
+  return {
+    winAvgAdx: avg(wins, (t) => t.env.adx),
+    lossAvgAdx: avg(losses, (t) => t.env.adx),
+    winAvgVolRatio: avg(wins, (t) => t.env.volRatio),
+    lossAvgVolRatio: avg(losses, (t) => t.env.volRatio),
+    winAvgOrderflow: avg(wins, (t) => t.env.orderflowPct),
+    lossAvgOrderflow: avg(losses, (t) => t.env.orderflowPct),
+    sessionBreakdown,
+    lossCauses,
+  };
+}
+
 /**
  * Strictly non-repainting, anti-lookahead bar-by-bar backtest.
  * At bar `i`, only `candles[0..i-1]` are visible; entry fills at `candles[i].open` + spread + slippage.
@@ -216,6 +330,8 @@ export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): 
     realizedPartialPnl: number;
     riskUsd: number;
     movedBe: boolean;
+    mfeR: number;
+    env: TradeEnvironmentSnapshot;
     split: "TRAIN" | "VALIDATION" | "OUT_OF_SAMPLE";
   } | null = null;
 
@@ -229,6 +345,12 @@ export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): 
 
     // 1. Check exit on open position using conservative intra-bar SL-first rule + TP1 partial (50%) + BE/Trailing
     if (openPos) {
+      const barMfeR =
+        openPos.side === "BUY"
+          ? Math.max(0, (bar.high - halfSpread - openPos.entryPrice) / Math.max(0.01, openPos.origRiskDist))
+          : Math.max(0, (openPos.entryPrice - (bar.low + halfSpread)) / Math.max(0.01, openPos.origRiskDist));
+      openPos.mfeR = Number(Math.max(openPos.mfeR, barMfeR).toFixed(2));
+
       let fullExitPrice: number | null = null;
       let exitReason = "";
 
@@ -311,6 +433,26 @@ export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): 
         const netPnl = Number((openPos.realizedPartialPnl + gross - comm).toFixed(2));
         equity = Number((equity + netPnl).toFixed(2));
 
+        let forensicNote = "";
+        if (netPnl > 0) {
+          forensicNote = `Won (${openPos.env.session}, ADX ${openPos.env.adx}, Vol ${openPos.env.volRatio}x, ${
+            openPos.env.trendAligned ? "Trend-Aligned" : "Counter-Trend"
+          }, OF ${openPos.env.orderflowPct}%)`;
+        } else {
+          const causes: string[] = [];
+          if (!openPos.env.trendAligned) causes.push("Counter-Trend vs EMA200");
+          if (openPos.env.session === "ASIAN" || openPos.env.session === "ROLLOVER") {
+            causes.push(`Low-Liq ${openPos.env.session}`);
+          }
+          if (openPos.env.adx < 20) causes.push(`Choppy ADX ${openPos.env.adx}`);
+          if (openPos.mfeR >= 0.5) causes.push(`Reversed after +${openPos.mfeR}R MFE`);
+          if (openPos.env.volRatio < 1.1) causes.push(`Weak Vol ${openPos.env.volRatio}x`);
+          forensicNote =
+            causes.length > 0
+              ? causes.join("; ")
+              : `Whipsaw / Stop Sweep (${openPos.env.session}, ADX ${openPos.env.adx}, OF ${openPos.env.orderflowPct}%)`;
+        }
+
         trades.push({
           side: openPos.side,
           strategy: openPos.strategy,
@@ -321,8 +463,11 @@ export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): 
           lots: openPos.lots,
           netPnl,
           rMultiple: openPos.riskUsd > 0 ? Number((netPnl / openPos.riskUsd).toFixed(2)) : 0,
+          mfeR: openPos.mfeR,
           exitReason,
           split,
+          env: openPos.env,
+          forensicNote,
         });
         openPos = null;
       }
@@ -357,6 +502,22 @@ export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): 
           (sig.side === "BUY" ? fillPrice + sig.slDistance * 1.5 : fillPrice - sig.slDistance * 1.5).toFixed(2)
         );
 
+        const vols = windowSlice.slice(-21, -1).map((c) => c.volume || 1);
+        const avgVol = vols.length > 0 ? vols.reduce((s, v) => s + v, 0) / vols.length : 1;
+        const lastBar = windowSlice[windowSlice.length - 1];
+        const volRatio = Number(((lastBar.volume || 1) / Math.max(1, avgVol)).toFixed(2));
+
+        const recent3 = windowSlice.slice(-3);
+        const upVol = recent3.reduce((s, c) => s + (c.close >= c.open ? c.volume || 1 : 0), 0);
+        const totVol = recent3.reduce((s, c) => s + (c.volume || 1), 0);
+        const buyPct = totVol > 0 ? (upVol / totVol) * 100 : 50;
+        const orderflowPct = Number((sig.side === "BUY" ? buyPct : 100 - buyPct).toFixed(1));
+
+        const emaSlice = candles.slice(Math.max(0, i - 220), i + 1).map((c) => c.close);
+        const ema200Arr = calcEMA(emaSlice, Math.min(200, emaSlice.length));
+        const ema200Val = ema200Arr[ema200Arr.length - 1] ?? bar.close;
+        const trendAligned = sig.side === "BUY" ? bar.close >= ema200Val : bar.close <= ema200Val;
+
         openPos = {
           side: sig.side,
           strategy: sig.strategyLabel,
@@ -372,6 +533,17 @@ export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): 
           realizedPartialPnl: 0,
           riskUsd: sig.estimatedRiskUsd,
           movedBe: false,
+          mfeR: 0,
+          env: {
+            session: getBarSession(nextBar.time),
+            marketCondition: res.overview.condition,
+            adx: Number(res.overview.adx.toFixed(1)),
+            rsi: Number(res.overview.rsi.toFixed(1)),
+            atr: Number(res.overview.atr.toFixed(2)),
+            volRatio,
+            orderflowPct,
+            trendAligned,
+          },
           split,
         };
       }
@@ -390,6 +562,7 @@ export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): 
     train: computeMetrics(trades.filter((t) => t.split === "TRAIN"), params.startingBalance),
     validation: computeMetrics(trades.filter((t) => t.split === "VALIDATION"), params.startingBalance),
     outOfSample: computeMetrics(trades.filter((t) => t.split === "OUT_OF_SAMPLE"), params.startingBalance),
+    forensics: buildForensics(trades),
     equityCurve,
     recentTrades: trades.slice(-40).reverse(),
   };

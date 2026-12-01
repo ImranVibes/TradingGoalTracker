@@ -731,6 +731,115 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                     </div>
                   ))}
                 </div>
+
+                {btResult.forensics && (
+                  <div className="p-3.5 rounded-xl bg-slate-900/70 border border-amber-500/25 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                        Win / Loss Forensic Analyzer
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono text-slate-300">
+                        <span>
+                          ADX: <b className="text-emerald-300">{btResult.forensics.winAvgAdx}</b> Win vs{" "}
+                          <b className="text-rose-300">{btResult.forensics.lossAvgAdx}</b> Loss
+                        </span>
+                        <span>
+                          Vol: <b className="text-emerald-300">{btResult.forensics.winAvgVolRatio}x</b> Win vs{" "}
+                          <b className="text-rose-300">{btResult.forensics.lossAvgVolRatio}x</b> Loss
+                        </span>
+                        <span>
+                          Orderflow: <b className="text-emerald-300">{btResult.forensics.winAvgOrderflow}%</b> Win vs{" "}
+                          <b className="text-rose-300">{btResult.forensics.lossAvgOrderflow}%</b> Loss
+                        </span>
+                      </div>
+                    </div>
+
+                    {btResult.forensics.sessionBreakdown.length > 0 && (
+                      <div className="flex flex-wrap gap-2">
+                        {btResult.forensics.sessionBreakdown.map((s: { session: string; trades: number; winRate: number; netPnl: number }) => (
+                          <div
+                            key={s.session}
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-950/70 border border-slate-800 text-[11px] font-mono"
+                          >
+                            <span className="text-slate-400">{s.session}:</span>{" "}
+                            <span className="text-white font-semibold">{s.trades}t</span>{" "}
+                            <span className={s.winRate >= 50 ? "text-emerald-300" : "text-amber-300"}>
+                              {s.winRate}%
+                            </span>{" "}
+                            <span className={s.netPnl >= 0 ? "text-emerald-400" : "text-rose-400"}>
+                              ${s.netPnl}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {btResult.forensics.lossCauses.length > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-semibold text-rose-300 uppercase tracking-wider">
+                          Why Losses Happened &amp; How to Prevent Them
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                          {btResult.forensics.lossCauses.map((lc: { cause: string; count: number; totalLoss: number; advice: string }) => (
+                            <div
+                              key={lc.cause}
+                              className="p-2.5 rounded-lg bg-rose-950/20 border border-rose-500/20 text-xs"
+                            >
+                              <div className="flex items-center justify-between font-mono">
+                                <span className="font-semibold text-rose-200">{lc.cause}</span>
+                                <span className="text-rose-400">
+                                  {lc.count} losses (${lc.totalLoss})
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-300 mt-1">{lc.advice}</div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {btResult.recentTrades.length > 0 && (
+                      <div className="overflow-x-auto max-h-64 overflow-y-auto border-t border-slate-800/80 pt-2">
+                        <table className="w-full text-[11px] font-mono">
+                          <thead>
+                            <tr className="text-slate-400 border-b border-slate-800 text-left">
+                              <th className="py-1.5 pr-2">Time (UTC)</th>
+                              <th className="py-1.5 pr-2">Side</th>
+                              <th className="py-1.5 pr-2">Session</th>
+                              <th className="py-1.5 pr-2">ADX</th>
+                              <th className="py-1.5 pr-2">Vol</th>
+                              <th className="py-1.5 pr-2">OF%</th>
+                              <th className="py-1.5 pr-2">MFE</th>
+                              <th className="py-1.5 pr-2">PnL</th>
+                              <th className="py-1.5">Forensic Diagnosis (Why Won / Lost)</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {btResult.recentTrades.slice(0, 25).map((t: any, idx: number) => (
+                              <tr key={`${t.entryTime}_${idx}`} className="border-b border-slate-800/40">
+                                <td className="py-1.5 pr-2 text-slate-400 whitespace-nowrap">
+                                  {new Date(t.entryTime * 1000).toISOString().slice(5, 16).replace("T", " ")}
+                                </td>
+                                <td className={`py-1.5 pr-2 font-bold ${t.side === "BUY" ? "text-emerald-400" : "text-rose-400"}`}>
+                                  {t.side}
+                                </td>
+                                <td className="py-1.5 pr-2 text-slate-300">{t.env?.session || "-"}</td>
+                                <td className="py-1.5 pr-2 text-slate-300">{t.env?.adx ?? "-"}</td>
+                                <td className="py-1.5 pr-2 text-slate-300">{t.env ? `${t.env.volRatio}x` : "-"}</td>
+                                <td className="py-1.5 pr-2 text-slate-300">{t.env ? `${t.env.orderflowPct}%` : "-"}</td>
+                                <td className="py-1.5 pr-2 text-amber-300">+{t.mfeR ?? 0}R</td>
+                                <td className={`py-1.5 pr-2 font-bold ${t.netPnl > 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                                  ${t.netPnl}
+                                </td>
+                                <td className="py-1.5 font-sans text-slate-200">{t.forensicNote}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
