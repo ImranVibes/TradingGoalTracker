@@ -18,6 +18,7 @@ import {
   Compass,
   ClipboardCheck,
   Bot,
+  Crown,
   type LucideIcon,
 } from "lucide-react";
 
@@ -135,6 +136,14 @@ export const ALL_SIDEBAR_ITEMS: SidebarItemDef[] = [
     href: "/analytics",
     icon: BarChart3,
     category: "Finance",
+  },
+  {
+    id: "gold-trading",
+    name: "Gold Trading",
+    href: "/gold-trading",
+    icon: Crown,
+    badge: "Portal",
+    category: "Tools",
   },
   {
     id: "settings",

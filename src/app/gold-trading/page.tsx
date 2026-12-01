@@ -1,0 +1,1074 @@
+"use client";
+
+import React, { useState, useEffect, useCallback } from "react";
+import Link from "next/link";
+import {
+  ArrowLeft,
+  Crown,
+  Link2,
+  LogOut,
+  Power,
+  ShieldAlert,
+  TrendingUp,
+  TrendingDown,
+  Zap,
+  RefreshCw,
+  Sliders,
+  Activity,
+  History,
+  Terminal,
+  CheckCircle2,
+  AlertTriangle,
+  XCircle,
+} from "lucide-react";
+import { GoldLiveChart } from "@/components/gold-portal/GoldLiveChart";
+import type {
+  CTraderAccountInfo,
+  CTraderDeal,
+  CTraderPosition,
+  GoldCandle,
+} from "@/lib/ctrader";
+import type {
+  BotExecutionMode,
+  GoldAuditEntry,
+  GoldPortalConfig,
+  GoldSignal,
+  GoldStrategyId,
+  SignalFrequencyMode,
+} from "@/lib/goldEngine";
+
+const STRATEGY_META: { id: GoldStrategyId; name: string; desc: string }[] = [
+  {
+    id: "LIQUIDITY_FVG",
+    name: "Liquidity Sweep + FVG",
+    desc: "Catches Asian/London high-low sweeps & Fair Value Gap reversals",
+  },
+  {
+    id: "VWAP_EMA_MOMENTUM",
+    name: "VWAP + EMA Momentum",
+    desc: "Rides EMA(9/21/50) trend expansions above/below session VWAP",
+  },
+  {
+    id: "RSI_BB_MEAN_REVERT",
+    name: "RSI + BB Snapback",
+    desc: "Fades overextended Gold spikes at Bollinger Band extremes",
+  },
+  {
+    id: "SQUEEZE_BREAKOUT",
+    name: "Volatility Squeeze Breakout",
+    desc: "Enters high-volume breakouts after tight Gold consolidation",
+  },
+];
+
+export default function GoldTradingPortalPage() {
+  const [connected, setConnected] = useState(false);
+  const [accounts, setAccounts] = useState<CTraderAccountInfo[]>([]);
+  const [activeAccount, setActiveAccount] = useState<any>(null);
+  const [snapshot, setSnapshot] = useState<any>(null);
+  const [deals, setDeals] = useState<CTraderDeal[]>([]);
+  const [snapshotError, setSnapshotError] = useState<string | null>(null);
+
+  const [config, setConfig] = useState<GoldPortalConfig | null>(null);
+  const [candles, setCandles] = useState<GoldCandle[]>([]);
+  const [telemetry, setTelemetry] = useState<any>(null);
+  const [activeSignals, setActiveSignals] = useState<GoldSignal[]>([]);
+  const [signalHistory, setSignalHistory] = useState<GoldSignal[]>([]);
+  const [auditLog, setAuditLog] = useState<GoldAuditEntry[]>([]);
+
+  const [chartMode, setChartMode] = useState<"engine" | "tradingview">("engine");
+  const [dockTab, setDockTab] = useState<"positions" | "signals" | "history" | "audit">("positions");
+  const [rightTab, setRightTab] = useState<"ticket" | "strategy">("ticket");
+
+  // Manual Order Ticket State
+  const [orderLots, setOrderLots] = useState<number>(0.01);
+  const [slDistance, setSlDistance] = useState<number>(3.5);
+  const [tpDistance, setTpDistance] = useState<number>(6.5);
+  const [orderBusy, setOrderBusy] = useState(false);
+  const [toast, setToast] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+
+  const showToast = useCallback((type: "ok" | "err", text: string) => {
+    setToast({ type, text });
+    setTimeout(() => setToast(null), 5000);
+  }, []);
+
+  const refreshPortal = useCallback(async (tfOverride?: string) => {
+    try {
+      const [statusRes, engineRes] = await Promise.all([
+        fetch("/api/ctrader/status", { cache: "no-store" }),
+        fetch(`/api/gold-portal/engine${tfOverride ? `?timeframe=${tfOverride}` : ""}`, {
+          cache: "no-store",
+        }),
+      ]);
+
+      if (statusRes.ok) {
+        const s = await statusRes.json();
+        setConnected(Boolean(s.connected));
+        setAccounts(s.accounts || []);
+        setActiveAccount(s.activeAccount || null);
+        setSnapshot(s.snapshot || null);
+        setDeals(s.deals || []);
+        setSnapshotError(s.snapshotError || null);
+      }
+
+      if (engineRes.ok) {
+        const e = await engineRes.json();
+        if (e.config) setConfig(e.config);
+        if (e.candles) setCandles(e.candles);
+        if (e.telemetry) setTelemetry(e.telemetry);
+        if (e.activeSignals) setActiveSignals(e.activeSignals);
+        if (e.signalHistory) setSignalHistory(e.signalHistory);
+        if (e.auditLog) setAuditLog(e.auditLog);
+        if (e.autoActionMsg) {
+          showToast("ok", e.autoActionMsg);
+        }
+      }
+    } catch {
+      // silent background poll retry
+    }
+  }, [showToast]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("connected") === "1") {
+      showToast("ok", "FP Markets cTrader connected! Demo account selected by default.");
+      window.history.replaceState({}, "", "/gold-trading");
+    } else if (params.get("auth_error")) {
+      showToast("err", `cTrader OAuth error: ${params.get("auth_error")}`);
+      window.history.replaceState({}, "", "/gold-trading");
+    }
+    refreshPortal();
+  }, [refreshPortal, showToast]);
+
+  useEffect(() => {
+    const id = setInterval(() => {
+      refreshPortal(config?.timeframe);
+    }, 4500);
+    return () => clearInterval(id);
+  }, [refreshPortal, config?.timeframe]);
+
+  const updateConfig = async (patch: Partial<GoldPortalConfig>) => {
+    const optimistic = config ? { ...config, ...patch } : null;
+    if (optimistic) setConfig(optimistic);
+    const res = await fetch("/api/gold-portal/engine", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    const data = await res.json();
+    if (data.success && data.config) {
+      setConfig(data.config);
+      refreshPortal(data.config.timeframe);
+    }
+  };
+
+  const handleSelectAccount = async (ctidTraderAccountId: number, isLive: boolean) => {
+    const res = await fetch("/api/ctrader/account", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "select", ctidTraderAccountId, isLive }),
+    });
+    const data = await res.json();
+    if (data.success) {
+      showToast("ok", `Switched to ${isLive ? "LIVE" : "DEMO"} #${ctidTraderAccountId}`);
+      refreshPortal(config?.timeframe);
+    } else {
+      showToast("err", data.error || "Failed to switch account");
+    }
+  };
+
+  const handleDisconnect = async () => {
+    await fetch("/api/ctrader/account", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "disconnect" }),
+    });
+    setConnected(false);
+    setAccounts([]);
+    setSnapshot(null);
+    showToast("ok", "Disconnected cTrader session.");
+  };
+
+  const executeOrder = async (
+    side: "BUY" | "SELL",
+    lots = orderLots,
+    slDist = slDistance,
+    tpDist = tpDistance,
+    comment = "GoldPortalManual"
+  ) => {
+    if (!connected) {
+      showToast("err", "Connect your FP Markets cTrader account first.");
+      return;
+    }
+    setOrderBusy(true);
+    try {
+      const res = await fetch("/api/ctrader/order", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "market",
+          side,
+          lots,
+          slDistance: slDist,
+          tpDistance: tpDist,
+          comment,
+        }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        showToast("ok", `${side} ${lots} lots XAUUSD submitted!`);
+        refreshPortal(config?.timeframe);
+      } else {
+        showToast("err", data.error || "Order rejected");
+      }
+    } finally {
+      setOrderBusy(false);
+    }
+  };
+
+  const closePos = async (pos: CTraderPosition) => {
+    setOrderBusy(true);
+    try {
+      const res = await fetch("/api/ctrader/order", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "close",
+          positionId: pos.positionId,
+          volumeRaw: pos.volumeRaw,
+        }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        showToast("ok", `Closed position #${pos.positionId}`);
+        refreshPortal(config?.timeframe);
+      } else {
+        showToast("err", data.error || "Failed to close position");
+      }
+    } finally {
+      setOrderBusy(false);
+    }
+  };
+
+  const moveBreakeven = async (pos: CTraderPosition) => {
+    const be = Number((pos.side === "BUY" ? pos.entryPrice + 0.2 : pos.entryPrice - 0.2).toFixed(2));
+    const res = await fetch("/api/ctrader/order", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "amend",
+        positionId: pos.positionId,
+        stopLoss: be,
+        takeProfit: pos.takeProfit,
+      }),
+    });
+    const data = await res.json();
+    if (data.success) {
+      showToast("ok", `Moved #${pos.positionId} SL to Breakeven ($${be})`);
+      refreshPortal(config?.timeframe);
+    } else {
+      showToast("err", data.error || "Failed to amend SL");
+    }
+  };
+
+  const handleKillSwitch = async () => {
+    await updateConfig({ mode: "OFF" });
+    if (connected && snapshot?.positions?.length > 0) {
+      await fetch("/api/ctrader/order", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "close_all" }),
+      });
+    }
+    showToast("ok", "KILL SWITCH TRIGGERED: Bot disarmed & open positions closed.");
+    refreshPortal(config?.timeframe);
+  };
+
+  const applyRiskPreset = (pct: number) => {
+    const equity = snapshot?.equity || 100;
+    const riskDollars = equity * (pct / 100);
+    const lots = Math.max(0.01, Math.min(config?.maxLots || 0.5, Math.floor((riskDollars / (slDistance * 100)) * 100) / 100));
+    setOrderLots(lots);
+  };
+
+  const liveBid = snapshot?.spot?.bid || telemetry?.price || 0;
+  const liveAsk = snapshot?.spot?.ask || telemetry?.price || 0;
+  const liveSpread = snapshot?.spot?.spread ?? 0.25;
+  const equity = snapshot?.equity ?? 0;
+  const positions: CTraderPosition[] = snapshot?.positions || [];
+  const totalUnrealized = positions.reduce((s, p) => s + p.unrealizedPnl, 0);
+  const estRiskUsd = Number((orderLots * slDistance * 100).toFixed(2));
+  const estRewardUsd = Number((orderLots * tpDistance * 100).toFixed(2));
+
+  return (
+    <div className="min-h-screen bg-[#070b13] text-slate-100 flex flex-col">
+      {/* Standalone Top Portal Bar */}
+      <header className="border-b border-amber-500/20 bg-[#0b101b]/95 backdrop-blur px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 sticky top-0 z-40">
+        <div className="flex items-center gap-3">
+          <Link
+            href="/"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-xs text-slate-300 hover:text-white transition"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Exit to Tracker</span>
+          </Link>
+
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-amber-400 to-yellow-600 flex items-center justify-center shadow-lg shadow-amber-500/20">
+              <Crown className="w-4 h-4 text-slate-950" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-bold tracking-tight text-amber-300">
+                  FP MARKETS GOLD PORTAL
+                </span>
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                  XAUUSD
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-400">
+                {telemetry?.session || "Initializing Gold Feed..."}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Live XAUUSD Quote & Bias */}
+        <div className="flex items-center gap-4 bg-slate-950/80 border border-slate-800 rounded-xl px-3.5 py-1.5">
+          <div>
+            <div className="text-[10px] text-slate-500 uppercase font-mono">Bid / Ask</div>
+            <div className="text-sm font-mono font-bold text-white flex items-center gap-1.5">
+              <span className="text-rose-400">{liveBid ? liveBid.toFixed(2) : "--"}</span>
+              <span className="text-slate-600">/</span>
+              <span className="text-emerald-400">{liveAsk ? liveAsk.toFixed(2) : "--"}</span>
+            </div>
+          </div>
+          <div className="h-6 w-px bg-slate-800" />
+          <div>
+            <div className="text-[10px] text-slate-500 uppercase font-mono">Spread</div>
+            <div className="text-xs font-mono text-amber-300">${liveSpread.toFixed(2)}</div>
+          </div>
+          <div className="h-6 w-px bg-slate-800" />
+          <div>
+            <div className="text-[10px] text-slate-500 uppercase font-mono">Bias</div>
+            <span
+              className={`text-xs font-mono font-semibold ${
+                telemetry?.bias === "BULLISH"
+                  ? "text-emerald-400"
+                  : telemetry?.bias === "BEARISH"
+                  ? "text-rose-400"
+                  : "text-slate-300"
+              }`}
+            >
+              {telemetry?.bias || "NEUTRAL"}
+            </span>
+          </div>
+        </div>
+
+        {/* Account Connection + Bot Mode + Kill Switch */}
+        <div className="flex items-center gap-2 flex-wrap">
+          {connected ? (
+            <div className="flex items-center gap-1.5">
+              <select
+                value={activeAccount?.ctidTraderAccountId || ""}
+                onChange={(e) => {
+                  const id = Number(e.target.value);
+                  const found = accounts.find((a) => a.ctidTraderAccountId === id);
+                  if (found) handleSelectAccount(found.ctidTraderAccountId, found.isLive);
+                }}
+                className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-100"
+              >
+                {accounts.map((acc) => (
+                  <option key={acc.ctidTraderAccountId} value={acc.ctidTraderAccountId}>
+                    {acc.isLive ? "LIVE" : "DEMO"} #{acc.traderLogin || acc.ctidTraderAccountId} ({acc.depositCurrency || "USD"})
+                  </option>
+                ))}
+              </select>
+              <button
+                onClick={handleDisconnect}
+                title="Disconnect cTrader"
+                className="p-1.5 rounded-lg bg-slate-900 hover:bg-rose-950/60 border border-slate-700 hover:border-rose-500/40 text-slate-400 hover:text-rose-300 transition"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ) : (
+            <a
+              href="/api/ctrader/auth"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs transition shadow-md shadow-amber-500/20"
+            >
+              <Link2 className="w-3.5 h-3.5" />
+              <span>Connect FP Markets cTrader</span>
+            </a>
+          )}
+
+          {config && (
+            <div className="flex items-center rounded-lg bg-slate-900 border border-slate-800 p-0.5">
+              {(["OFF", "SEMI_AUTO", "FULL_AUTO"] as BotExecutionMode[]).map((m) => (
+                <button
+                  key={m}
+                  onClick={() => updateConfig({ mode: m })}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-mono font-semibold transition ${
+                    config.mode === m
+                      ? m === "FULL_AUTO"
+                        ? "bg-emerald-500 text-slate-950"
+                        : m === "SEMI_AUTO"
+                        ? "bg-amber-500 text-slate-950"
+                        : "bg-slate-700 text-white"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  {m === "FULL_AUTO" ? "AUTO" : m === "SEMI_AUTO" ? "SEMI" : "OFF"}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <button
+            onClick={handleKillSwitch}
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600/90 hover:bg-rose-500 text-white text-xs font-bold transition shadow-md shadow-rose-600/20"
+            title="Disarm Bot & Close All Open Positions"
+          >
+            <Power className="w-3.5 h-3.5" />
+            <span>KILL</span>
+          </button>
+        </div>
+      </header>
+
+      {toast && (
+        <div
+          className={`mx-4 mt-3 px-4 py-2.5 rounded-xl border text-xs font-medium flex items-center justify-between ${
+            toast.type === "ok"
+              ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+              : "bg-rose-500/10 border-rose-500/30 text-rose-300"
+          }`}
+        >
+          <span>{toast.text}</span>
+          <button onClick={() => setToast(null)} className="text-slate-400 hover:text-white">
+            ✕
+          </button>
+        </div>
+      )}
+
+      {snapshotError && (
+        <div className="mx-4 mt-3 px-4 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>cTrader Sync Notice: {snapshotError}</span>
+        </div>
+      )}
+
+      {/* Account Telemetry Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5 px-4 pt-3">
+        {[
+          { label: "Mode", value: connected ? (activeAccount?.isLive ? "LIVE REAL" : "DEMO TEST") : "PREVIEW", accent: activeAccount?.isLive ? "text-rose-400" : "text-amber-300" },
+          { label: "Balance", value: connected ? `$${(snapshot?.balance ?? 0).toFixed(2)}` : "$--", accent: "text-white" },
+          { label: "Equity", value: connected ? `$${equity.toFixed(2)}` : "$--", accent: "text-white" },
+          {
+            label: "Floating PnL",
+            value: connected ? `${totalUnrealized >= 0 ? "+" : ""}$${totalUnrealized.toFixed(2)}` : "$0.00",
+            accent: totalUnrealized >= 0 ? "text-emerald-400" : "text-rose-400",
+          },
+          { label: "Free Margin", value: connected ? `$${(snapshot?.freeMargin ?? 0).toFixed(2)}` : "$--", accent: "text-sky-300" },
+          { label: "Leverage", value: connected ? `1:${snapshot?.leverage ?? 500}` : "1:500", accent: "text-slate-200" },
+          { label: "Gold ATR(14)", value: telemetry ? `$${telemetry.atr}` : "--", accent: "text-amber-300" },
+          { label: "RSI(14)", value: telemetry ? `${telemetry.rsi}` : "--", accent: telemetry?.rsi > 70 ? "text-rose-400" : telemetry?.rsi < 30 ? "text-emerald-400" : "text-slate-200" },
+        ].map((stat) => (
+          <div
+            key={stat.label}
+            className="bg-[#0b101b] border border-slate-800/80 rounded-xl px-3 py-2"
+          >
+            <div className="text-[10px] text-slate-500 uppercase tracking-wider">{stat.label}</div>
+            <div className={`text-sm font-mono font-bold mt-0.5 ${stat.accent}`}>{stat.value}</div>
+          </div>
+        ))}
+      </div>
+
+      {/* Main Trading Workspace */}
+      <div className="flex-1 grid grid-cols-1 xl:grid-cols-12 gap-3 p-4">
+        {/* Left/Center: Chart + Bottom Dock */}
+        <div className="xl:col-span-8 flex flex-col gap-3">
+          <div className="bg-[#0b101b] border border-slate-800/80 rounded-xl overflow-hidden">
+            <div className="px-3.5 py-2 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                {(["1m", "5m", "15m", "1h"] as const).map((tf) => (
+                  <button
+                    key={tf}
+                    onClick={() => updateConfig({ timeframe: tf })}
+                    className={`px-2.5 py-1 rounded-md text-xs font-mono font-semibold transition ${
+                      (config?.timeframe || "5m") === tf
+                        ? "bg-amber-500 text-slate-950"
+                        : "bg-slate-900 text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    {tf}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <div className="flex rounded-lg bg-slate-900 border border-slate-800 p-0.5">
+                  <button
+                    onClick={() => setChartMode("engine")}
+                    className={`px-2.5 py-1 rounded text-[11px] font-medium ${
+                      chartMode === "engine" ? "bg-slate-700 text-white" : "text-slate-400"
+                    }`}
+                  >
+                    Engine Chart
+                  </button>
+                  <button
+                    onClick={() => setChartMode("tradingview")}
+                    className={`px-2.5 py-1 rounded text-[11px] font-medium ${
+                      chartMode === "tradingview" ? "bg-slate-700 text-white" : "text-slate-400"
+                    }`}
+                  >
+                    TradingView
+                  </button>
+                </div>
+                <button
+                  onClick={() => refreshPortal(config?.timeframe)}
+                  className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-amber-300 transition"
+                  title="Refresh now"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <GoldLiveChart
+              candles={candles}
+              positions={positions}
+              vwap={telemetry?.vwap}
+              mode={chartMode}
+              timeframe={config?.timeframe || "5m"}
+            />
+          </div>
+
+          {/* Bottom Dock: Positions / Signals / History / Audit */}
+          <div className="bg-[#0b101b] border border-slate-800/80 rounded-xl overflow-hidden flex-1 min-h-[260px] flex flex-col">
+            <div className="flex items-center gap-1 px-3 py-2 border-b border-slate-800/80 bg-slate-950/40 overflow-x-auto">
+              {[
+                { id: "positions", label: `Open Positions (${positions.length})`, icon: Activity },
+                { id: "signals", label: `Signal Feed (${activeSignals.length} live)`, icon: Zap },
+                { id: "history", label: `Trade History (${deals.length})`, icon: History },
+                { id: "audit", label: `Bot Audit (${auditLog.length})`, icon: Terminal },
+              ].map((t) => {
+                const Icon = t.icon;
+                return (
+                  <button
+                    key={t.id}
+                    onClick={() => setDockTab(t.id as any)}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition ${
+                      dockTab === t.id
+                        ? "bg-amber-500/15 text-amber-300 border border-amber-500/30"
+                        : "text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    <span>{t.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="p-3 overflow-auto flex-1">
+              {dockTab === "positions" && (
+                positions.length === 0 ? (
+                  <div className="text-center py-8 text-xs text-slate-500">
+                    {connected
+                      ? "No open XAUUSD positions on this FP Markets account."
+                      : "Connect your FP Markets cTrader account above to view & manage live positions."}
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {positions.map((pos) => (
+                      <div
+                        key={pos.positionId}
+                        className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-slate-900/70 border border-slate-800"
+                      >
+                        <div className="flex items-center gap-3">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[11px] font-mono font-bold ${
+                              pos.side === "BUY"
+                                ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
+                                : "bg-rose-500/15 text-rose-400 border border-rose-500/30"
+                            }`}
+                          >
+                            {pos.side} {pos.lots}
+                          </span>
+                          <div>
+                            <div className="text-xs font-mono font-semibold text-white">
+                              #{pos.positionId} • Entry ${pos.entryPrice.toFixed(2)}
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-400">
+                              SL: {pos.stopLoss ? `$${pos.stopLoss.toFixed(2)}` : "None"} | TP:{" "}
+                              {pos.takeProfit ? `$${pos.takeProfit.toFixed(2)}` : "None"}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`text-sm font-mono font-bold mr-2 ${
+                              pos.unrealizedPnl >= 0 ? "text-emerald-400" : "text-rose-400"
+                            }`}
+                          >
+                            {pos.unrealizedPnl >= 0 ? "+" : ""}${pos.unrealizedPnl.toFixed(2)}
+                          </span>
+                          <button
+                            onClick={() => moveBreakeven(pos)}
+                            className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-medium text-amber-300"
+                          >
+                            Breakeven
+                          </button>
+                          <button
+                            onClick={() => closePos(pos)}
+                            disabled={orderBusy}
+                            className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/30 text-[11px] font-semibold text-rose-300"
+                          >
+                            Close
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )
+              )}
+
+              {dockTab === "signals" && (
+                <div className="space-y-2">
+                  {[...activeSignals, ...signalHistory.filter((h) => !activeSignals.some((a) => a.id === h.id))]
+                    .slice(0, 12)
+                    .map((sig) => (
+                      <div
+                        key={sig.id}
+                        className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-slate-900/70 border border-slate-800"
+                      >
+                        <div className="space-y-1 max-w-xl">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span
+                              className={`px-2 py-0.5 rounded text-[11px] font-mono font-bold ${
+                                sig.side === "BUY"
+                                  ? "bg-emerald-500/15 text-emerald-400"
+                                  : "bg-rose-500/15 text-rose-400"
+                              }`}
+                            >
+                              {sig.side}
+                            </span>
+                            <span className="text-xs font-semibold text-amber-300">
+                              {sig.strategyLabel}
+                            </span>
+                            <span className="text-[11px] font-mono text-slate-400">
+                              {sig.timeframe} • {sig.confidence}% conf
+                            </span>
+                            {sig.status === "EXECUTED" && (
+                              <span className="inline-flex items-center gap-1 text-[10px] text-emerald-400 font-mono">
+                                <CheckCircle2 className="w-3 h-3" /> EXECUTED
+                              </span>
+                            )}
+                            {sig.status === "BLOCKED_RISK" && (
+                              <span className="inline-flex items-center gap-1 text-[10px] text-rose-400 font-mono">
+                                <XCircle className="w-3 h-3" /> {sig.blockReason}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-300">{sig.reason}</p>
+                          <div className="text-[11px] font-mono text-slate-400">
+                            Entry ~${sig.entryPrice} | SL ${sig.stopLoss} (-${sig.slDistance}) | TP ${sig.takeProfit} (+${sig.tpDistance}) | {sig.suggestedLots} lots (~${sig.estimatedRiskUsd} risk)
+                          </div>
+                        </div>
+
+                        <button
+                          onClick={() =>
+                            executeOrder(
+                              sig.side,
+                              sig.suggestedLots,
+                              sig.slDistance,
+                              sig.tpDistance,
+                              `Sig:${sig.strategy}`
+                            )
+                          }
+                          disabled={orderBusy || !connected}
+                          className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-bold text-xs transition"
+                        >
+                          Execute 1-Click
+                        </button>
+                      </div>
+                    ))}
+                  {activeSignals.length === 0 && signalHistory.length === 0 && (
+                    <div className="text-center py-8 text-xs text-slate-500">
+                      Scanning Gold structure... switch frequency to AGGRESSIVE for more frequent M1/M5 scalps.
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {dockTab === "history" && (
+                deals.length === 0 ? (
+                  <div className="text-center py-8 text-xs text-slate-500">
+                    No recent XAUUSD deals found in the last 72 hours.
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {deals.slice(0, 20).map((d) => (
+                      <div
+                        key={d.dealId}
+                        className="flex items-center justify-between px-3 py-2 rounded-lg bg-slate-900/50 border border-slate-800/70 text-xs font-mono"
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <span className={d.side === "BUY" ? "text-emerald-400" : "text-rose-400"}>
+                            {d.side} {d.lots}
+                          </span>
+                          <span className="text-slate-300">@ ${d.executionPrice.toFixed(2)}</span>
+                          <span className="text-slate-500 text-[11px]">
+                            {new Date(d.timestamp).toLocaleTimeString()}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <span className="text-slate-500 text-[11px]">Fee ${d.commission.toFixed(2)}</span>
+                          <span
+                            className={`font-bold ${
+                              d.isClosing
+                                ? d.netPnl >= 0
+                                  ? "text-emerald-400"
+                                  : "text-rose-400"
+                                : "text-slate-400"
+                            }`}
+                          >
+                            {d.isClosing ? `${d.netPnl >= 0 ? "+" : ""}$${d.netPnl.toFixed(2)}` : "OPEN"}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )
+              )}
+
+              {dockTab === "audit" && (
+                <div className="space-y-1.5 font-mono text-[11px]">
+                  {auditLog.length === 0 ? (
+                    <div className="text-center py-8 text-slate-500">No bot events logged yet.</div>
+                  ) : (
+                    auditLog.map((entry) => (
+                      <div
+                        key={entry.id}
+                        className="flex items-start gap-2 px-2.5 py-1.5 rounded bg-slate-900/60 border border-slate-800/60"
+                      >
+                        <span className="text-slate-500 shrink-0">
+                          {new Date(entry.timestamp).toLocaleTimeString()}
+                        </span>
+                        <span className="text-amber-400 shrink-0">[{entry.type}]</span>
+                        <span className="text-slate-200">{entry.message}</span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Right Panel: Order Ticket + Gold Strategy & Risk Config */}
+        <div className="xl:col-span-4 bg-[#0b101b] border border-slate-800/80 rounded-xl flex flex-col overflow-hidden">
+          <div className="grid grid-cols-2 border-b border-slate-800/80">
+            <button
+              onClick={() => setRightTab("ticket")}
+              className={`py-2.5 text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
+                rightTab === "ticket"
+                  ? "bg-amber-500/10 text-amber-300 border-b-2 border-amber-400"
+                  : "text-slate-400 hover:text-white"
+              }`}
+            >
+              <Zap className="w-3.5 h-3.5" />
+              <span>Order Ticket</span>
+            </button>
+            <button
+              onClick={() => setRightTab("strategy")}
+              className={`py-2.5 text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
+                rightTab === "strategy"
+                  ? "bg-amber-500/10 text-amber-300 border-b-2 border-amber-400"
+                  : "text-slate-400 hover:text-white"
+              }`}
+            >
+              <Sliders className="w-3.5 h-3.5" />
+              <span>Strategies & Risk</span>
+            </button>
+          </div>
+
+          {rightTab === "ticket" ? (
+            <div className="p-4 space-y-4">
+              {!connected && (
+                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 space-y-2">
+                  <div className="font-semibold flex items-center gap-1.5">
+                    <ShieldAlert className="w-4 h-4 text-amber-400" />
+                    <span>FP Markets cTrader Not Linked</span>
+                  </div>
+                  <p className="text-[11px] text-amber-100/80">
+                    Connect your cTrader ID to unlock live Demo & Real execution on FP Markets.
+                  </p>
+                  <a
+                    href="/api/ctrader/auth"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs"
+                  >
+                    <Link2 className="w-3.5 h-3.5" />
+                    <span>Connect cTrader Now</span>
+                  </a>
+                </div>
+              )}
+
+              <div>
+                <div className="flex items-center justify-between text-xs mb-1.5">
+                  <span className="text-slate-400">Lot Size (XAUUSD)</span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={() => applyRiskPreset(1)}
+                      className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-mono text-amber-300"
+                    >
+                      1% Risk
+                    </button>
+                    <button
+                      onClick={() => applyRiskPreset(2)}
+                      className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-mono text-amber-300"
+                    >
+                      2% Risk
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  max="20"
+                  value={orderLots}
+                  onChange={(e) => setOrderLots(Math.max(0.01, Number(e.target.value) || 0.01))}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm font-mono text-white"
+                />
+                <div className="grid grid-cols-4 gap-1.5 mt-1.5">
+                  {[0.01, 0.02, 0.05, 0.1].map((l) => (
+                    <button
+                      key={l}
+                      onClick={() => setOrderLots(l)}
+                      className="py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[11px] font-mono text-slate-300"
+                    >
+                      {l}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Stop Loss ($ dist)</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0.5"
+                    value={slDistance}
+                    onChange={(e) => setSlDistance(Math.max(0.5, Number(e.target.value) || 1))}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm font-mono text-rose-300"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Take Profit ($ dist)</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0.5"
+                    value={tpDistance}
+                    onChange={(e) => setTpDistance(Math.max(0.5, Number(e.target.value) || 1))}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm font-mono text-emerald-300"
+                  />
+                </div>
+              </div>
+
+              {telemetry?.atr && (
+                <button
+                  onClick={() => {
+                    const sl = Number(Math.max(1.2, telemetry.atr * 1.4).toFixed(1));
+                    const tp = Number((sl * (config?.defaultRrRatio || 1.8)).toFixed(1));
+                    setSlDistance(sl);
+                    setTpDistance(tp);
+                  }}
+                  className="w-full py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[11px] font-mono text-amber-300"
+                >
+                  Auto-Set SL/TP from Gold ATR (${telemetry.atr})
+                </button>
+              )}
+
+              <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800/80 space-y-1 text-xs font-mono">
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Est. Risk:</span>
+                  <span className="text-rose-400 font-bold">-${estRiskUsd.toFixed(2)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Est. Reward:</span>
+                  <span className="text-emerald-400 font-bold">+${estRewardUsd.toFixed(2)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Reward / Risk:</span>
+                  <span className="text-amber-300 font-bold">
+                    1 : {(tpDistance / Math.max(0.1, slDistance)).toFixed(2)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <button
+                  onClick={() => executeOrder("BUY")}
+                  disabled={orderBusy || !connected}
+                  className="py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-bold text-sm flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-500/20 transition"
+                >
+                  <TrendingUp className="w-4 h-4" />
+                  <span>BUY GOLD</span>
+                </button>
+                <button
+                  onClick={() => executeOrder("SELL")}
+                  disabled={orderBusy || !connected}
+                  className="py-3 rounded-xl bg-rose-500 hover:bg-rose-400 disabled:opacity-40 text-white font-bold text-sm flex items-center justify-center gap-1.5 shadow-lg shadow-rose-500/20 transition"
+                >
+                  <TrendingDown className="w-4 h-4" />
+                  <span>SELL GOLD</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            config && (
+              <div className="p-4 space-y-4 overflow-y-auto max-h-[680px]">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                    Signal Frequency Mode
+                  </label>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(["AGGRESSIVE", "BALANCED", "CONSERVATIVE"] as SignalFrequencyMode[]).map((f) => (
+                      <button
+                        key={f}
+                        onClick={() => updateConfig({ frequency: f })}
+                        className={`py-1.5 rounded-lg text-[11px] font-mono font-semibold border transition ${
+                          config.frequency === f
+                            ? "bg-amber-500/20 border-amber-500 text-amber-300"
+                            : "bg-slate-900 border-slate-800 text-slate-400"
+                        }`}
+                      >
+                        {f}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                    Active Gold Strategies
+                  </label>
+                  <div className="space-y-2">
+                    {STRATEGY_META.map((st) => {
+                      const enabled = config.enabledStrategies.includes(st.id);
+                      return (
+                        <label
+                          key={st.id}
+                          className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition ${
+                            enabled
+                              ? "bg-amber-500/5 border-amber-500/30"
+                              : "bg-slate-900/50 border-slate-800/80 opacity-60"
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={enabled}
+                            onChange={() => {
+                              const next = enabled
+                                ? config.enabledStrategies.filter((x) => x !== st.id)
+                                : [...config.enabledStrategies, st.id];
+                              updateConfig({ enabledStrategies: next });
+                            }}
+                            className="mt-0.5 accent-amber-500"
+                          />
+                          <div>
+                            <div className="text-xs font-semibold text-white">{st.name}</div>
+                            <div className="text-[11px] text-slate-400">{st.desc}</div>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Risk % / Trade</label>
+                    <input
+                      type="number"
+                      step="0.25"
+                      min="0.25"
+                      max="10"
+                      value={config.riskPerTradePct}
+                      onChange={(e) =>
+                        updateConfig({ riskPerTradePct: Number(e.target.value) || 1 })
+                      }
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Max Open Trades</label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="10"
+                      value={config.maxOpenPositions}
+                      onChange={(e) =>
+                        updateConfig({ maxOpenPositions: Number(e.target.value) || 2 })
+                      }
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Max Spread ($)</label>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min="0.1"
+                      value={config.maxSpreadUsd}
+                      onChange={(e) =>
+                        updateConfig({ maxSpreadUsd: Number(e.target.value) || 0.75 })
+                      }
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Target R:R Ratio</label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min="1"
+                      max="5"
+                      value={config.defaultRrRatio}
+                      onChange={(e) =>
+                        updateConfig({ defaultRrRatio: Number(e.target.value) || 1.8 })
+                      }
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-2 pt-1 text-xs">
+                  {[
+                    { key: "autoBreakeven", label: "Auto-Breakeven SL at 1.0R" },
+                    { key: "autoTrailingStop", label: "ATR Trailing Stop at 1.5R" },
+                    { key: "skipIfMinLotExceedsRisk", label: "Block if 0.01 lot > 1.5x Risk Cap" },
+                  ].map((item) => (
+                    <label key={item.key} className="flex items-center justify-between cursor-pointer">
+                      <span className="text-slate-300">{item.label}</span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean((config as any)[item.key])}
+                        onChange={(e) => updateConfig({ [item.key]: e.target.checked } as any)}
+                        className="accent-amber-500"
+                      />
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
