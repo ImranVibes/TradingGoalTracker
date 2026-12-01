@@ -713,24 +713,33 @@ export default function GoldTradingPortalPage() {
           )}
 
           {config && (
-            <div className="flex items-center rounded-lg bg-slate-900 border border-slate-800 p-0.5">
-              {(["OFF", "SEMI_AUTO", "FULL_AUTO"] as BotExecutionMode[]).map((m) => (
-                <button
-                  key={m}
-                  onClick={() => updateConfig({ mode: m })}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-mono font-semibold transition ${
-                    config.mode === m
-                      ? m === "FULL_AUTO"
-                        ? "bg-emerald-500 text-slate-950"
-                        : m === "SEMI_AUTO"
-                        ? "bg-amber-500 text-slate-950"
-                        : "bg-slate-700 text-white"
-                      : "text-slate-400 hover:text-white"
-                  }`}
-                >
-                  {m === "FULL_AUTO" ? "AUTO" : m === "SEMI_AUTO" ? "SEMI" : "OFF"}
-                </button>
-              ))}
+            <div className="flex items-center gap-1.5">
+              <div className="flex items-center rounded-lg bg-slate-900 border border-slate-800 p-0.5">
+                {(["OFF", "SEMI_AUTO", "FULL_AUTO"] as BotExecutionMode[]).map((m) => (
+                  <button
+                    key={m}
+                    onClick={() => updateConfig({ mode: m })}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-mono font-semibold transition ${
+                      config.mode === m
+                        ? m === "FULL_AUTO"
+                          ? "bg-emerald-500 text-slate-950"
+                          : m === "SEMI_AUTO"
+                          ? "bg-amber-500 text-slate-950"
+                          : "bg-slate-700 text-white"
+                        : "text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    {m === "FULL_AUTO" ? "AUTO" : m === "SEMI_AUTO" ? "SEMI" : "OFF"}
+                  </button>
+                ))}
+              </div>
+              <span
+                title="24/7 Server Background Worker Active — evaluates signals, manages SL/TP/BE/Trailing, and sends Telegram alerts even when offline or browser is closed"
+                className="hidden sm:inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-[10px] font-mono"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                24/7 Cloud
+              </span>
             </div>
           )}
 

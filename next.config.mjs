@@ -2,6 +2,9 @@
 const nextConfig = {
   reactStrictMode: true,
   output: process.env.STANDALONE ? "standalone" : undefined,
+  experimental: {
+    instrumentationHook: true,
+  },
   eslint: {
     ignoreDuringBuilds: true,
   },

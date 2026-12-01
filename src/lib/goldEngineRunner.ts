@@ -1,0 +1,489 @@
+import {
+  amendCTraderPositionSLTP,
+  fetchAccountSnapshot,
+  fetchCTraderGoldCandles,
+  fetchFallbackGoldCandles,
+  getActiveSelection,
+  getValidAccessToken,
+  GoldCandle,
+  placeCTraderMarketOrder,
+} from "@/lib/ctrader";
+import {
+  analyzeGoldSignals,
+  getCurrentTradingSession,
+  getGoldEngineState,
+  getGoldPortalConfig,
+  saveGoldEngineState,
+} from "@/lib/goldEngine";
+import {
+  evaluateNewsLockout,
+  fetchEconomicCalendar,
+  fetchMacroMarketSnapshot,
+  getNewsRestrictions,
+} from "@/lib/goldNews";
+import {
+  buildEntryForensicEnv,
+  buildLiveTradeForensics,
+  buildStrategyPerformanceSummary,
+  computeDemoAccountMetrics,
+  getLocalDemoAccount,
+  openLocalDemoMarketOrder,
+  processLocalDemoTick,
+  saveLocalDemoAccount,
+} from "@/lib/goldDemoAccount";
+import { notifyGoldTradeClosed, notifyGoldTradeOpened } from "@/lib/goldTelegram";
+
+const htfCache: Record<string, { candles: GoldCandle[]; fetchedAt: number }> = {};
+
+async function getCachedHtfCandles(tf: "1h" | "4h" | "1d", ttlMs: number): Promise<GoldCandle[]> {
+  const entry = htfCache[tf];
+  if (entry && Date.now() - entry.fetchedAt < ttlMs) {
+    return entry.candles;
+  }
+  const candles = await fetchFallbackGoldCandles(tf, 120);
+  if (candles.length > 0) {
+    htfCache[tf] = { candles, fetchedAt: Date.now() };
+  }
+  return candles;
+}
+
+const g = globalThis as unknown as {
+  __goldCycleInFlight?: Promise<any> | null;
+  __goldBgWorkerStarted?: boolean;
+  __goldBgWorkerStats?: {
+    running: boolean;
+    startedAt: number;
+    lastRunAt: number | null;
+    cyclesCount: number;
+    lastError: string | null;
+  };
+};
+
+export function getGoldBackgroundWorkerStatus() {
+  return (
+    g.__goldBgWorkerStats || {
+      running: false,
+      startedAt: 0,
+      lastRunAt: null,
+      cyclesCount: 0,
+      lastError: null,
+    }
+  );
+}
+
+export function startGoldBackgroundWorker() {
+  if (g.__goldBgWorkerStarted) return;
+  g.__goldBgWorkerStarted = true;
+  g.__goldBgWorkerStats = {
+    running: true,
+    startedAt: Date.now(),
+    lastRunAt: null,
+    cyclesCount: 0,
+    lastError: null,
+  };
+
+  const runTick = async () => {
+    try {
+      await runGoldEngineCycle();
+      if (g.__goldBgWorkerStats) {
+        g.__goldBgWorkerStats.lastRunAt = Date.now();
+        g.__goldBgWorkerStats.cyclesCount += 1;
+        g.__goldBgWorkerStats.lastError = null;
+      }
+    } catch (err: any) {
+      if (g.__goldBgWorkerStats) {
+        g.__goldBgWorkerStats.lastRunAt = Date.now();
+        g.__goldBgWorkerStats.lastError = err?.message || "Worker tick error";
+      }
+    }
+  };
+
+  // Initial warm-up run after 4s, then every 15s 24/7
+  setTimeout(() => void runTick(), 4000);
+  const timer = setInterval(() => void runTick(), 15_000);
+  if (typeof (timer as any).unref === "function") {
+    (timer as any).unref();
+  }
+}
+
+export async function runGoldEngineCycle(timeframeOverride?: string) {
+  if (g.__goldCycleInFlight) {
+    return g.__goldCycleInFlight;
+  }
+
+  const exec = (async () => {
+    const config = await getGoldPortalConfig();
+    const state = await getGoldEngineState();
+    const timeframe = (timeframeOverride || config.timeframe) as
+      | "1m"
+      | "5m"
+      | "15m"
+      | "30m"
+      | "1h"
+      | "4h"
+      | "1d";
+
+    const accessToken = await getValidAccessToken();
+    const active = await getActiveSelection();
+
+    let snapshot = null;
+    let candles: GoldCandle[] = [];
+
+    if (accessToken && active) {
+      try {
+        snapshot = await fetchAccountSnapshot(active.ctidTraderAccountId, active.isLive, accessToken);
+        candles = await fetchCTraderGoldCandles(
+          active.ctidTraderAccountId,
+          active.isLive,
+          accessToken,
+          timeframe,
+          240
+        );
+      } catch {}
+    }
+
+    const [fallbackCandles, h1Candles, h4Candles, d1Candles, cal, macro, newsRestrictions, localDemo] =
+      await Promise.all([
+        candles.length === 0 ? fetchFallbackGoldCandles(timeframe, 240) : Promise.resolve([]),
+        getCachedHtfCandles("1h", 60 * 1000),
+        getCachedHtfCandles("4h", 3 * 60 * 1000),
+        getCachedHtfCandles("1d", 10 * 60 * 1000),
+        fetchEconomicCalendar(),
+        fetchMacroMarketSnapshot(),
+        getNewsRestrictions(),
+        getLocalDemoAccount(),
+      ]);
+
+    if (candles.length === 0) {
+      candles = fallbackCandles;
+    }
+
+    const livePrice = snapshot?.spot?.mid || candles[candles.length - 1]?.close || 2650;
+    const isCTraderLive = Boolean(accessToken && active && snapshot);
+
+    // Always process Local Demo ticks (SL / TP1 / TP2 / TP3 / Break-Even / Trailing)
+    const demoPreMetrics = computeDemoAccountMetrics(localDemo, livePrice);
+    const equity = isCTraderLive ? snapshot!.equity : demoPreMetrics.equity;
+
+    const analysis = analyzeGoldSignals({
+      candles,
+      h1Candles,
+      h4Candles,
+      d1Candles,
+      macro,
+      config: { ...config, timeframe },
+      equity,
+      currentPrice: livePrice,
+    });
+
+    const newsLockout = evaluateNewsLockout(cal.events, newsRestrictions);
+
+    // Tick local demo open positions & pending orders
+    const prevClosedCount = localDemo.closedTrades.length;
+    const tickRes = processLocalDemoTick(localDemo, livePrice, analysis.overview.atr, {
+      autoBreakeven: config.autoBreakeven,
+      autoTrailingStop: config.autoTrailingStop,
+      partialTp1Pct: config.partialTp1Pct ?? 30,
+      partialTp2Pct: config.partialTp2Pct ?? 30,
+    });
+    const newlyClosedCount = localDemo.closedTrades.length - prevClosedCount;
+    if (newlyClosedCount > 0) {
+      const mAfter = computeDemoAccountMetrics(localDemo, livePrice);
+      for (const ct of localDemo.closedTrades.slice(0, newlyClosedCount)) {
+        const roiPct = mAfter.balance > 0 ? (ct.netPnl / Math.max(1, mAfter.balance - ct.netPnl)) * 100 : 0;
+        void notifyGoldTradeClosed({
+          accountMode: "Local Demo",
+          side: ct.side,
+          lots: ct.lots,
+          entryPrice: ct.entryPrice,
+          exitPrice: ct.exitPrice,
+          netPnl: ct.netPnl,
+          roiPct,
+          balance: mAfter.balance,
+          equity: mAfter.equity,
+          strategy: ct.strategy,
+          exitReason: ct.exitReason,
+        });
+      }
+    }
+    for (const ev of tickRes.events) {
+      state.auditLog.unshift({
+        id: `demo_${Date.now()}_${Math.random()}`,
+        timestamp: Date.now(),
+        type: "SLTP_MANAGE",
+        message: `[Local Demo] ${ev}`,
+      });
+    }
+
+    if (analysis.conflictSummary) {
+      const lastAudit = state.auditLog[0];
+      if (!lastAudit || lastAudit.message !== analysis.conflictSummary) {
+        state.auditLog.unshift({
+          id: `cfl_${Date.now()}`,
+          timestamp: Date.now(),
+          type: "CONFLICT",
+          message: analysis.conflictSummary,
+        });
+      }
+    }
+
+    let autoActionMsg: string | null = null;
+    if (config.mode === "FULL_AUTO") {
+      const now = Date.now();
+      const session = getCurrentTradingSession().session;
+      const sessionAllowed =
+        (session === "ASIAN" && config.allowAsianSession) ||
+        (session === "LONDON" && config.allowLondonSession) ||
+        ((session === "NEW_YORK" || session === "NY_OVERLAP") && config.allowNySession) ||
+        session === "OFF_HOURS";
+
+      if (isCTraderLive && snapshot) {
+        for (const pos of snapshot.positions) {
+          if (!pos.stopLoss || !livePrice) continue;
+          const origRiskDist = Math.abs(pos.entryPrice - pos.stopLoss);
+          if (origRiskDist <= 0.2) continue;
+          const favMove = pos.side === "BUY" ? livePrice - pos.entryPrice : pos.entryPrice - livePrice;
+
+          if (config.autoBreakeven && favMove >= origRiskDist * 1.0) {
+            const bePrice = Number((pos.side === "BUY" ? pos.entryPrice + 0.2 : pos.entryPrice - 0.2).toFixed(2));
+            const improves = pos.side === "BUY" ? pos.stopLoss < pos.entryPrice : pos.stopLoss > pos.entryPrice;
+            if (improves) {
+              try {
+                await amendCTraderPositionSLTP({
+                  ctidTraderAccountId: active!.ctidTraderAccountId,
+                  isLive: active!.isLive,
+                  accessToken: accessToken!,
+                  positionId: pos.positionId,
+                  stopLoss: bePrice,
+                  takeProfit: pos.takeProfit,
+                });
+                state.auditLog.unshift({
+                  id: `be_${pos.positionId}_${now}`,
+                  timestamp: now,
+                  type: "SLTP_MANAGE",
+                  message: `Moved #${pos.positionId} (${pos.side}) SL to Breakeven ($${bePrice}) at 1.0R.`,
+                });
+              } catch {}
+            }
+          }
+
+          if (config.autoTrailingStop && favMove >= origRiskDist * 1.5) {
+            const trailDist = Math.max(1.2, analysis.overview.atr * 1.3);
+            const targetSl = Number((pos.side === "BUY" ? livePrice - trailDist : livePrice + trailDist).toFixed(2));
+            const improves = pos.side === "BUY" ? targetSl > pos.stopLoss + 0.3 : targetSl < pos.stopLoss - 0.3;
+            if (improves) {
+              try {
+                await amendCTraderPositionSLTP({
+                  ctidTraderAccountId: active!.ctidTraderAccountId,
+                  isLive: active!.isLive,
+                  accessToken: accessToken!,
+                  positionId: pos.positionId,
+                  stopLoss: targetSl,
+                  takeProfit: pos.takeProfit,
+                });
+                state.auditLog.unshift({
+                  id: `tr_${pos.positionId}_${now}`,
+                  timestamp: now,
+                  type: "SLTP_MANAGE",
+                  message: `Trailed #${pos.positionId} (${pos.side}) SL tighter to $${targetSl}.`,
+                });
+              } catch {}
+            }
+          }
+        }
+      }
+
+      const topSignal = analysis.signals.find((s) => s.status === "ACTIVE");
+      if (topSignal && topSignal.id !== state.lastSignalId) {
+        const cooldownMs = config.cooldownMinutes * 60 * 1000;
+        const spread = isCTraderLive ? snapshot?.spot?.spread ?? 0.3 : localDemo.settings.spreadUsd;
+        const openCount = isCTraderLive ? snapshot!.positions.length : localDemo.positions.length;
+        const minLotRiskUsd = 0.01 * topSignal.slDistance * 100;
+        const maxAllowedRiskUsd = equity * (config.riskPerTradePct / 100) * 1.5;
+
+        let blockReason: string | null = null;
+        if (newsLockout.isLocked) blockReason = newsLockout.reason;
+        else if (!sessionAllowed) blockReason = `Session (${session}) disabled in settings`;
+        else if (openCount >= config.maxOpenPositions)
+          blockReason = `Max open positions (${config.maxOpenPositions}) reached`;
+        else if (spread > config.maxSpreadUsd)
+          blockReason = `Spread ($${spread.toFixed(2)}) > Max ($${config.maxSpreadUsd.toFixed(2)})`;
+        else if (now - state.lastAutoOrderAt < cooldownMs)
+          blockReason = `Cooldown active (${config.cooldownMinutes}m)`;
+        else if (config.skipIfMinLotExceedsRisk && minLotRiskUsd > maxAllowedRiskUsd)
+          blockReason = `0.01 lot risk ($${minLotRiskUsd.toFixed(2)}) exceeds max risk cap`;
+        else if (!isCTraderLive) {
+          if (demoPreMetrics.dailyPnl <= -(localDemo.balance * (config.maxDailyLossPct / 100))) {
+            blockReason = `Daily loss limit (${config.maxDailyLossPct}%) reached`;
+          } else if (demoPreMetrics.drawdownPct >= localDemo.settings.maxDrawdownPct) {
+            blockReason = `Max drawdown (${localDemo.settings.maxDrawdownPct}%) reached`;
+          } else if (demoPreMetrics.consecutiveLosses >= localDemo.settings.maxConsecutiveLosses) {
+            blockReason = `Max consecutive losses (${localDemo.settings.maxConsecutiveLosses}) reached`;
+          } else if (demoPreMetrics.marginUsagePct >= localDemo.settings.maxMarginUsagePct) {
+            blockReason = `Margin usage (${demoPreMetrics.marginUsagePct}%) exceeds cap`;
+          }
+        }
+
+        if (blockReason) {
+          topSignal.status = "BLOCKED_RISK";
+          topSignal.blockReason = blockReason;
+          state.auditLog.unshift({
+            id: `blk_${now}`,
+            timestamp: now,
+            type: "RISK_GUARD",
+            message: `Blocked ${topSignal.side} (${topSignal.strategyLabel}): ${blockReason}`,
+          });
+        } else if (isCTraderLive) {
+          try {
+            await placeCTraderMarketOrder({
+              ctidTraderAccountId: active!.ctidTraderAccountId,
+              isLive: active!.isLive,
+              accessToken: accessToken!,
+              side: topSignal.side,
+              lots: topSignal.suggestedLots,
+              stopLossDistance: topSignal.slDistance,
+              takeProfitDistance: topSignal.tpDistance,
+              comment: `Auto:${topSignal.strategy}`,
+            });
+            topSignal.status = "EXECUTED";
+            state.lastAutoOrderAt = now;
+            state.lastSignalId = topSignal.id;
+            autoActionMsg = `Auto-executed (cTrader) ${topSignal.side} ${topSignal.suggestedLots} lots @ ~$${topSignal.entryPrice}`;
+            state.auditLog.unshift({
+              id: `ord_${now}`,
+              timestamp: now,
+              type: "ORDER",
+              message: `${autoActionMsg} (${topSignal.strategyLabel}, ${topSignal.confidence}%)`,
+            });
+            void notifyGoldTradeOpened({
+              accountMode: active!.isLive ? "cTrader LIVE (Auto)" : "cTrader Demo (Auto)",
+              side: topSignal.side,
+              lots: topSignal.suggestedLots,
+              entryPrice: topSignal.entryPrice,
+              stopLoss: topSignal.stopLoss,
+              takeProfit: topSignal.tp2,
+              tp1: topSignal.tp1,
+              tp3: topSignal.tp3,
+              strategy: topSignal.strategyLabel,
+              balance: snapshot!.balance,
+              equity: snapshot!.equity,
+              riskUsd: topSignal.estimatedRiskUsd,
+              riskPct: config.riskPerTradePct,
+            });
+          } catch (err: any) {
+            state.auditLog.unshift({
+              id: `err_${now}`,
+              timestamp: now,
+              type: "RISK_GUARD",
+              message: `cTrader auto-order failed: ${err?.message || "Unknown error"}`,
+            });
+          }
+        } else {
+          const entryEnv = buildEntryForensicEnv({
+            candles,
+            overview: analysis.overview,
+            side: topSignal.side,
+            confidence: topSignal.confidence,
+            reason: topSignal.reason,
+          });
+          openLocalDemoMarketOrder(localDemo, {
+            side: topSignal.side,
+            lots: topSignal.suggestedLots,
+            midPrice: livePrice,
+            slDistance: topSignal.slDistance,
+            tpDistance: topSignal.tpDistance,
+            tp1: topSignal.tp1,
+            tp2: topSignal.tp2,
+            tp3: topSignal.tp3,
+            strategy: topSignal.strategyLabel,
+            marketCondition: analysis.overview.conditionLabel,
+            newsState: newsLockout.isLocked ? "Restricted" : "Clear",
+            reason: topSignal.reason,
+            entryEnv,
+          });
+          topSignal.status = "EXECUTED";
+          state.lastAutoOrderAt = now;
+          state.lastSignalId = topSignal.id;
+          autoActionMsg = `Auto-executed (Local Demo) ${topSignal.side} ${topSignal.suggestedLots} lots @ ~$${livePrice.toFixed(2)}`;
+          state.auditLog.unshift({
+            id: `ord_${now}`,
+            timestamp: now,
+            type: "ORDER",
+            message: `${autoActionMsg} (${topSignal.strategyLabel}, ${topSignal.confidence}%)`,
+          });
+          const mOpen = computeDemoAccountMetrics(localDemo, livePrice);
+          void notifyGoldTradeOpened({
+            accountMode: "Local Demo (Auto)",
+            side: topSignal.side,
+            lots: topSignal.suggestedLots,
+            entryPrice: livePrice,
+            stopLoss: topSignal.stopLoss,
+            takeProfit: topSignal.tp2,
+            tp1: topSignal.tp1,
+            tp3: topSignal.tp3,
+            strategy: topSignal.strategyLabel,
+            balance: mOpen.balance,
+            equity: mOpen.equity,
+            riskUsd: topSignal.estimatedRiskUsd,
+            riskPct: config.riskPerTradePct,
+          });
+        }
+      }
+    }
+
+    if (analysis.signals.length > 0) {
+      const existingIds = new Set(state.signals.map((s) => s.id));
+      const fresh = analysis.signals.filter((s) => !existingIds.has(s.id));
+      if (fresh.length > 0) {
+        state.signals = [...fresh, ...state.signals].slice(0, 40);
+      }
+    }
+
+    await Promise.all([saveGoldEngineState(state), saveLocalDemoAccount(localDemo)]);
+
+    const demoMetrics = computeDemoAccountMetrics(localDemo, livePrice);
+    const performance = buildStrategyPerformanceSummary(localDemo.closedTrades);
+    const forensics = buildLiveTradeForensics(localDemo.closedTrades);
+
+    return {
+      success: true,
+      config,
+      candles,
+      overview: analysis.overview,
+      conflictSummary: analysis.conflictSummary,
+      news: {
+        macro,
+        lockout: newsLockout,
+        restrictions: newsRestrictions,
+      },
+      localDemo: {
+        settings: localDemo.settings,
+        metrics: demoMetrics,
+        pendingOrders: localDemo.pendingOrders,
+        closedTrades: localDemo.closedTrades,
+        performance,
+        forensics,
+      },
+      telemetry: {
+        price: Number(livePrice.toFixed(2)),
+        atr: analysis.overview.atr,
+        rsi: analysis.overview.rsi,
+        vwap: analysis.overview.vwap,
+        session: analysis.overview.session,
+        bias: analysis.overview.h1,
+      },
+      activeSignals: analysis.signals,
+      signalHistory: state.signals,
+      auditLog: state.auditLog,
+      autoActionMsg,
+      workerStatus: getGoldBackgroundWorkerStatus(),
+    };
+  })();
+
+  g.__goldCycleInFlight = exec;
+  try {
+    return await exec;
+  } finally {
+    g.__goldCycleInFlight = null;
+  }
+}
