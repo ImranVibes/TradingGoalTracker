@@ -311,7 +311,7 @@ export default function GoldTradingPortalPage() {
     ]);
   };
 
-  const updateConfig = async (patch: Partial<GoldPortalConfig>) => {
+  const updateConfig = async (patch: Partial<GoldPortalConfig>, notify = false) => {
     const optimistic = config ? { ...config, ...patch } : null;
     if (optimistic) setConfig(optimistic);
     const res = await fetch("/api/gold-portal/engine", {
@@ -322,7 +322,12 @@ export default function GoldTradingPortalPage() {
     const data = await res.json();
     if (data.success && data.config) {
       setConfig(data.config);
+      if (notify) {
+        showToast("ok", "Strategy & Engine settings saved!");
+      }
       refreshPortal(data.config.timeframe);
+    } else if (notify) {
+      showToast("err", data.error || "Failed to save settings");
     }
   };
 
@@ -761,14 +766,14 @@ export default function GoldTradingPortalPage() {
 
       {toast && (
         <div
-          className={`mx-4 mt-3 px-4 py-2.5 rounded-xl border text-xs font-medium flex items-center justify-between ${
+          className={`fixed top-20 right-4 z-50 max-w-sm px-4 py-3 rounded-xl border text-xs font-semibold flex items-center gap-3 shadow-2xl backdrop-blur-md ${
             toast.type === "ok"
-              ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
-              : "bg-rose-500/10 border-rose-500/30 text-rose-300"
+              ? "bg-emerald-950/90 border-emerald-500/50 text-emerald-200"
+              : "bg-rose-950/90 border-rose-500/50 text-rose-200"
           }`}
         >
           <span>{toast.text}</span>
-          <button onClick={() => setToast(null)} className="text-slate-400 hover:text-white">
+          <button onClick={() => setToast(null)} className="text-slate-400 hover:text-white ml-2">
             ✕
           </button>
         </div>
@@ -1556,6 +1561,13 @@ export default function GoldTradingPortalPage() {
                     </label>
                   ))}
                 </div>
+
+                <button
+                  onClick={() => updateConfig(config, true)}
+                  className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition shadow-lg shadow-amber-500/10"
+                >
+                  Save Strategy &amp; Risk Settings
+                </button>
               </div>
             )
           )}

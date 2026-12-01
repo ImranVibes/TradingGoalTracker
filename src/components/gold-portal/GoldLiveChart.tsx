@@ -1,7 +1,18 @@
 "use client";
 
 import React, { useEffect, useRef, useState, useCallback } from "react";
-import { createChart, ColorType, IChartApi, ISeriesApi, LineStyle } from "lightweight-charts";
+import {
+  createChart,
+  ColorType,
+  IChartApi,
+  ISeriesApi,
+  ISeriesPrimitive,
+  ISeriesPrimitivePaneView,
+  ISeriesPrimitivePaneRenderer,
+  SeriesAttachedParameter,
+  LineStyle,
+  Time,
+} from "lightweight-charts";
 import type { GoldCandle, CTraderPosition } from "@/lib/ctrader";
 import type { GoldSignal } from "@/lib/goldEngine";
 import {
@@ -26,6 +37,79 @@ import {
   Undo2,
   Trash2,
 } from "lucide-react";
+
+class ChartZonesRenderer implements ISeriesPrimitivePaneRenderer {
+  private zones: ChartZone[];
+  private series: ISeriesApi<"Candlestick">;
+
+  constructor(zones: ChartZone[], series: ISeriesApi<"Candlestick">) {
+    this.zones = zones;
+    this.series = series;
+  }
+
+  draw(target: any) {
+    if (!this.zones.length) return;
+    target.useMediaCoordinateSpace(({ context, mediaSize }: { context: CanvasRenderingContext2D; mediaSize: { width: number; height: number } }) => {
+      context.save();
+      context.font = "600 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+      for (const z of this.zones) {
+        const yTop = this.series.priceToCoordinate(z.top);
+        const yBot = this.series.priceToCoordinate(z.bottom);
+        if (yTop === null || yBot === null) continue;
+        const y = Math.min(yTop, yBot);
+        const h = Math.max(4, Math.abs(yBot - yTop));
+        if (y + h < 0 || y > mediaSize.height) continue;
+
+        context.fillStyle = z.fillColor;
+        context.fillRect(0, y, mediaSize.width, h);
+
+        context.strokeStyle = z.borderColor;
+        context.lineWidth = 0.8;
+        context.setLineDash([4, 3]);
+        context.strokeRect(0, y, mediaSize.width, h);
+        context.setLineDash([]);
+
+        context.fillStyle = z.borderColor;
+        const labelY = y + Math.min(12, Math.max(9, h - 2));
+        context.fillText(`${z.label} ($${z.bottom.toFixed(1)}-${z.top.toFixed(1)})`, 10, labelY);
+      }
+      context.restore();
+    });
+  }
+}
+
+class ChartZonesPrimitive implements ISeriesPrimitive<Time> {
+  private zones: ChartZone[] = [];
+  private series: ISeriesApi<"Candlestick"> | null = null;
+  private requestUpdateCb?: () => void;
+
+  attached({ series, requestUpdate }: SeriesAttachedParameter<Time>) {
+    this.series = series as ISeriesApi<"Candlestick">;
+    this.requestUpdateCb = requestUpdate;
+  }
+
+  detached() {
+    this.series = null;
+    this.requestUpdateCb = undefined;
+  }
+
+  setZones(zones: ChartZone[]) {
+    this.zones = zones;
+    this.requestUpdateCb?.();
+  }
+
+  paneViews(): readonly ISeriesPrimitivePaneView[] {
+    if (!this.series || !this.zones.length) return [];
+    const series = this.series;
+    const zones = this.zones;
+    return [
+      {
+        zOrder: () => "bottom" as const,
+        renderer: () => new ChartZonesRenderer(zones, series),
+      },
+    ];
+  }
+}
 
 export type DrawingToolType = "cursor" | "hline" | "trend" | "rect" | "fib" | "text";
 
@@ -106,7 +190,9 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
   const [drawings, setDrawings] = useState<ChartDrawing[]>([]);
   const [pendingPoint, setPendingPoint] = useState<{ time: number; price: number } | null>(null);
   const [svgTick, setSvgTick] = useState(0);
-  const zonesRef = useRef<ChartZone[]>([]);
+  const zonesPrimitiveRef = useRef<ChartZonesPrimitive>(new ChartZonesPrimitive());
+  const drawingsCountRef = useRef(0);
+  drawingsCountRef.current = drawings.length;
 
   const showSubPane = indicators.rsi.enabled || indicators.macd.enabled || indicators.atr.enabled;
 
@@ -201,7 +287,9 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
     const bbLower = chart.addLineSeries({ color: "rgba(45,212,191,0.55)", lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
 
     chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
-      setSvgTick((t) => t + 1);
+      if (drawingsCountRef.current > 0) {
+        setSvgTick((t) => t + 1);
+      }
       if (range && subChartRef.current) {
         try {
           subChartRef.current.timeScale().setVisibleLogicalRange(range);
@@ -211,6 +299,8 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
         loadMoreCbRef.current();
       }
     });
+
+    candleSeries.attachPrimitive(zonesPrimitiveRef.current);
 
     chartRef.current = chart;
     candleSeriesRef.current = candleSeries;
@@ -389,7 +479,7 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
     priceLinesRef.current = [];
 
     const { levels, sweeps, zones } = computeChartPriceLevels(candles, indicators);
-    zonesRef.current = zones;
+    zonesPrimitiveRef.current.setZones(zones);
 
     // Compact non-cluttered B / S signal markers (only if Trading Signals overlay is enabled)
     const signalMarkers =
@@ -635,40 +725,6 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
             activeTool === "cursor" ? "pointer-events-none" : "cursor-crosshair pointer-events-auto"
           }`}
         >
-          {/* Shaded S&R, FVG, and Order Block Zones */}
-          {candleSeriesRef.current &&
-            zonesRef.current.map((z) => {
-              const yTop = candleSeriesRef.current!.priceToCoordinate(z.top);
-              const yBot = candleSeriesRef.current!.priceToCoordinate(z.bottom);
-              if (yTop === null || yBot === null) return null;
-              const y = Math.min(yTop, yBot);
-              const h = Math.max(4, Math.abs(yBot - yTop));
-              return (
-                <g key={z.id}>
-                  <rect
-                    x={0}
-                    y={y}
-                    width="100%"
-                    height={h}
-                    fill={z.fillColor}
-                    stroke={z.borderColor}
-                    strokeWidth={0.8}
-                    strokeDasharray="4 3"
-                  />
-                  <text
-                    x={10}
-                    y={y + Math.min(12, Math.max(9, h - 2))}
-                    fill={z.borderColor}
-                    fontSize={10}
-                    fontFamily="monospace"
-                    fontWeight="600"
-                  >
-                    {z.label} (${z.bottom.toFixed(1)}-${z.top.toFixed(1)})
-                  </text>
-                </g>
-              );
-            })}
-
           {drawings.map((d) => {
             if (d.type === "hline" && d.points[0] && candleSeriesRef.current) {
               const y = candleSeriesRef.current.priceToCoordinate(d.points[0].price);

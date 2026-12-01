@@ -608,12 +608,14 @@ export function buildEntryForensicEnv(params: {
   reason?: string;
 }): TradeForensicEntryEnv {
   const { candles, overview, side, confidence = 70, reason = "" } = params;
-  const last = candles[candles.length - 1];
-  const vols = candles.slice(-21, -1).map((c) => c.volume || 1);
+  // Use confirmed closed candles so a newly-opened 5m bar doesn't falsely report 0.03x volume
+  const closed = candles.length >= 25 ? candles.slice(0, -1) : candles;
+  const last = closed[closed.length - 1];
+  const vols = closed.slice(-21, -1).map((c) => c.volume || 1);
   const avgVol = vols.length > 0 ? vols.reduce((s, v) => s + v, 0) / vols.length : 1;
   const volRatio = Number((((last?.volume || 1) / Math.max(1, avgVol))).toFixed(2));
 
-  const recent3 = candles.slice(-3);
+  const recent3 = closed.slice(-3);
   const upVol = recent3.reduce((s, c) => s + (c.close >= c.open ? c.volume || 1 : 0), 0);
   const totVol = recent3.reduce((s, c) => s + (c.volume || 1), 0);
   const buyPct = totVol > 0 ? (upVol / totVol) * 100 : 50;

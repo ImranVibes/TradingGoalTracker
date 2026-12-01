@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import {
   Activity,
   Zap,
@@ -100,6 +100,12 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
   const [noteDraft, setNoteDraft] = useState("");
   const [savingNoteId, setSavingNoteId] = useState<number | null>(null);
   const [savedNotesMap, setSavedNotesMap] = useState<Record<number, string>>({});
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
 
   const saveTradeNote = async (tradeId: number) => {
     setSavingNoteId(tradeId);
@@ -747,8 +753,38 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
         )}
 
         {/* 4. NEWS & MACRO */}
-        {dockTab === "news" && (
+        {dockTab === "news" && (() => {
+          const fmtCountdown = (mins: number) => {
+            if (mins < 0) return `${Math.abs(mins)}m ago`;
+            if (mins === 0) return "NOW";
+            if (mins < 60) return `in ${mins}m`;
+            const h = Math.floor(mins / 60);
+            const m = mins % 60;
+            return `in ${h}h ${m}m`;
+          };
+          const sortedEvents = [...newsEvents].sort((a, b) => a.minutesUntil - b.minutesUntil);
+          const upcomingQueue = sortedEvents.filter((ev) => ev.minutesUntil >= -15).slice(0, 4);
+          const nowDate = new Date(nowMs);
+          const utcStr = nowDate.toISOString().slice(11, 19) + " UTC";
+          const localStr = nowDate.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+          return (
           <div className="space-y-3 text-xs">
+            <div className="p-3 rounded-xl bg-slate-900/70 border border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-3 font-mono">
+                <span className="text-slate-400">Current Time:</span>
+                <span className="text-amber-300 font-bold">{localStr}</span>
+                <span className="text-slate-500">|</span>
+                <span className="text-sky-300">{utcStr}</span>
+              </div>
+              {newsState?.macro && (
+                <div className="flex items-center gap-4 font-mono text-slate-200">
+                  <span>DXY: <strong>{newsState.macro.dxyPrice ?? "--"}</strong></span>
+                  <span>US 10Y: <strong className="text-amber-300">{newsState.macro.us10yYield ?? "--"}%</strong></span>
+                </div>
+              )}
+            </div>
+
             <div
               className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 ${
                 newsState?.lockout?.isLocked
@@ -761,15 +797,45 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                   ? `Trading Restricted: ${newsState.lockout.reason}`
                   : "News Restriction Clear: Trading allowed under current calendar rules."}
               </span>
-              {newsState?.macro && (
-                <div className="flex items-center gap-4 font-mono text-slate-200">
-                  <span>DXY: <strong>{newsState.macro.dxyPrice ?? "--"}</strong></span>
-                  <span>US 10Y: <strong className="text-amber-300">{newsState.macro.us10yYield ?? "--"}%</strong></span>
-                </div>
-              )}
             </div>
 
-            {newsEvents.length === 0 ? (
+            {upcomingQueue.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+                  Next Upcoming News (One by One)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                  {upcomingQueue.map((ev, idx) => (
+                    <div
+                      key={`next_${ev.id}`}
+                      className={`p-2.5 rounded-xl border space-y-1 ${
+                        idx === 0
+                          ? "bg-amber-500/10 border-amber-500/40"
+                          : "bg-slate-900/60 border-slate-800"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1 font-mono text-[10px]">
+                        <span className={idx === 0 ? "text-amber-300 font-bold" : "text-slate-400"}>
+                          #{idx + 1} {idx === 0 ? "NEXT" : "UPCOMING"}
+                        </span>
+                        <span className={ev.minutesUntil <= 15 ? "text-rose-300 font-bold" : "text-sky-300 font-semibold"}>
+                          {fmtCountdown(ev.minutesUntil)}
+                        </span>
+                      </div>
+                      <div className="text-white font-semibold truncate" title={ev.title}>
+                        [{ev.country}] {ev.title}
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
+                        <span>{ev.impact}</span>
+                        <span>{ev.bdtTime}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {sortedEvents.length === 0 ? (
               <div className="text-center py-8 text-slate-400">No upcoming economic events returned.</div>
             ) : (
               <div className="overflow-x-auto">
@@ -786,7 +852,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                     </tr>
                   </thead>
                   <tbody>
-                    {newsEvents.slice(0, 25).map((ev) => (
+                    {sortedEvents.slice(0, 25).map((ev) => (
                       <tr key={ev.id} className="border-b border-slate-800/50">
                         <td className="py-2 pr-3">
                           <span
@@ -809,7 +875,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                         <td className="py-2 pr-3 font-mono text-slate-300">{ev.forecast}</td>
                         <td className="py-2 pr-3 font-mono text-slate-400">{ev.previous}</td>
                         <td className="py-2 text-right font-mono text-slate-300">
-                          {ev.minutesUntil >= 0 ? `in ${ev.minutesUntil}m` : `${Math.abs(ev.minutesUntil)}m ago`}
+                          {fmtCountdown(ev.minutesUntil)}
                         </td>
                       </tr>
                     ))}
@@ -818,7 +884,8 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
               </div>
             )}
           </div>
-        )}
+          );
+        })()}
 
         {/* 5. BACKTESTER */}
         {dockTab === "backtest" && (
