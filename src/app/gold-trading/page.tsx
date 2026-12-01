@@ -984,6 +984,7 @@ export default function GoldTradingPortalPage() {
             <GoldLiveChart
               candles={chartCandles.length > 0 ? chartCandles : candles}
               positions={positions}
+              signals={[...activeSignals, ...signalHistory]}
               mode={chartMode}
               timeframe={selectedTf}
               indicators={indicators}
@@ -1050,8 +1051,11 @@ export default function GoldTradingPortalPage() {
                             {pos.side} {pos.lots}
                           </span>
                           <div>
-                            <div className="text-xs font-mono font-semibold text-white">
-                              #{pos.positionId} • Entry ${pos.entryPrice.toFixed(2)}
+                            <div className="text-xs font-mono font-semibold text-white flex items-center gap-2 flex-wrap">
+                              <span>#{pos.positionId} • Entry ${pos.entryPrice.toFixed(2)}</span>
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 font-sans text-[10px]">
+                                {pos.comment || "Manual"}
+                              </span>
                             </div>
                             <div className="text-[11px] font-mono text-slate-400">
                               SL: {pos.stopLoss ? `$${pos.stopLoss.toFixed(2)}` : "None"} | TP:{" "}

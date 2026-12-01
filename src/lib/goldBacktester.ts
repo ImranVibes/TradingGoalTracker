@@ -207,9 +207,11 @@ export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): 
     entryTime: number;
     entryPrice: number;
     stopLoss: number;
+    origRiskDist: number;
     takeProfit: number;
     lots: number;
     riskUsd: number;
+    movedBe: boolean;
     split: "TRAIN" | "VALIDATION" | "OUT_OF_SAMPLE";
   } | null = null;
 
@@ -221,7 +223,7 @@ export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): 
     const split: "TRAIN" | "VALIDATION" | "OUT_OF_SAMPLE" =
       i < trainEnd ? "TRAIN" : i < valEnd ? "VALIDATION" : "OUT_OF_SAMPLE";
 
-    // 1. Check exit on open position using conservative intra-bar SL-first rule
+    // 1. Check exit on open position using conservative intra-bar SL-first rule + BE/Trailing
     if (openPos) {
       let exitPrice: number | null = null;
       let exitReason = "";
@@ -231,20 +233,41 @@ export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): 
         const hitTp = bar.high - halfSpread >= openPos.takeProfit;
         if (hitSl) {
           exitPrice = openPos.stopLoss - params.slippageUsd;
-          exitReason = "Stop Loss";
+          exitReason = openPos.movedBe ? "Trailing / BE Stop" : "Stop Loss";
         } else if (hitTp) {
           exitPrice = openPos.takeProfit;
           exitReason = "Take Profit";
+        } else {
+          // Simulate Break-Even at 1.0R & Trailing at 1.5R after bar close (strictly tighten)
+          const favMove = bar.close - halfSpread - openPos.entryPrice;
+          if (favMove >= openPos.origRiskDist * 1.0 && !openPos.movedBe) {
+            openPos.stopLoss = Number((openPos.entryPrice + 0.2).toFixed(2));
+            openPos.movedBe = true;
+          }
+          if (favMove >= openPos.origRiskDist * 1.5) {
+            const trail = Number((bar.close - openPos.origRiskDist * 0.85).toFixed(2));
+            if (trail > openPos.stopLoss) openPos.stopLoss = trail;
+          }
         }
       } else {
         const hitSl = bar.high + halfSpread >= openPos.stopLoss;
         const hitTp = bar.low + halfSpread <= openPos.takeProfit;
         if (hitSl) {
           exitPrice = openPos.stopLoss + params.slippageUsd;
-          exitReason = "Stop Loss";
+          exitReason = openPos.movedBe ? "Trailing / BE Stop" : "Stop Loss";
         } else if (hitTp) {
           exitPrice = openPos.takeProfit;
           exitReason = "Take Profit";
+        } else {
+          const favMove = openPos.entryPrice - (bar.close + halfSpread);
+          if (favMove >= openPos.origRiskDist * 1.0 && !openPos.movedBe) {
+            openPos.stopLoss = Number((openPos.entryPrice - 0.2).toFixed(2));
+            openPos.movedBe = true;
+          }
+          if (favMove >= openPos.origRiskDist * 1.5) {
+            const trail = Number((bar.close + openPos.origRiskDist * 0.85).toFixed(2));
+            if (trail < openPos.stopLoss) openPos.stopLoss = trail;
+          }
         }
       }
 
@@ -306,9 +329,11 @@ export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): 
           entryTime: nextBar.time,
           entryPrice: fillPrice,
           stopLoss: sl,
+          origRiskDist: sig.slDistance,
           takeProfit: tp,
           lots: sig.suggestedLots,
           riskUsd: sig.estimatedRiskUsd,
+          movedBe: false,
           split,
         };
       }

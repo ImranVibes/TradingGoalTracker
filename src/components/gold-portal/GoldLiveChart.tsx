@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import { createChart, ColorType, IChartApi, ISeriesApi, LineStyle } from "lightweight-charts";
 import type { GoldCandle, CTraderPosition } from "@/lib/ctrader";
+import type { GoldSignal } from "@/lib/goldEngine";
 import {
   computeAtrSeries,
   computeBollingerSeries,
@@ -38,6 +39,7 @@ export interface ChartDrawing {
 interface GoldLiveChartProps {
   candles: GoldCandle[];
   positions: CTraderPosition[];
+  signals?: GoldSignal[];
   mode: "engine" | "tradingview";
   timeframe: string;
   indicators?: IndicatorSettings;
@@ -62,6 +64,7 @@ const DRAWINGS_KEY = "gold_portal_drawings_v1";
 export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
   candles,
   positions,
+  signals = [],
   mode,
   timeframe,
   indicators = DEFAULT_INDICATOR_SETTINGS,
@@ -384,7 +387,25 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
     priceLinesRef.current = [];
 
     const { levels, sweeps } = computeChartPriceLevels(candles, indicators);
-    candleSeriesRef.current.setMarkers(sweeps as any);
+
+    // Compact non-cluttered B / S signal markers (capped to recent 15, deduplicated per bar)
+    const signalMarkers = signals
+      .filter((s) => s.status !== "CONFLICT_FILTERED")
+      .slice(0, 15)
+      .map((s) => ({
+        time: Math.floor(s.timestamp / 1000),
+        position: s.side === "BUY" ? ("belowBar" as const) : ("aboveBar" as const),
+        color: s.side === "BUY" ? "#10b981" : "#f43f5e",
+        shape: s.side === "BUY" ? ("arrowUp" as const) : ("arrowDown" as const),
+        text: s.side === "BUY" ? "B" : "S",
+      }));
+
+    const mergedMarkersMap = new Map<string, any>();
+    for (const m of [...sweeps, ...signalMarkers]) {
+      mergedMarkersMap.set(`${m.time}_${m.position}`, m);
+    }
+    const mergedMarkers = Array.from(mergedMarkersMap.values()).sort((a, b) => a.time - b.time);
+    candleSeriesRef.current.setMarkers(mergedMarkers);
 
     for (const lvl of levels) {
       priceLinesRef.current.push(
@@ -442,7 +463,7 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
     }
 
     setSvgTick((t) => t + 1);
-  }, [candles, positions, indicators, mode, timeframe, focusTimestamp]);
+  }, [candles, positions, signals, indicators, mode, timeframe, focusTimestamp]);
 
   // Jump to selected date if requested
   useEffect(() => {
