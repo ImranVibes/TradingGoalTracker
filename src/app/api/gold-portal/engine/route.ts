@@ -24,6 +24,7 @@ import {
   getNewsRestrictions,
 } from "@/lib/goldNews";
 import {
+  buildEntryForensicEnv,
   buildStrategyPerformanceSummary,
   computeDemoAccountMetrics,
   getLocalDemoAccount,
@@ -315,6 +316,13 @@ export async function GET(req: NextRequest) {
           }
         } else {
           // Execute on Persistent Local Demo Account
+          const entryEnv = buildEntryForensicEnv({
+            candles,
+            overview: analysis.overview,
+            side: topSignal.side,
+            confidence: topSignal.confidence,
+            reason: topSignal.reason,
+          });
           openLocalDemoMarketOrder(localDemo, {
             side: topSignal.side,
             lots: topSignal.suggestedLots,
@@ -328,6 +336,7 @@ export async function GET(req: NextRequest) {
             marketCondition: analysis.overview.conditionLabel,
             newsState: newsLockout.isLocked ? "Restricted" : "Clear",
             reason: topSignal.reason,
+            entryEnv,
           });
           topSignal.status = "EXECUTED";
           state.lastAutoOrderAt = now;

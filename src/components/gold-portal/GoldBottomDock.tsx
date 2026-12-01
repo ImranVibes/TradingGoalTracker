@@ -96,6 +96,79 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
   const [histSearch, setHistSearch] = useState("");
   const [histSortKey, setHistSortKey] = useState<"exitTime" | "netPnl" | "lots">("exitTime");
   const [histSortAsc, setHistSortAsc] = useState(false);
+  const [expandedTradeId, setExpandedTradeId] = useState<number | null>(null);
+  const [noteDraft, setNoteDraft] = useState("");
+  const [savingNoteId, setSavingNoteId] = useState<number | null>(null);
+  const [savedNotesMap, setSavedNotesMap] = useState<Record<number, string>>({});
+
+  const saveTradeNote = async (tradeId: number) => {
+    setSavingNoteId(tradeId);
+    try {
+      const res = await fetch("/api/gold-portal/demo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "update_note", tradeId, userNotes: noteDraft }),
+      });
+      if (res.ok) {
+        setSavedNotesMap((prev) => ({ ...prev, [tradeId]: noteDraft }));
+      }
+    } finally {
+      setSavingNoteId(null);
+    }
+  };
+
+  const exportForensicCsv = () => {
+    const rows = filteredDemoHistory;
+    if (!rows.length) return;
+    const headers = [
+      "TradeId", "EntryTime", "ExitTime", "Side", "Lots", "Strategy", "EntryPrice", "ExitPrice",
+      "NetPnl", "RMultiple", "MFE_R", "MAE_R", "Session", "MarketCondition", "ADX", "RSI",
+      "VolRatio", "OrderflowPct", "TrendAligned", "HTFBias", "Confidence", "Confluences",
+      "ExitReason", "ForensicDiagnosis", "TraderNote",
+    ];
+    const esc = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const lines = [
+      headers.join(","),
+      ...rows.map((t) => {
+        const e = t.entryEnv;
+        const note = savedNotesMap[t.tradeId] ?? t.userNotes ?? "";
+        return [
+          t.tradeId,
+          new Date(t.entryTime).toISOString(),
+          new Date(t.exitTime).toISOString(),
+          t.side,
+          t.lots,
+          t.strategy,
+          t.entryPrice,
+          t.exitPrice,
+          t.netPnl,
+          t.rMultiple ?? "",
+          t.mfeR ?? "",
+          t.maeR ?? "",
+          e?.session ?? "",
+          e?.marketCondition ?? t.marketCondition ?? "",
+          e?.adx ?? "",
+          e?.rsi ?? "",
+          e?.volRatio ?? "",
+          e?.orderflowPct ?? "",
+          e?.trendAligned ?? "",
+          e?.htfBias ?? "",
+          e?.confidence ?? "",
+          (e?.confluences || []).join(" | "),
+          t.exitReason,
+          t.forensicDiagnosis ?? "",
+          note,
+        ].map(esc).join(",");
+      }),
+    ];
+    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `gold_trade_forensics_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const closedTrades: any[] = localDemo?.closedTrades || [];
 
@@ -518,7 +591,39 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                   <option value="WIN">Winners Only</option>
                   <option value="LOSS">Losses Only</option>
                 </select>
+                {filteredDemoHistory.length > 0 && (
+                  <button
+                    onClick={exportForensicCsv}
+                    className="ml-auto px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 text-xs font-semibold transition"
+                  >
+                    Export Forensic CSV
+                  </button>
+                )}
               </div>
+
+              {localDemo?.forensics && localDemo.forensics.recordedCount > 0 && (
+                <div className="p-3 rounded-xl bg-slate-900/70 border border-amber-500/25 space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold uppercase tracking-wider text-amber-300 text-[11px]">
+                      Recorded Live Trade Forensics ({localDemo.forensics.recordedCount} trades)
+                    </span>
+                    <div className="flex flex-wrap gap-3 font-mono text-[11px] text-slate-300">
+                      <span>ADX: <b className="text-emerald-300">{localDemo.forensics.winAvgAdx}</b> W vs <b className="text-rose-300">{localDemo.forensics.lossAvgAdx}</b> L</span>
+                      <span>Vol: <b className="text-emerald-300">{localDemo.forensics.winAvgVol}x</b> W vs <b className="text-rose-300">{localDemo.forensics.lossAvgVol}x</b> L</span>
+                      <span>OF: <b className="text-emerald-300">{localDemo.forensics.winAvgOf}%</b> W vs <b className="text-rose-300">{localDemo.forensics.lossAvgOf}%</b> L</span>
+                    </div>
+                  </div>
+                  {localDemo.forensics.topLossCauses?.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {localDemo.forensics.topLossCauses.slice(0, 5).map((c: { cause: string; count: number; totalLoss: number }) => (
+                        <span key={c.cause} className="px-2 py-0.5 rounded bg-rose-950/40 border border-rose-500/25 text-rose-200 font-mono text-[10px]">
+                          {c.cause}: {c.count} (${c.totalLoss})
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {filteredDemoHistory.length === 0 ? (
                 <div className="text-center py-8 text-xs text-slate-400">
@@ -538,26 +643,101 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                         </th>
                         <th className="py-2 pr-3">Strategy</th>
                         <th className="py-2 pr-3">Entry → Exit</th>
-                        <th className="py-2 pr-3">Exit Reason</th>
+                        <th className="py-2 pr-3">Why Won / Lost (Click for Dossier)</th>
                         <th className="py-2 text-right cursor-pointer" onClick={() => toggleSort("netPnl")}>
                           <span className="inline-flex items-center gap-1">Net PnL <ArrowUpDown className="w-3 h-3" /></span>
                         </th>
                       </tr>
                     </thead>
                     <tbody className="font-mono">
-                      {filteredDemoHistory.slice(0, 40).map((t) => (
-                        <tr key={t.tradeId} className="border-b border-slate-800/50 hover:bg-slate-900/40">
-                          <td className="py-2 pr-3 text-slate-400">{new Date(t.exitTime).toLocaleString()}</td>
-                          <td className={`py-2 pr-3 font-bold ${t.side === "BUY" ? "text-emerald-400" : "text-rose-400"}`}>{t.side}</td>
-                          <td className="py-2 pr-3">{Number(t.lots).toFixed(2)}</td>
-                          <td className="py-2 pr-3 font-sans text-slate-200">{t.strategy}</td>
-                          <td className="py-2 pr-3">${t.entryPrice.toFixed(2)} → ${t.exitPrice.toFixed(2)}</td>
-                          <td className="py-2 pr-3 font-sans text-slate-400">{t.exitReason}</td>
-                          <td className={`py-2 text-right font-bold ${t.netPnl >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
-                            {t.netPnl >= 0 ? "+" : ""}${t.netPnl.toFixed(2)}
-                          </td>
-                        </tr>
-                      ))}
+                      {filteredDemoHistory.slice(0, 40).map((t) => {
+                        const isOpen = expandedTradeId === t.tradeId;
+                        const env = t.entryEnv;
+                        const curNote = savedNotesMap[t.tradeId] ?? t.userNotes ?? "";
+                        return (
+                          <React.Fragment key={t.tradeId}>
+                            <tr
+                              onClick={() => {
+                                setExpandedTradeId(isOpen ? null : t.tradeId);
+                                setNoteDraft(curNote);
+                              }}
+                              className="border-b border-slate-800/50 hover:bg-slate-900/50 cursor-pointer"
+                            >
+                              <td className="py-2 pr-3 text-slate-400 whitespace-nowrap">{new Date(t.exitTime).toLocaleString()}</td>
+                              <td className={`py-2 pr-3 font-bold ${t.side === "BUY" ? "text-emerald-400" : "text-rose-400"}`}>{t.side}</td>
+                              <td className="py-2 pr-3">{Number(t.lots).toFixed(2)}</td>
+                              <td className="py-2 pr-3 font-sans text-slate-200">{t.strategy}</td>
+                              <td className="py-2 pr-3 whitespace-nowrap">${t.entryPrice.toFixed(2)} → ${t.exitPrice.toFixed(2)}</td>
+                              <td className="py-2 pr-3 font-sans text-slate-300 max-w-xs truncate" title={t.forensicDiagnosis || t.exitReason}>
+                                {t.forensicDiagnosis || t.exitReason}
+                              </td>
+                              <td className={`py-2 text-right font-bold whitespace-nowrap ${t.netPnl >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                                {t.netPnl >= 0 ? "+" : ""}${t.netPnl.toFixed(2)}
+                              </td>
+                            </tr>
+                            {isOpen && (
+                              <tr className="bg-slate-950/80 border-b border-slate-800">
+                                <td colSpan={7} className="p-3 font-sans text-xs space-y-2.5">
+                                  <div className="p-2.5 rounded-lg bg-slate-900/90 border border-slate-800 text-slate-200">
+                                    <span className="font-semibold text-amber-300">Forensic Diagnosis: </span>
+                                    {t.forensicDiagnosis || `${t.exitReason} — ${t.entryReason}`}
+                                  </div>
+                                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px]">
+                                    <div className="p-2 rounded bg-slate-900/60 border border-slate-800/80">
+                                      <div className="text-slate-400">Excursion</div>
+                                      <div className="text-white mt-0.5">
+                                        R: <b>{t.rMultiple ?? 0}R</b> • MFE: <b className="text-emerald-300">+{t.mfeR ?? 0}R</b> • MAE: <b className="text-rose-300">-{t.maeR ?? 0}R</b>
+                                      </div>
+                                    </div>
+                                    <div className="p-2 rounded bg-slate-900/60 border border-slate-800/80">
+                                      <div className="text-slate-400">Session &amp; Regime</div>
+                                      <div className="text-white mt-0.5">{env ? `${env.session} • ${env.marketCondition}` : t.marketCondition}</div>
+                                    </div>
+                                    <div className="p-2 rounded bg-slate-900/60 border border-slate-800/80">
+                                      <div className="text-slate-400">Momentum &amp; Flow</div>
+                                      <div className="text-white mt-0.5">
+                                        {env ? `ADX ${env.adx} • RSI ${env.rsi} • Vol ${env.volRatio}x • OF ${env.orderflowPct}%` : "Not captured"}
+                                      </div>
+                                    </div>
+                                    <div className="p-2 rounded bg-slate-900/60 border border-slate-800/80">
+                                      <div className="text-slate-400">HTF &amp; Trend</div>
+                                      <div className="text-white mt-0.5">
+                                        {env ? `${env.htfBias} • ${env.trendAligned ? "EMA200 OK" : "Counter-EMA200"}` : t.newsState}
+                                      </div>
+                                    </div>
+                                  </div>
+                                  {env?.confluences && env.confluences.length > 0 && (
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="text-[11px] text-slate-400">Entry Confluences ({env.confidence}%):</span>
+                                      {env.confluences.map((cf: string) => (
+                                        <span key={cf} className="px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-[10px] font-mono">
+                                          {cf}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+                                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                                    <input
+                                      type="text"
+                                      value={noteDraft}
+                                      onChange={(e) => setNoteDraft(e.target.value)}
+                                      placeholder="Add your own post-trade observation (e.g. entered into news wick)..."
+                                      className="flex-1 min-w-[220px] bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                                    />
+                                    <button
+                                      onClick={() => saveTradeNote(t.tradeId)}
+                                      disabled={savingNoteId === t.tradeId}
+                                      className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 text-xs font-semibold transition"
+                                    >
+                                      {savingNoteId === t.tradeId ? "Saving..." : "Save Note"}
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

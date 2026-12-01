@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { fetchFallbackGoldCandles } from "@/lib/ctrader";
 import {
+  buildEntryForensicEnv,
+  buildLiveTradeForensics,
   buildStrategyPerformanceSummary,
   closeLocalDemoPosition,
   computeDemoAccountMetrics,
@@ -9,6 +11,7 @@ import {
   openLocalDemoMarketOrder,
   saveLocalDemoAccount,
 } from "@/lib/goldDemoAccount";
+import { analyzeGoldSignals, getGoldPortalConfig } from "@/lib/goldEngine";
 import { notifyGoldTradeClosed, notifyGoldTradeOpened } from "@/lib/goldTelegram";
 
 export const dynamic = "force-dynamic";
@@ -24,6 +27,7 @@ export async function GET() {
     const midPrice = await getLatestGoldPrice();
     const metrics = computeDemoAccountMetrics(state, midPrice);
     const performance = buildStrategyPerformanceSummary(state.closedTrades);
+    const forensics = buildLiveTradeForensics(state.closedTrades);
 
     return NextResponse.json({
       success: true,
@@ -32,6 +36,7 @@ export async function GET() {
       pendingOrders: state.pendingOrders,
       closedTrades: state.closedTrades,
       performance,
+      forensics,
     });
   } catch (err: any) {
     return NextResponse.json(
@@ -66,6 +71,33 @@ export async function POST(req: NextRequest) {
     }
 
     if (body.action === "market") {
+      let entryEnv = body.entryEnv;
+      if (!entryEnv) {
+        try {
+          const [c5m, cfg] = await Promise.all([
+            fetchFallbackGoldCandles("5m", 120),
+            getGoldPortalConfig(),
+          ]);
+          if (c5m.length >= 30) {
+            const mPre = computeDemoAccountMetrics(state, midPrice);
+            const analysis = analyzeGoldSignals({
+              candles: c5m,
+              config: { ...cfg, timeframe: "5m" },
+              equity: mPre.equity,
+              currentPrice: midPrice,
+            });
+            entryEnv = buildEntryForensicEnv({
+              candles: c5m,
+              overview: analysis.overview,
+              side: body.side === "SELL" ? "SELL" : "BUY",
+              confidence: Number(body.confidence || 70),
+              reason: body.comment || "",
+            });
+          }
+        } catch {
+          // Non-fatal: manual trade still executes if candle snapshot fails
+        }
+      }
       const { position } = openLocalDemoMarketOrder(state, {
         side: body.side,
         lots: Number(body.lots || 0.01),
@@ -76,8 +108,9 @@ export async function POST(req: NextRequest) {
         tp2: body.tp2 ? Number(body.tp2) : undefined,
         tp3: body.tp3 ? Number(body.tp3) : undefined,
         strategy: body.strategy || "Manual",
-        marketCondition: body.marketCondition || "Manual",
+        marketCondition: entryEnv?.marketCondition || body.marketCondition || "Manual",
         reason: body.comment || "Manual Demo Ticket",
+        entryEnv,
       });
       await saveLocalDemoAccount(state);
       const m = computeDemoAccountMetrics(state, midPrice);
@@ -164,6 +197,14 @@ export async function POST(req: NextRequest) {
       if (body.takeProfit !== undefined) pos.takeProfit = Number(body.takeProfit);
       await saveLocalDemoAccount(state);
       return NextResponse.json({ success: true, position: pos });
+    }
+
+    if (body.action === "update_note") {
+      const trade = state.closedTrades.find((t) => t.tradeId === Number(body.tradeId));
+      if (!trade) return NextResponse.json({ success: false, error: "Trade not found" }, { status: 404 });
+      trade.userNotes = String(body.userNotes || "").slice(0, 1000);
+      await saveLocalDemoAccount(state);
+      return NextResponse.json({ success: true, trade });
     }
 
     if (body.action === "close_all") {

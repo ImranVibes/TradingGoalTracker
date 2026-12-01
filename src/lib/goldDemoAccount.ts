@@ -1,5 +1,6 @@
 import { getSettingValue, setSettingValue } from "./db";
-import type { GoldStrategyId, MarketCondition } from "./goldEngine";
+import type { GoldCandle } from "./ctrader";
+import { calcEMA, type GoldStrategyId, type MarketCondition, type MtfOverview } from "./goldEngine";
 
 export const LOCAL_DEMO_KEY = "gold_local_demo_account_v1";
 
@@ -15,6 +16,20 @@ export interface LocalDemoSettings {
   maxDrawdownPct: number;
   maxConsecutiveLosses: number;
   maxMarginUsagePct: number;
+}
+
+export interface TradeForensicEntryEnv {
+  session: string;
+  marketCondition: string;
+  adx: number;
+  rsi: number;
+  atr: number;
+  volRatio: number;
+  orderflowPct: number;
+  trendAligned: boolean;
+  htfBias: string;
+  confidence: number;
+  confluences: string[];
 }
 
 export interface LocalDemoPosition {
@@ -40,6 +55,9 @@ export interface LocalDemoPosition {
   entryReason: string;
   spreadUsed: number;
   slippageUsed: number;
+  mfeR?: number;
+  maeR?: number;
+  entryEnv?: TradeForensicEntryEnv;
 }
 
 export interface LocalDemoPendingOrder {
@@ -77,6 +95,13 @@ export interface LocalDemoClosedTrade {
   slippage: number;
   entryReason: string;
   exitReason: string;
+  mfeR?: number;
+  maeR?: number;
+  rMultiple?: number;
+  entryEnv?: TradeForensicEntryEnv;
+  forensicDiagnosis?: string;
+  lossCauses?: string[];
+  userNotes?: string;
 }
 
 export interface LocalDemoAccountState {
@@ -217,6 +242,7 @@ export function openLocalDemoMarketOrder(
     marketCondition?: string;
     newsState?: string;
     reason?: string;
+    entryEnv?: TradeForensicEntryEnv;
   }
 ): { state: LocalDemoAccountState; position: LocalDemoPosition } {
   const halfSpread = state.settings.spreadUsd / 2;
@@ -258,6 +284,9 @@ export function openLocalDemoMarketOrder(
     entryReason: params.reason || "Manual order ticket",
     spreadUsed: state.settings.spreadUsd,
     slippageUsed: slip,
+    mfeR: 0,
+    maeR: 0,
+    entryEnv: params.entryEnv,
   };
 
   state.positions.push(pos);
@@ -295,6 +324,46 @@ export function closeLocalDemoPosition(
   state.balance = Number((state.balance + netPnl).toFixed(2));
   state.peakEquity = Math.max(state.peakEquity, state.balance);
 
+  const origRiskDist =
+    pos.origStopLoss !== undefined ? Math.max(0.05, Math.abs(pos.entryPrice - pos.origStopLoss)) : 0;
+  const origRiskUsd = origRiskDist > 0 ? origRiskDist * actualCloseLots * 100 : 0;
+  const rMultiple = origRiskUsd > 0 ? Number((netPnl / origRiskUsd).toFixed(2)) : 0;
+  const mfeR = Number((pos.mfeR ?? 0).toFixed(2));
+  const maeR = Number((pos.maeR ?? 0).toFixed(2));
+  const env = pos.entryEnv;
+  const lossCauses: string[] = [];
+  let forensicDiagnosis = "";
+
+  if (netPnl > 0) {
+    const confStr = env && env.confluences.length > 0 ? `${env.confluences.length} confluences (${env.confluences.slice(0, 3).join(", ")})` : pos.strategy;
+    forensicDiagnosis = env
+      ? `Won (+${rMultiple}R, MFE +${mfeR}R) via ${confStr} in ${env.session} (ADX ${env.adx}, Vol ${env.volRatio}x, OF ${env.orderflowPct}%${env.trendAligned ? ", EMA200-Aligned" : ""}).`
+      : `Won (+${rMultiple}R, MFE +${mfeR}R) on ${pos.strategy} (${exitReason}).`;
+  } else {
+    if (env) {
+      if (!env.trendAligned) lossCauses.push("Counter-Trend vs EMA200");
+      if (env.session === "ASIAN" || env.session === "ROLLOVER") lossCauses.push(`Low-Liq ${env.session} Session`);
+      if (env.adx < 20) lossCauses.push(`Choppy Market (ADX ${env.adx})`);
+      if (env.volRatio < 1.1) lossCauses.push(`Weak Volume (${env.volRatio}x Avg)`);
+      if (env.orderflowPct < 55) lossCauses.push(`Weak Orderflow (${env.orderflowPct}%)`);
+      if (env.htfBias.includes("BEAR") && pos.side === "BUY") lossCauses.push("HTF Bearish Conflict");
+      if (env.htfBias.includes("BULL") && pos.side === "SELL") lossCauses.push("HTF Bullish Conflict");
+    }
+    if (mfeR >= 0.5) lossCauses.push(`Reversed After +${mfeR}R MFE (No BE/Partial Secured)`);
+    if (pos.newsState && pos.newsState !== "Clear") lossCauses.push(`News Volatility (${pos.newsState})`);
+
+    const confCount = env?.confluences?.length ?? 0;
+    const confPrefix =
+      confCount >= 2
+        ? `Lost despite ${confCount} confluences (${env!.confluences.join(", ")}): `
+        : `Lost (${rMultiple}R, MFE +${mfeR}R, MAE -${maeR}R): `;
+
+    forensicDiagnosis =
+      lossCauses.length > 0
+        ? `${confPrefix}${lossCauses.join("; ")}.`
+        : `${confPrefix}Stop-Hunt / Whipsaw reversal (${env ? `${env.session}, ADX ${env.adx}, Vol ${env.volRatio}x, OF ${env.orderflowPct}%` : exitReason}).`;
+  }
+
   const trade: LocalDemoClosedTrade = {
     tradeId: state.nextId++,
     positionId: pos.positionId,
@@ -317,6 +386,12 @@ export function closeLocalDemoPosition(
     slippage: pos.slippageUsed,
     entryReason: pos.entryReason,
     exitReason,
+    mfeR,
+    maeR,
+    rMultiple,
+    entryEnv: env,
+    forensicDiagnosis,
+    lossCauses,
   };
 
   state.closedTrades.unshift(trade);
@@ -386,6 +461,14 @@ export function processLocalDemoTick(
     if (!pos) continue;
 
     const exitRef = pos.side === "BUY" ? bid : ask;
+
+    // Update MFE / MAE in R-multiples while position is open
+    const origRiskDist =
+      pos.origStopLoss !== undefined ? Math.max(0.05, Math.abs(pos.entryPrice - pos.origStopLoss)) : Math.max(1, atr);
+    const curMove = pos.side === "BUY" ? exitRef - pos.entryPrice : pos.entryPrice - exitRef;
+    const curR = curMove / origRiskDist;
+    if (curR > 0) pos.mfeR = Number(Math.max(pos.mfeR ?? 0, curR).toFixed(2));
+    if (curR < 0) pos.maeR = Number(Math.max(pos.maeR ?? 0, Math.abs(curR)).toFixed(2));
 
     // Check Stop Loss
     if (pos.stopLoss) {
@@ -514,5 +597,95 @@ export function buildStrategyPerformanceSummary(trades: LocalDemoClosedTrade[]) 
       bestStrategy: rows.slice().sort((a, b) => b.d7.netPnl - a.d7.netPnl)[0]?.strategy || "N/A",
       worstStrategy: rows.slice().sort((a, b) => a.d7.netPnl - b.d7.netPnl)[0]?.strategy || "N/A",
     },
+  };
+}
+
+export function buildEntryForensicEnv(params: {
+  candles: GoldCandle[];
+  overview: MtfOverview;
+  side: "BUY" | "SELL";
+  confidence?: number;
+  reason?: string;
+}): TradeForensicEntryEnv {
+  const { candles, overview, side, confidence = 70, reason = "" } = params;
+  const last = candles[candles.length - 1];
+  const vols = candles.slice(-21, -1).map((c) => c.volume || 1);
+  const avgVol = vols.length > 0 ? vols.reduce((s, v) => s + v, 0) / vols.length : 1;
+  const volRatio = Number((((last?.volume || 1) / Math.max(1, avgVol))).toFixed(2));
+
+  const recent3 = candles.slice(-3);
+  const upVol = recent3.reduce((s, c) => s + (c.close >= c.open ? c.volume || 1 : 0), 0);
+  const totVol = recent3.reduce((s, c) => s + (c.volume || 1), 0);
+  const buyPct = totVol > 0 ? (upVol / totVol) * 100 : 50;
+  const orderflowPct = Number((side === "BUY" ? buyPct : 100 - buyPct).toFixed(1));
+
+  const closes = candles.slice(-220).map((c) => c.close);
+  const ema200Arr = calcEMA(closes, Math.min(200, closes.length));
+  const ema200Val = ema200Arr[ema200Arr.length - 1] ?? (last?.close || 0);
+  const trendAligned = side === "BUY" ? (last?.close || 0) >= ema200Val : (last?.close || 0) <= ema200Val;
+
+  const htfBias = `1H:${overview.h1} / 4H:${overview.h4} / 1D:${overview.daily}`;
+  const confluences: string[] = [];
+  if (trendAligned) confluences.push("EMA200 Aligned");
+  if ((side === "BUY" && overview.h1 === "BULLISH") || (side === "SELL" && overview.h1 === "BEARISH")) {
+    confluences.push("1H HTF Aligned");
+  }
+  if ((side === "BUY" && overview.h4 === "BULLISH") || (side === "SELL" && overview.h4 === "BEARISH")) {
+    confluences.push("4H HTF Aligned");
+  }
+  if (volRatio >= 1.15) confluences.push(`Volume Surge (${volRatio}x)`);
+  if (orderflowPct >= 62) confluences.push(`Orderflow (${orderflowPct}%)`);
+  if (overview.adx >= 20) confluences.push(`Trend ADX (${overview.adx.toFixed(0)})`);
+  if (reason.toLowerCase().includes("sweep") || reason.toLowerCase().includes("fvg")) {
+    confluences.push("Liquidity/FVG");
+  }
+  if (reason.toLowerCase().includes("ote") || reason.toLowerCase().includes("killzone")) {
+    confluences.push("ICT Killzone/OTE");
+  }
+
+  return {
+    session: overview.session,
+    marketCondition: overview.conditionLabel || overview.condition,
+    adx: Number(overview.adx.toFixed(1)),
+    rsi: Number(overview.rsi.toFixed(1)),
+    atr: Number(overview.atr.toFixed(2)),
+    volRatio,
+    orderflowPct,
+    trendAligned,
+    htfBias,
+    confidence,
+    confluences,
+  };
+}
+
+export function buildLiveTradeForensics(trades: LocalDemoClosedTrade[]) {
+  const withEnv = trades.filter((t) => Boolean(t.entryEnv));
+  const wins = withEnv.filter((t) => t.netPnl > 0);
+  const losses = withEnv.filter((t) => t.netPnl <= 0);
+  const avg = (arr: LocalDemoClosedTrade[], fn: (t: LocalDemoClosedTrade) => number) =>
+    arr.length > 0 ? Number((arr.reduce((s, t) => s + fn(t), 0) / arr.length).toFixed(2)) : 0;
+
+  const causeMap = new Map<string, { count: number; totalLoss: number }>();
+  for (const l of trades.filter((t) => t.netPnl <= 0)) {
+    for (const c of l.lossCauses || []) {
+      const cur = causeMap.get(c) || { count: 0, totalLoss: 0 };
+      cur.count += 1;
+      cur.totalLoss = Number((cur.totalLoss + l.netPnl).toFixed(2));
+      causeMap.set(c, cur);
+    }
+  }
+  const topLossCauses = Array.from(causeMap.entries())
+    .map(([cause, d]) => ({ cause, ...d }))
+    .sort((a, b) => a.totalLoss - b.totalLoss);
+
+  return {
+    recordedCount: withEnv.length,
+    winAvgAdx: avg(wins, (t) => t.entryEnv!.adx),
+    lossAvgAdx: avg(losses, (t) => t.entryEnv!.adx),
+    winAvgVol: avg(wins, (t) => t.entryEnv!.volRatio),
+    lossAvgVol: avg(losses, (t) => t.entryEnv!.volRatio),
+    winAvgOf: avg(wins, (t) => t.entryEnv!.orderflowPct),
+    lossAvgOf: avg(losses, (t) => t.entryEnv!.orderflowPct),
+    topLossCauses,
   };
 }
