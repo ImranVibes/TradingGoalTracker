@@ -585,14 +585,51 @@ export function analyzeGoldSignals(params: {
         : Math.max(1.1, recentSwingHigh - livePrice + atr * 0.25);
     const slDistance = Number(Math.max(1.3, Math.min(atr * 2.1, Math.max(atrSl, structDist * 0.85))).toFixed(2));
 
-    const tp1Dist = Number((slDistance * 1.1).toFixed(2));
-    const tp2Dist = Number((slDistance * config.defaultRrRatio).toFixed(2));
-    const tp3Dist = Number((slDistance * Math.max(2.8, config.defaultRrRatio * 1.6)).toFixed(2));
+    // Setup-Adaptive & Structural Reaching-Zone TP Targeting (NOT fixed 1:2!)
+    const frontRun = Math.min(0.6, atr * 0.2);
+    const rawTargets =
+      side === "BUY"
+        ? [...htfResistances, recentSwingHigh, ...(vwap > livePrice ? [vwap] : [])]
+            .map((lvl) => Number((lvl - frontRun - livePrice).toFixed(2)))
+            .filter((d) => d >= slDistance * 0.9 && d <= slDistance * 5.0)
+            .sort((a, b) => a - b)
+        : [...htfSupports, recentSwingLow, ...(vwap < livePrice ? [vwap] : [])]
+            .map((lvl) => Number((livePrice - (lvl + frontRun)).toFixed(2)))
+            .filter((d) => d >= slDistance * 0.9 && d <= slDistance * 5.0)
+            .sort((a, b) => a - b);
+
+    const isStrongAlignedTrend =
+      (isTrendStrategy || condition === "BREAKOUT") &&
+      ((side === "BUY" && (condition === "STRONG_BULL_TREND" || sentimentScore >= 1.0)) ||
+        (side === "SELL" && (condition === "STRONG_BEAR_TREND" || sentimentScore <= -1.0)));
+
+    let adaptiveRr = config.defaultRrRatio;
+    if (isStrongAlignedTrend) {
+      adaptiveRr = conf >= 84 ? 3.0 : 2.5;
+    } else if (isMeanRevert || condition === "SIDEWAYS" || condition === "CONSOLIDATION") {
+      adaptiveRr = Math.min(config.defaultRrRatio, 1.65);
+    } else if (conf >= 82) {
+      adaptiveRr = Math.max(config.defaultRrRatio, 2.25);
+    }
+
+    const tp1Zone = rawTargets.find((d) => d >= slDistance * 0.9 && d <= slDistance * 1.45);
+    const tp2Zone = rawTargets.find((d) => d >= slDistance * 1.4 && d <= slDistance * 3.8);
+    const tp3Zone = rawTargets.find((d) => d >= slDistance * 2.4 && d <= slDistance * 5.0 && (!tp2Zone || d > tp2Zone + atr * 0.5));
+
+    const tp1Dist = Number((tp1Zone ?? slDistance * 1.05).toFixed(2));
+    const tp2Dist = Number((tp2Zone ?? slDistance * adaptiveRr).toFixed(2));
+    const tp3Dist = Number(
+      (tp3Zone ?? Math.max(tp2Dist * 1.55, slDistance * Math.max(3.0, adaptiveRr * 1.5))).toFixed(2)
+    );
 
     const stopLoss = Number((side === "BUY" ? livePrice - slDistance : livePrice + slDistance).toFixed(2));
     const tp1 = Number((side === "BUY" ? livePrice + tp1Dist : livePrice - tp1Dist).toFixed(2));
     const tp2 = Number((side === "BUY" ? livePrice + tp2Dist : livePrice - tp2Dist).toFixed(2));
     const tp3 = Number((side === "BUY" ? livePrice + tp3Dist : livePrice - tp3Dist).toFixed(2));
+
+    const tpSource = tp2Zone ? "HTF Liquidity Zone" : isStrongAlignedTrend ? "Trend Extension" : isMeanRevert ? "Range Mean-Revert" : "Adaptive R:R";
+    const dynamicRr = Number((tp2Dist / slDistance).toFixed(2));
+    const enrichedReason = `${reason} [TP2 ${dynamicRr}R @ $${tp2} via ${tpSource}]`;
 
     const sizing = calculateRiskLotSize({
       equity,
@@ -617,12 +654,12 @@ export function analyzeGoldSignals(params: {
       tp3,
       slDistance,
       tpDistance: tp2Dist,
-      rrRatio: Number((tp2Dist / slDistance).toFixed(2)),
+      rrRatio: dynamicRr,
       suggestedLots: sizing.lots,
       estimatedRiskUsd: sizing.estimatedRiskUsd,
       marketDirection: side === "BUY" ? (htfScore >= 0 ? "BULLISH" : "NEUTRAL") : htfScore <= 0 ? "BEARISH" : "NEUTRAL",
       marketCondition: condition,
-      reason,
+      reason: enrichedReason,
       timestamp: cLast.time * 1000,
       status: "ACTIVE",
     });
