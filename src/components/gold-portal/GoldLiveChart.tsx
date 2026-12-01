@@ -410,8 +410,8 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
       prevFirstTimeRef.current !== null &&
       firstTime < prevFirstTimeRef.current &&
       candles.length > prevLenRef.current;
-    const isInitialOrReset =
-      tfChanged || prevLenRef.current === 0 || Math.abs(candles.length - prevLenRef.current) > 10;
+    const isInitialOrReset = tfChanged || prevLenRef.current === 0;
+    const multiNewBars = !isInitialOrReset && !prepended && Math.abs(candles.length - prevLenRef.current) >= 2;
 
     if (prepended) {
       const currentRange = chartRef.current.timeScale().getVisibleLogicalRange();
@@ -433,7 +433,20 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
           to: total + 6,
         });
       }
+    } else if (multiNewBars) {
+      const currentRange = chartRef.current.timeScale().getVisibleLogicalRange();
+      const addedBars = candles.length - prevLenRef.current;
+      candleSeriesRef.current.setData(candles as any);
+      if (currentRange && addedBars > 0) {
+        chartRef.current.timeScale().setVisibleLogicalRange({
+          from: currentRange.from + addedBars,
+          to: currentRange.to + addedBars,
+        });
+      }
     } else {
+      if (candles.length === prevLenRef.current + 1 && candles.length >= 2) {
+        candleSeriesRef.current.update(candles[candles.length - 2] as any);
+      }
       const last = candles[candles.length - 1];
       candleSeriesRef.current.update(last as any);
     }
