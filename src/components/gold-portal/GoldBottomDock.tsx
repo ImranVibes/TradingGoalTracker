@@ -1,0 +1,756 @@
+"use client";
+
+import React, { useState, useMemo } from "react";
+import {
+  Activity,
+  Zap,
+  History,
+  Newspaper,
+  FlaskConical,
+  Award,
+  Terminal,
+  CheckCircle2,
+  XCircle,
+  ChevronDown,
+  ChevronUp,
+  Calendar,
+  ArrowUpDown,
+} from "lucide-react";
+import { EquityCurveSvg } from "./EquityCurveSvg";
+import { ALL_GOLD_STRATEGIES, GoldStrategyId } from "@/lib/goldConstants";
+import type { CTraderDeal, CTraderPosition } from "@/lib/ctrader";
+import type { GoldAuditEntry, GoldSignal } from "@/lib/goldEngine";
+
+export type DockTabId =
+  | "positions"
+  | "signals"
+  | "history"
+  | "news"
+  | "backtest"
+  | "performance"
+  | "audit";
+
+interface GoldBottomDockProps {
+  dockTab: DockTabId;
+  setDockTab: (tab: DockTabId) => void;
+  connected: boolean;
+  positions: CTraderPosition[];
+  livePrice: number;
+  orderBusy: boolean;
+  onMoveBreakeven: (pos: CTraderPosition) => void;
+  onClosePos: (pos: CTraderPosition, pct?: number) => void;
+  activeSignals: GoldSignal[];
+  signalHistory: GoldSignal[];
+  onExecuteSignal: (sig: GoldSignal) => void;
+  deals: CTraderDeal[];
+  localDemo: any;
+  newsState: any;
+  newsEvents: any[];
+  auditLog: GoldAuditEntry[];
+  btTimeframe: "5m" | "15m" | "1h" | "4h" | "1d";
+  setBtTimeframe: (tf: "5m" | "15m" | "1h" | "4h" | "1d") => void;
+  btCandlesLimit: number;
+  setBtCandlesLimit: (n: number) => void;
+  btStrategy: string;
+  setBtStrategy: (s: string) => void;
+  btLoading: boolean;
+  btResult: any;
+  btComparisons: any[];
+  onRunBacktest: (mode: "combined" | "compare_all") => void;
+}
+
+export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
+  dockTab,
+  setDockTab,
+  connected,
+  positions,
+  livePrice,
+  orderBusy,
+  onMoveBreakeven,
+  onClosePos,
+  activeSignals,
+  signalHistory,
+  onExecuteSignal,
+  deals,
+  localDemo,
+  newsState,
+  newsEvents,
+  auditLog,
+  btTimeframe,
+  setBtTimeframe,
+  btCandlesLimit,
+  setBtCandlesLimit,
+  btStrategy,
+  setBtStrategy,
+  btLoading,
+  btResult,
+  btComparisons,
+  onRunBacktest,
+}) => {
+  const [expandedSignalId, setExpandedSignalId] = useState<string | null>(null);
+  const [histDirFilter, setHistDirFilter] = useState<"ALL" | "BUY" | "SELL">("ALL");
+  const [histResFilter, setHistResFilter] = useState<"ALL" | "WIN" | "LOSS">("ALL");
+  const [histSearch, setHistSearch] = useState("");
+  const [histSortKey, setHistSortKey] = useState<"exitTime" | "netPnl" | "lots">("exitTime");
+  const [histSortAsc, setHistSortAsc] = useState(false);
+
+  const closedTrades: any[] = localDemo?.closedTrades || [];
+
+  const filteredDemoHistory = useMemo(() => {
+    return closedTrades
+      .filter((t) => {
+        if (histDirFilter !== "ALL" && t.side !== histDirFilter) return false;
+        if (histResFilter === "WIN" && t.netPnl <= 0) return false;
+        if (histResFilter === "LOSS" && t.netPnl > 0) return false;
+        if (histSearch.trim()) {
+          const q = histSearch.toLowerCase();
+          if (!String(t.strategy || "").toLowerCase().includes(q)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const valA = Number(a[histSortKey] || 0);
+        const valB = Number(b[histSortKey] || 0);
+        return histSortAsc ? valA - valB : valB - valA;
+      });
+  }, [closedTrades, histDirFilter, histResFilter, histSearch, histSortKey, histSortAsc]);
+
+  const demoEquityPoints = useMemo(() => {
+    const start = localDemo?.settings?.startingBalance || 10000;
+    const asc = closedTrades.slice().reverse();
+    let eq = start;
+    const pts = [{ equity: start }];
+    for (const t of asc) {
+      eq += Number(t.netPnl || 0);
+      pts.push({ equity: Number(eq.toFixed(2)) });
+    }
+    return pts;
+  }, [closedTrades, localDemo?.settings?.startingBalance]);
+
+  const combinedSignals = useMemo(() => {
+    const histOnly = signalHistory.filter((h) => !activeSignals.some((a) => a.id === h.id));
+    return [...activeSignals, ...histOnly].slice(0, 15);
+  }, [activeSignals, signalHistory]);
+
+  const historyCount = connected ? deals.length : closedTrades.length;
+
+  const tabs: { id: DockTabId; label: string; icon: any }[] = [
+    { id: "positions", label: `Open Positions (${positions.length})`, icon: Activity },
+    { id: "signals", label: `Signal Feed (${activeSignals.length})`, icon: Zap },
+    { id: "history", label: `Trade History (${historyCount})`, icon: History },
+    { id: "news", label: "News & Macro", icon: Newspaper },
+    { id: "backtest", label: "Backtester", icon: FlaskConical },
+    { id: "performance", label: "Performance & Report", icon: Award },
+    { id: "audit", label: `Bot Audit (${auditLog.length})`, icon: Terminal },
+  ];
+
+  const toggleSort = (key: "exitTime" | "netPnl" | "lots") => {
+    if (histSortKey === key) setHistSortAsc((v) => !v);
+    else {
+      setHistSortKey(key);
+      setHistSortAsc(false);
+    }
+  };
+
+  return (
+    <div className="bg-[#0b101b] border border-slate-800/80 rounded-xl overflow-hidden flex-1 min-h-[280px] flex flex-col">
+      <div className="flex items-center gap-1 px-3 py-2 border-b border-slate-800/80 bg-slate-950/50 overflow-x-auto">
+        {tabs.map((t) => {
+          const Icon = t.icon;
+          const active = dockTab === t.id;
+          return (
+            <button
+              key={t.id}
+              onClick={() => setDockTab(t.id)}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition ${
+                active
+                  ? "bg-amber-500/15 text-amber-300 border border-amber-500/35 font-semibold"
+                  : "text-slate-400 hover:text-slate-200 hover:bg-slate-900/60 border border-transparent"
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              <span>{t.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="p-4 overflow-auto flex-1">
+        {/* 1. OPEN POSITIONS */}
+        {dockTab === "positions" && (
+          positions.length === 0 ? (
+            <div className="text-center py-10 text-xs text-slate-400">
+              {connected
+                ? "No open XAUUSD positions on your connected FP Markets account."
+                : "No open XAUUSD positions in your Local Demo account. Use the Order Ticket or Signal Feed to open a trade."}
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {positions.map((pos) => {
+                const isProfit = pos.unrealizedPnl >= 0;
+                const slDist = pos.stopLoss ? Math.abs(pos.entryPrice - pos.stopLoss) : 0;
+                const curMove =
+                  livePrice > 0
+                    ? pos.side === "BUY"
+                      ? livePrice - pos.entryPrice
+                      : pos.entryPrice - livePrice
+                    : 0;
+                const curRR = slDist > 0 ? (curMove / slDist).toFixed(2) : "--";
+
+                return (
+                  <div
+                    key={pos.positionId}
+                    className={`p-3 rounded-xl bg-slate-900/65 border border-slate-800 border-l-4 ${
+                      isProfit ? "border-l-emerald-500" : "border-l-rose-500"
+                    } flex flex-wrap items-center justify-between gap-3`}
+                  >
+                    <div className="flex flex-wrap items-center gap-4">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`px-2 py-0.5 rounded text-xs font-mono font-bold ${
+                              pos.side === "BUY"
+                                ? "bg-emerald-500/15 text-emerald-400"
+                                : "bg-rose-500/15 text-rose-400"
+                            }`}
+                          >
+                            {pos.side} {pos.lots.toFixed(2)}
+                          </span>
+                          <span className="text-xs font-mono text-slate-300">#{pos.positionId}</span>
+                          <span className="px-2 py-0.5 rounded bg-slate-800 text-amber-300 text-xs font-medium">
+                            {pos.comment || "Manual"}
+                          </span>
+                        </div>
+                        <div className="text-xs font-mono text-slate-400 mt-1 flex flex-wrap gap-x-4 gap-y-0.5">
+                          <span>Entry: <strong className="text-slate-200">${pos.entryPrice.toFixed(2)}</strong></span>
+                          <span>Now: <strong className="text-slate-200">${livePrice ? livePrice.toFixed(2) : "--"}</strong></span>
+                          <span>SL: <strong className="text-rose-300">{pos.stopLoss ? `$${pos.stopLoss.toFixed(2)}` : "None"}</strong></span>
+                          <span>TP: <strong className="text-emerald-300">{pos.takeProfit ? `$${pos.takeProfit.toFixed(2)}` : "None"}</strong></span>
+                          <span>R:R: <strong className="text-slate-200">{curRR}R</strong></span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`text-base font-mono font-bold mr-2 ${
+                          isProfit ? "text-emerald-400" : "text-rose-400"
+                        }`}
+                      >
+                        {isProfit ? "+" : ""}${pos.unrealizedPnl.toFixed(2)}
+                      </span>
+                      <button
+                        onClick={() => onMoveBreakeven(pos)}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 transition"
+                        title="Move Stop Loss to Entry Price + $0.20"
+                      >
+                        Breakeven
+                      </button>
+                      {!connected && pos.lots >= 0.02 && (
+                        <button
+                          onClick={() => onClosePos(pos, 50)}
+                          disabled={orderBusy}
+                          className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-sky-300 transition"
+                        >
+                          Close 50%
+                        </button>
+                      )}
+                      <button
+                        onClick={() => onClosePos(pos, 100)}
+                        disabled={orderBusy}
+                        className="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/35 text-xs font-semibold text-rose-300 transition"
+                      >
+                        Close
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )
+        )}
+
+        {/* 2. SIGNAL FEED */}
+        {dockTab === "signals" && (
+          combinedSignals.length === 0 ? (
+            <div className="text-center py-10 text-xs text-slate-400">
+              Scanning XAUUSD structure on confirmed candle closes. No active setups meeting your confluence threshold right now.
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {combinedSignals.map((sig) => {
+                const isExpanded = expandedSignalId === sig.id;
+                return (
+                  <div
+                    key={sig.id}
+                    className="p-3 rounded-xl bg-slate-900/65 border border-slate-800 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5 flex-wrap">
+                        <span
+                          className={`px-2 py-0.5 rounded text-xs font-mono font-bold ${
+                            sig.side === "BUY"
+                              ? "bg-emerald-500/15 text-emerald-400"
+                              : "bg-rose-500/15 text-rose-400"
+                          }`}
+                        >
+                          {sig.side}
+                        </span>
+                        <span className="text-xs font-semibold text-white">{sig.strategyLabel}</span>
+                        <span className="text-xs font-mono text-amber-300">{sig.confidence}% strength</span>
+                        <span className="text-xs font-mono text-slate-400">
+                          {sig.timeframe} • {new Date(sig.timestamp).toLocaleTimeString()}
+                        </span>
+                        {sig.status === "EXECUTED" && (
+                          <span className="inline-flex items-center gap-1 text-xs text-emerald-400 font-medium">
+                            <CheckCircle2 className="w-3.5 h-3.5" /> Executed
+                          </span>
+                        )}
+                        {(sig.status === "BLOCKED_RISK" || sig.status === "CONFLICT_FILTERED") && (
+                          <span className="inline-flex items-center gap-1 text-xs text-rose-400 font-medium">
+                            <XCircle className="w-3.5 h-3.5" /> {sig.blockReason}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() => setExpandedSignalId(isExpanded ? null : sig.id)}
+                          className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 inline-flex items-center gap-1"
+                        >
+                          <span>Details</span>
+                          {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                        </button>
+                        <button
+                          onClick={() => onExecuteSignal(sig)}
+                          disabled={orderBusy}
+                          className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-semibold text-xs transition"
+                        >
+                          Execute
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="text-xs font-mono text-slate-300 flex flex-wrap gap-x-4 gap-y-1">
+                      <span>Entry: ~${sig.entryPrice.toFixed(2)}</span>
+                      <span className="text-rose-300">SL: ${sig.stopLoss.toFixed(2)}</span>
+                      <span className="text-emerald-300">TP1: ${(sig.tp1 || sig.takeProfit).toFixed(2)}</span>
+                      <span className="text-emerald-300">TP2: ${(sig.tp2 || sig.takeProfit).toFixed(2)}</span>
+                      <span className="text-emerald-300">TP3: ${(sig.tp3 || sig.takeProfit).toFixed(2)}</span>
+                    </div>
+
+                    {isExpanded && (
+                      <div className="pt-2 border-t border-slate-800/80 text-xs text-slate-300 space-y-1">
+                        <div><strong>Reason:</strong> {sig.reason}</div>
+                        <div className="font-mono text-slate-400">
+                          Market Direction: {sig.marketDirection} • Condition: {sig.marketCondition} • Suggested Size: {sig.suggestedLots} lots (~${sig.estimatedRiskUsd} risk, 1:{sig.rrRatio} R:R)
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )
+        )}
+
+        {/* 3. TRADE HISTORY (Sortable & Filterable Table) */}
+        {dockTab === "history" && (
+          connected ? (
+            deals.length === 0 ? (
+              <div className="text-center py-10 text-xs text-slate-400">
+                No recent XAUUSD deals found on your cTrader account in the last 72 hours.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs font-mono">
+                  <thead>
+                    <tr className="text-slate-400 border-b border-slate-800 text-left">
+                      <th className="py-2 pr-3">Time</th>
+                      <th className="py-2 pr-3">Side</th>
+                      <th className="py-2 pr-3">Lots</th>
+                      <th className="py-2 pr-3">Price</th>
+                      <th className="py-2 pr-3">Commission</th>
+                      <th className="py-2 text-right">Net PnL</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {deals.slice(0, 30).map((d) => (
+                      <tr key={d.dealId} className="border-b border-slate-800/50">
+                        <td className="py-2 pr-3 text-slate-400">{new Date(d.timestamp).toLocaleString()}</td>
+                        <td className={`py-2 pr-3 font-bold ${d.side === "BUY" ? "text-emerald-400" : "text-rose-400"}`}>{d.side}</td>
+                        <td className="py-2 pr-3">{d.lots.toFixed(2)}</td>
+                        <td className="py-2 pr-3">${d.executionPrice.toFixed(2)}</td>
+                        <td className="py-2 pr-3 text-slate-400">${d.commission.toFixed(2)}</td>
+                        <td className={`py-2 text-right font-bold ${d.isClosing ? (d.netPnl >= 0 ? "text-emerald-400" : "text-rose-400") : "text-slate-400"}`}>
+                          {d.isClosing ? `${d.netPnl >= 0 ? "+" : ""}$${d.netPnl.toFixed(2)}` : "OPEN"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )
+          ) : (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  placeholder="Filter by strategy..."
+                  value={histSearch}
+                  onChange={(e) => setHistSearch(e.target.value)}
+                  className="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-white w-44"
+                />
+                <select
+                  value={histDirFilter}
+                  onChange={(e) => setHistDirFilter(e.target.value as any)}
+                  className="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
+                >
+                  <option value="ALL">All Directions</option>
+                  <option value="BUY">BUY Only</option>
+                  <option value="SELL">SELL Only</option>
+                </select>
+                <select
+                  value={histResFilter}
+                  onChange={(e) => setHistResFilter(e.target.value as any)}
+                  className="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
+                >
+                  <option value="ALL">All Results</option>
+                  <option value="WIN">Winners Only</option>
+                  <option value="LOSS">Losses Only</option>
+                </select>
+              </div>
+
+              {filteredDemoHistory.length === 0 ? (
+                <div className="text-center py-8 text-xs text-slate-400">
+                  No Local Demo trades match the current filters.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="text-slate-400 border-b border-slate-800 text-left">
+                        <th className="py-2 pr-3 cursor-pointer" onClick={() => toggleSort("exitTime")}>
+                          <span className="inline-flex items-center gap-1">Time <ArrowUpDown className="w-3 h-3" /></span>
+                        </th>
+                        <th className="py-2 pr-3">Side</th>
+                        <th className="py-2 pr-3 cursor-pointer" onClick={() => toggleSort("lots")}>
+                          <span className="inline-flex items-center gap-1">Lots <ArrowUpDown className="w-3 h-3" /></span>
+                        </th>
+                        <th className="py-2 pr-3">Strategy</th>
+                        <th className="py-2 pr-3">Entry → Exit</th>
+                        <th className="py-2 pr-3">Exit Reason</th>
+                        <th className="py-2 text-right cursor-pointer" onClick={() => toggleSort("netPnl")}>
+                          <span className="inline-flex items-center gap-1">Net PnL <ArrowUpDown className="w-3 h-3" /></span>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="font-mono">
+                      {filteredDemoHistory.slice(0, 40).map((t) => (
+                        <tr key={t.tradeId} className="border-b border-slate-800/50 hover:bg-slate-900/40">
+                          <td className="py-2 pr-3 text-slate-400">{new Date(t.exitTime).toLocaleString()}</td>
+                          <td className={`py-2 pr-3 font-bold ${t.side === "BUY" ? "text-emerald-400" : "text-rose-400"}`}>{t.side}</td>
+                          <td className="py-2 pr-3">{Number(t.lots).toFixed(2)}</td>
+                          <td className="py-2 pr-3 font-sans text-slate-200">{t.strategy}</td>
+                          <td className="py-2 pr-3">${t.entryPrice.toFixed(2)} → ${t.exitPrice.toFixed(2)}</td>
+                          <td className="py-2 pr-3 font-sans text-slate-400">{t.exitReason}</td>
+                          <td className={`py-2 text-right font-bold ${t.netPnl >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                            {t.netPnl >= 0 ? "+" : ""}${t.netPnl.toFixed(2)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )
+        )}
+
+        {/* 4. NEWS & MACRO */}
+        {dockTab === "news" && (
+          <div className="space-y-3 text-xs">
+            <div
+              className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 ${
+                newsState?.lockout?.isLocked
+                  ? "bg-rose-500/10 border-rose-500/35 text-rose-200"
+                  : "bg-emerald-500/10 border-emerald-500/30 text-emerald-200"
+              }`}
+            >
+              <span className="font-semibold">
+                {newsState?.lockout?.isLocked
+                  ? `Trading Restricted: ${newsState.lockout.reason}`
+                  : "News Restriction Clear: Trading allowed under current calendar rules."}
+              </span>
+              {newsState?.macro && (
+                <div className="flex items-center gap-4 font-mono text-slate-200">
+                  <span>DXY: <strong>{newsState.macro.dxyPrice ?? "--"}</strong></span>
+                  <span>US 10Y: <strong className="text-amber-300">{newsState.macro.us10yYield ?? "--"}%</strong></span>
+                </div>
+              )}
+            </div>
+
+            {newsEvents.length === 0 ? (
+              <div className="text-center py-8 text-slate-400">No upcoming economic events returned.</div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="text-slate-400 border-b border-slate-800 text-left">
+                      <th className="py-2 pr-3">Impact</th>
+                      <th className="py-2 pr-3">Ccy</th>
+                      <th className="py-2 pr-3">Event</th>
+                      <th className="py-2 pr-3">Time (UTC+6)</th>
+                      <th className="py-2 pr-3">Forecast</th>
+                      <th className="py-2 pr-3">Previous</th>
+                      <th className="py-2 text-right">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {newsEvents.slice(0, 25).map((ev) => (
+                      <tr key={ev.id} className="border-b border-slate-800/50">
+                        <td className="py-2 pr-3">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[11px] font-mono font-bold ${
+                              ev.impact === "VERY_HIGH"
+                                ? "bg-rose-500/20 text-rose-300"
+                                : ev.impact === "HIGH"
+                                ? "bg-orange-500/20 text-orange-300"
+                                : ev.impact === "MEDIUM"
+                                ? "bg-amber-500/20 text-amber-300"
+                                : "bg-slate-800 text-slate-400"
+                            }`}
+                          >
+                            {ev.impact}
+                          </span>
+                        </td>
+                        <td className="py-2 pr-3 font-mono font-semibold text-slate-300">{ev.country}</td>
+                        <td className="py-2 pr-3 text-white font-medium">{ev.title}</td>
+                        <td className="py-2 pr-3 font-mono text-sky-300">{ev.bdtTime}</td>
+                        <td className="py-2 pr-3 font-mono text-slate-300">{ev.forecast}</td>
+                        <td className="py-2 pr-3 font-mono text-slate-400">{ev.previous}</td>
+                        <td className="py-2 text-right font-mono text-slate-300">
+                          {ev.minutesUntil >= 0 ? `in ${ev.minutesUntil}m` : `${Math.abs(ev.minutesUntil)}m ago`}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 5. BACKTESTER */}
+        {dockTab === "backtest" && (
+          <div className="space-y-4 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-slate-900/70 border border-slate-800">
+              <div className="flex items-center gap-2 flex-wrap">
+                <select
+                  value={btStrategy}
+                  onChange={(e) => setBtStrategy(e.target.value)}
+                  className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                >
+                  <option value="SELECTED">All Enabled Strategies</option>
+                  {ALL_GOLD_STRATEGIES.map((s) => (
+                    <option key={s.id} value={s.id as GoldStrategyId}>{s.name}</option>
+                  ))}
+                </select>
+                <select
+                  value={btTimeframe}
+                  onChange={(e) => setBtTimeframe(e.target.value as any)}
+                  className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
+                >
+                  {(["5m", "15m", "1h", "4h", "1d"] as const).map((tf) => (
+                    <option key={tf} value={tf}>{tf}</option>
+                  ))}
+                </select>
+                <select
+                  value={btCandlesLimit}
+                  onChange={(e) => setBtCandlesLimit(Number(e.target.value))}
+                  className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
+                >
+                  <option value={2500}>2,500 bars</option>
+                  <option value={4500}>4,500 bars</option>
+                  <option value={8000}>8,000 bars</option>
+                </select>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => onRunBacktest("combined")}
+                  disabled={btLoading}
+                  className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold text-xs transition"
+                >
+                  {btLoading ? "Running..." : "Run Backtest"}
+                </button>
+                <button
+                  onClick={() => onRunBacktest("compare_all")}
+                  disabled={btLoading}
+                  className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 font-semibold text-xs transition"
+                >
+                  Compare All {ALL_GOLD_STRATEGIES.length}
+                </button>
+              </div>
+            </div>
+
+            {btResult && (
+              <div className="space-y-3">
+                <div className="text-xs font-mono text-slate-400">
+                  {btResult.candleCount.toLocaleString()} historical bars ({btResult.fromDate} → {btResult.toDate}) • Anti-Lookahead + BE/Trailing + Spread/Comm/Slippage
+                </div>
+                <EquityCurveSvg
+                  points={btResult.equityCurve || []}
+                  startingBalance={localDemo?.settings?.startingBalance || 10000}
+                  title="Backtest Equity Curve"
+                />
+                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2.5 font-mono">
+                  {[
+                    { k: "Trades", v: btResult.overall.totalTrades },
+                    { k: "Win Rate", v: `${btResult.overall.winRate}%` },
+                    { k: "Net Profit", v: `$${btResult.overall.netProfit}` },
+                    { k: "Profit Factor", v: btResult.overall.profitFactor },
+                    { k: "Max Drawdown", v: `${btResult.overall.maxDrawdownPct}%` },
+                    { k: "Expectancy", v: `$${btResult.overall.expectancy}` },
+                    { k: "Sharpe Ratio", v: btResult.overall.sharpeRatio },
+                    { k: "Sortino Ratio", v: btResult.overall.sortinoRatio },
+                    { k: "Recovery Factor", v: btResult.overall.recoveryFactor },
+                    { k: "Avg R:R", v: btResult.overall.avgRR },
+                    { k: "OOS Net PnL", v: `$${btResult.outOfSample.netProfit}` },
+                    { k: "OOS PF", v: btResult.outOfSample.profitFactor },
+                  ].map((m) => (
+                    <div key={m.k} className="p-2.5 rounded-lg bg-slate-900/60 border border-slate-800">
+                      <div className="text-[11px] text-slate-400">{m.k}</div>
+                      <div className="text-sm font-bold text-white mt-0.5">{m.v}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {btComparisons.length > 0 && (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs font-mono">
+                  <thead>
+                    <tr className="text-slate-400 border-b border-slate-800 text-left">
+                      <th className="py-2 pr-3">Strategy</th>
+                      <th className="py-2 pr-3">Trades</th>
+                      <th className="py-2 pr-3">Win%</th>
+                      <th className="py-2 pr-3">Net PnL</th>
+                      <th className="py-2 pr-3">PF</th>
+                      <th className="py-2 pr-3">MaxDD</th>
+                      <th className="py-2 text-right">OOS Net</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {btComparisons.map((c) => (
+                      <tr key={c.id} className="border-b border-slate-800/50">
+                        <td className="py-2 pr-3 font-sans font-medium text-white">{c.name}</td>
+                        <td className="py-2 pr-3">{c.overall.totalTrades}</td>
+                        <td className="py-2 pr-3">{c.overall.winRate}%</td>
+                        <td className={`py-2 pr-3 font-bold ${c.overall.netProfit >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                          ${c.overall.netProfit}
+                        </td>
+                        <td className="py-2 pr-3">{c.overall.profitFactor}</td>
+                        <td className="py-2 pr-3 text-rose-300">{c.overall.maxDrawdownPct}%</td>
+                        <td className={`py-2 text-right font-bold ${c.outOfSample.netProfit >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                          ${c.outOfSample.netProfit}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 6. PERFORMANCE & DAILY REPORT */}
+        {dockTab === "performance" && (
+          <div className="space-y-4 text-xs">
+            <EquityCurveSvg
+              points={demoEquityPoints}
+              startingBalance={localDemo?.settings?.startingBalance || 10000}
+              title="Local Demo Balance Curve"
+            />
+            {localDemo?.performance?.dailyReport && (
+              <div className="p-3 rounded-xl bg-slate-900/70 border border-slate-800 space-y-1.5">
+                <div className="font-bold text-amber-300 flex items-center gap-1.5">
+                  <Calendar className="w-4 h-4" />
+                  <span>Automatic Daily Report ({localDemo.performance.dailyReport.date})</span>
+                </div>
+                <div className="font-mono text-xs text-slate-300 flex flex-wrap gap-x-5 gap-y-1">
+                  <span>Trades: <strong>{localDemo.performance.dailyReport.totalTrades}</strong></span>
+                  <span className="text-emerald-400">Wins: <strong>{localDemo.performance.dailyReport.wins}</strong></span>
+                  <span className="text-rose-400">Losses: <strong>{localDemo.performance.dailyReport.losses}</strong></span>
+                  <span>Daily Net: <strong>${localDemo.performance.dailyReport.netPnl}</strong></span>
+                  <span>Top Strategy: <strong className="text-amber-300">{localDemo.performance.dailyReport.bestStrategy}</strong></span>
+                </div>
+              </div>
+            )}
+            {(localDemo?.performance?.strategies || []).length === 0 ? (
+              <div className="text-center py-6 text-slate-400">
+                Strategy performance metrics will appear automatically as Local Demo trades close.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs font-mono">
+                  <thead>
+                    <tr className="text-slate-400 border-b border-slate-800 text-left">
+                      <th className="py-2 pr-3">Strategy</th>
+                      <th className="py-2 pr-3">7d Net</th>
+                      <th className="py-2 pr-3">30d Net</th>
+                      <th className="py-2 pr-3">90d Net</th>
+                      <th className="py-2 pr-3">Win%</th>
+                      <th className="py-2 text-right">PF</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(localDemo?.performance?.strategies || []).map((row: any) => (
+                      <tr key={row.strategy} className="border-b border-slate-800/50">
+                        <td className="py-2 pr-3 font-sans text-white font-medium">
+                          {row.strategy}
+                          {row.needsReview && (
+                            <span className="ml-2 px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px]">
+                              Review
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2 pr-3">${row.d7.netPnl}</td>
+                        <td className="py-2 pr-3">${row.d30.netPnl}</td>
+                        <td className="py-2 pr-3">${row.d90.netPnl}</td>
+                        <td className="py-2 pr-3">{row.overall.winRate}%</td>
+                        <td className="py-2 text-right">{row.overall.profitFactor}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 7. BOT AUDIT */}
+        {dockTab === "audit" && (
+          <div className="space-y-1.5 font-mono text-xs">
+            {auditLog.length === 0 ? (
+              <div className="text-center py-8 text-slate-400">No bot events logged yet.</div>
+            ) : (
+              auditLog.map((entry) => (
+                <div
+                  key={entry.id}
+                  className="flex items-start gap-2.5 px-3 py-1.5 rounded-lg bg-slate-900/60 border border-slate-800/70"
+                >
+                  <span className="text-slate-500 shrink-0">
+                    {new Date(entry.timestamp).toLocaleTimeString()}
+                  </span>
+                  <span className="text-amber-300 shrink-0">[{entry.type}]</span>
+                  <span className="text-slate-200">{entry.message}</span>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

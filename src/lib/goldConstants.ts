@@ -9,7 +9,9 @@ export type GoldStrategyId =
   | "STRUCTURE_REVERSAL"
   | "TREND_PULLBACK"
   | "SESSION_TRADING"
-  | "MOMENTUM_TRADING";
+  | "MOMENTUM_TRADING"
+  | "EMA_CROSS_200"
+  | "ASIAN_LONDON_BREAKOUT";
 
 export const ALL_GOLD_STRATEGIES: {
   id: GoldStrategyId;
@@ -82,5 +84,17 @@ export const ALL_GOLD_STRATEGIES: {
     name: "MACD + Volume Momentum",
     category: "Momentum",
     desc: "Captures strong impulse legs confirmed by MACD histogram & volume surge",
+  },
+  {
+    id: "EMA_CROSS_200",
+    name: "EMA 50/100 + 200 Trend Cross",
+    category: "Trend",
+    desc: "Classic institutional trend cross: EMA 50/100 crossover aligned with EMA 200",
+  },
+  {
+    id: "ASIAN_LONDON_BREAKOUT",
+    name: "Asia 00-07 London Breakout",
+    category: "Breakout",
+    desc: "Marks 00:00-07:00 UTC Asian range and trades confirmed London breakouts",
   },
 ];

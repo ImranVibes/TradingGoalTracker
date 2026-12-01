@@ -388,17 +388,20 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
 
     const { levels, sweeps } = computeChartPriceLevels(candles, indicators);
 
-    // Compact non-cluttered B / S signal markers (capped to recent 15, deduplicated per bar)
-    const signalMarkers = signals
-      .filter((s) => s.status !== "CONFLICT_FILTERED")
-      .slice(0, 15)
-      .map((s) => ({
-        time: Math.floor(s.timestamp / 1000),
-        position: s.side === "BUY" ? ("belowBar" as const) : ("aboveBar" as const),
-        color: s.side === "BUY" ? "#10b981" : "#f43f5e",
-        shape: s.side === "BUY" ? ("arrowUp" as const) : ("arrowDown" as const),
-        text: s.side === "BUY" ? "B" : "S",
-      }));
+    // Compact non-cluttered B / S signal markers (only if Trading Signals overlay is enabled)
+    const signalMarkers =
+      indicators.tradingSignals?.enabled !== false
+        ? signals
+            .filter((s) => s.status !== "CONFLICT_FILTERED")
+            .slice(0, 12)
+            .map((s) => ({
+              time: Math.floor(s.timestamp / 1000),
+              position: s.side === "BUY" ? ("belowBar" as const) : ("aboveBar" as const),
+              color: s.side === "BUY" ? "#10b981" : "#f43f5e",
+              shape: s.side === "BUY" ? ("arrowUp" as const) : ("arrowDown" as const),
+              text: s.side === "BUY" ? "B" : "S",
+            }))
+        : [];
 
     const mergedMarkersMap = new Map<string, any>();
     for (const m of [...sweeps, ...signalMarkers]) {
@@ -559,58 +562,59 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
   return (
     <div className="relative w-full bg-[#0b101b] rounded-b-xl overflow-hidden flex flex-col">
       {/* Compact Drawing Tools Strip */}
-      <div className="px-3 py-1 bg-slate-950/70 border-b border-slate-800/60 flex items-center justify-between gap-2 flex-wrap">
-        <div className="flex items-center gap-1">
+      <div className="px-3 py-1.5 bg-slate-950/75 border-b border-slate-800/70 flex items-center justify-between gap-2 flex-wrap">
+        <div className="flex items-center gap-1.5 flex-wrap">
           {[
-            { id: "cursor", label: "Pan", icon: MousePointer },
-            { id: "hline", label: "H-Line", icon: Minus },
-            { id: "trend", label: "Trend", icon: TrendingUp },
-            { id: "rect", label: "Box", icon: Square },
-            { id: "fib", label: "Fib", icon: GitCommitHorizontal },
-            { id: "text", label: "Text", icon: Type },
+            { id: "cursor", label: "Pan / Zoom", title: "Normal chart pan and zoom cursor", icon: MousePointer },
+            { id: "hline", label: "H-Line", title: "Click chart to place horizontal price line", icon: Minus },
+            { id: "trend", label: "Trend", title: "Click 2 points to draw trend line", icon: TrendingUp },
+            { id: "rect", label: "Zone", title: "Click 2 corners to draw supply/demand box", icon: Square },
+            { id: "fib", label: "Fib", title: "Click swing high & low for Fibonacci levels", icon: GitCommitHorizontal },
+            { id: "text", label: "Note", title: "Click chart to add text annotation", icon: Type },
           ].map((tool) => {
             const Icon = tool.icon;
             return (
               <button
                 key={tool.id}
+                title={tool.title}
                 onClick={() => {
                   setActiveTool(tool.id as DrawingToolType);
                   setPendingPoint(null);
                 }}
-                className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium transition ${
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition ${
                   activeTool === tool.id
-                    ? "bg-amber-500 text-slate-950 font-semibold"
-                    : "text-slate-400 hover:text-white hover:bg-slate-800"
+                    ? "bg-amber-500 text-slate-950 font-semibold shadow-sm"
+                    : "text-slate-300 hover:text-white hover:bg-slate-800/90"
                 }`}
               >
-                <Icon className="w-3 h-3" />
+                <Icon className="w-3.5 h-3.5" />
                 <span>{tool.label}</span>
               </button>
             );
           })}
           {pendingPoint && (
-            <span className="text-[10px] font-mono text-amber-300 ml-2 animate-pulse">
+            <span className="text-xs font-mono text-amber-300 ml-2 animate-pulse">
               Click 2nd point on chart...
             </span>
           )}
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1.5">
           {drawings.length > 0 && (
             <>
               <button
                 onClick={() => persistDrawings(drawings.slice(0, -1))}
-                className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800"
+                className="p-1.5 rounded-md text-slate-300 hover:text-white hover:bg-slate-800"
                 title="Undo last drawing"
               >
-                <Undo2 className="w-3.5 h-3.5" />
+                <Undo2 className="w-4 h-4" />
               </button>
               <button
                 onClick={() => persistDrawings([])}
-                className="p-1 rounded text-slate-400 hover:text-rose-400 hover:bg-slate-800"
+                className="p-1.5 rounded-md text-slate-300 hover:text-rose-400 hover:bg-slate-800"
                 title="Clear all drawings"
               >
-                <Trash2 className="w-3.5 h-3.5" />
+                <Trash2 className="w-4 h-4" />
               </button>
             </>
           )}

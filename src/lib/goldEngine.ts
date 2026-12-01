@@ -1,18 +1,7 @@
 import { getSettingValue, setSettingValue } from "./db";
 import { GoldCandle } from "./ctrader";
-
-export type GoldStrategyId =
-  | "LIQUIDITY_FVG"
-  | "VWAP_EMA_MOMENTUM"
-  | "RSI_BB_MEAN_REVERT"
-  | "SQUEEZE_BREAKOUT"
-  | "TREND_FOLLOWING"
-  | "BREAKOUT_RETEST"
-  | "PDHL_REVERSAL"
-  | "STRUCTURE_REVERSAL"
-  | "TREND_PULLBACK"
-  | "SESSION_TRADING"
-  | "MOMENTUM_TRADING";
+import type { GoldStrategyId } from "./goldConstants";
+export type { GoldStrategyId };
 
 export type BotExecutionMode = "OFF" | "SEMI_AUTO" | "FULL_AUTO";
 export type SignalFrequencyMode = "AGGRESSIVE" | "BALANCED" | "CONSERVATIVE";
@@ -990,6 +979,71 @@ export function analyzeGoldSignals(params: {
       false,
       true
     );
+  }
+
+  // 12. EMA 50/100 + 200 Trend Cross (Muse AI Trend Following)
+  const ema100Arr = calcEMA(closes, Math.min(100, closes.length));
+  const ema100 = ema100Arr[ema100Arr.length - 1];
+  const ema100Prev = ema100Arr[ema100Arr.length - 2];
+  const ema50Prev = ema50Arr[ema50Arr.length - 2];
+  if (cLast.close > ema200 && ema50Prev <= ema100Prev && ema50 > ema100 && buyPressure >= 0.55) {
+    addCandidate(
+      "EMA_CROSS_200",
+      "EMA 50/100 + 200 Trend Cross",
+      "BUY",
+      74,
+      `EMA50 ($${ema50.toFixed(2)}) crossed above EMA100 above EMA200 ($${ema200.toFixed(2)}).`,
+      true,
+      false
+    );
+  } else if (cLast.close < ema200 && ema50Prev >= ema100Prev && ema50 < ema100 && sellPressure >= 0.55) {
+    addCandidate(
+      "EMA_CROSS_200",
+      "EMA 50/100 + 200 Trend Cross",
+      "SELL",
+      74,
+      `EMA50 ($${ema50.toFixed(2)}) crossed below EMA100 below EMA200 ($${ema200.toFixed(2)}).`,
+      true,
+      false
+    );
+  }
+
+  // 13. Asia 00-07 London Breakout (Muse AI Session Breakout)
+  if (barHourUtc >= 7 && barHourUtc < 12) {
+    const asiaBars = confirmedCandles.filter((c) => {
+      const hr = new Date(c.time * 1000).getUTCHours();
+      return new Date(c.time * 1000).toISOString().slice(0, 10) === todayStr && hr >= 0 && hr < 7;
+    });
+    if (asiaBars.length >= 6) {
+      const aHigh = Math.max(...asiaBars.map((x) => x.high));
+      const aLow = Math.min(...asiaBars.map((x) => x.low));
+      const asiaRange = aHigh - aLow;
+      if (asiaRange <= atr * 4.5) {
+        if (cLast.close > aHigh && cPrev.close <= aHigh && buyPressure >= 0.6) {
+          addCandidate(
+            "ASIAN_LONDON_BREAKOUT",
+            "Asia 00-07 London Breakout",
+            "BUY",
+            75,
+            `London open closed above 00-07 Asia High ($${aHigh.toFixed(2)}, range $${asiaRange.toFixed(1)}).`,
+            false,
+            false,
+            true
+          );
+        } else if (cLast.close < aLow && cPrev.close >= aLow && sellPressure >= 0.6) {
+          addCandidate(
+            "ASIAN_LONDON_BREAKOUT",
+            "Asia 00-07 London Breakout",
+            "SELL",
+            75,
+            `London open closed below 00-07 Asia Low ($${aLow.toFixed(2)}, range $${asiaRange.toFixed(1)}).`,
+            false,
+            false,
+            true
+          );
+        }
+      }
+    }
   }
 
   // ============================================================================

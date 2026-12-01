@@ -19,13 +19,15 @@ export interface IndicatorSettings {
   orderBlocks: { enabled: boolean };
   equalHL: { enabled: boolean };
   liquiditySweeps: { enabled: boolean };
+  tradingSignals: { enabled: boolean };
 }
 
+// Clean default display: Candlesticks + Volume + EMA 200 + VWAP + Trading Signals
 export const DEFAULT_INDICATOR_SETTINGS: IndicatorSettings = {
-  ema9: { enabled: true, period: 9 },
-  ema21: { enabled: true, period: 21 },
+  ema9: { enabled: false, period: 9 },
+  ema21: { enabled: false, period: 21 },
   ema50: { enabled: false, period: 50 },
-  ema200: { enabled: false, period: 200 },
+  ema200: { enabled: true, period: 200 },
   vwap: { enabled: true },
   bollinger: { enabled: false, period: 20, stdDev: 2 },
   volume: { enabled: true },
@@ -33,13 +35,14 @@ export const DEFAULT_INDICATOR_SETTINGS: IndicatorSettings = {
   macd: { enabled: false, fast: 12, slow: 26, signal: 9 },
   atr: { enabled: false, period: 14 },
   supportResistance: { enabled: false },
-  prevDayHL: { enabled: true },
+  prevDayHL: { enabled: false },
   prevWeekHL: { enabled: false },
   sessionHL: { enabled: false },
   fvg: { enabled: false },
   orderBlocks: { enabled: false },
   equalHL: { enabled: false },
   liquiditySweeps: { enabled: false },
+  tradingSignals: { enabled: true },
 };
 
 export interface PriceLevelLine {
@@ -419,5 +422,15 @@ export function computeChartPriceLevels(
     }
   }
 
-  return { levels, sweeps: sweeps.slice(-15) };
+  // Deduplicate/prevent overlapping right-side price labels within 0.12% (~$3.00)
+  const dedupedLevels: PriceLevelLine[] = [];
+  const minGap = lastPrice * 0.0012;
+  for (const lvl of levels) {
+    const conflict = dedupedLevels.some((existing) => Math.abs(existing.price - lvl.price) < minGap);
+    if (!conflict) {
+      dedupedLevels.push(lvl);
+    }
+  }
+
+  return { levels: dedupedLevels.slice(0, 10), sweeps: sweeps.slice(-12) };
 }
