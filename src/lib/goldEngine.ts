@@ -23,6 +23,7 @@ export interface GoldPortalConfig {
   timeframe: "1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d";
   enabledTimeframes?: ("1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d")[];
   enabledStrategies: GoldStrategyId[];
+  strategiesByTimeframe?: Partial<Record<"1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d", GoldStrategyId[]>>;
   dynamicSizingEnabled?: boolean;
   postNewsCooldownEnabled?: boolean;
   partialTpEnabled?: boolean;
@@ -185,6 +186,17 @@ export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
   oppositeFlowEarlyExitEnabled: true,
   progressiveTrailingEnabled: true,
 };
+
+export function getEffectiveStrategiesForTimeframe(
+  config: Pick<GoldPortalConfig, "enabledStrategies" | "strategiesByTimeframe">,
+  tf: GoldPortalConfig["timeframe"]
+): GoldStrategyId[] {
+  const custom = config.strategiesByTimeframe?.[tf];
+  if (Array.isArray(custom)) {
+    return custom;
+  }
+  return config.enabledStrategies;
+}
 
 export async function getGoldPortalConfig(): Promise<GoldPortalConfig> {
   const saved = await getSettingValue<Partial<GoldPortalConfig>>(GOLD_CONFIG_KEY);
@@ -606,6 +618,7 @@ export function analyzeGoldSignals(params: {
     }
   }
 
+  const effectiveStrategies = getEffectiveStrategiesForTimeframe(config, config.timeframe);
   const rawCandidates: GoldSignal[] = [];
 
   const addCandidate = (
@@ -619,7 +632,7 @@ export function analyzeGoldSignals(params: {
     isLiquidityOrOrderflow = false,
     slMultOverride?: number
   ) => {
-    if (!config.enabledStrategies.includes(strategy)) return;
+    if (!effectiveStrategies.includes(strategy)) return;
 
     if (filterChop) {
       const candleDate = new Date(cLast.time * 1000);
@@ -1229,7 +1242,7 @@ export function analyzeGoldSignals(params: {
     });
     rawCandidates.push({
       id: `MONITOR_${pulseSide}_${cLast.time}`,
-      strategy: config.enabledStrategies[0] || "LIQUIDITY_FVG",
+      strategy: effectiveStrategies[0] || config.enabledStrategies[0] || "LIQUIDITY_FVG",
       strategyLabel: "24/7 Live Flow Monitor",
       side: pulseSide,
       timeframe: config.timeframe,
@@ -1488,7 +1501,7 @@ export function analyzeGoldSignals(params: {
   ];
 
   const strategyStatuses: StrategyReadinessItem[] = stratMeta
-    .filter((m) => config.enabledStrategies.includes(m.id))
+    .filter((m) => effectiveStrategies.includes(m.id))
     .map((m) => {
       const fired = finalSignals.find((s) => s.strategy === m.id && s.status === "ACTIVE");
       if (fired) {

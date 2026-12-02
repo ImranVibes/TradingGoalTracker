@@ -1824,19 +1824,42 @@ export default function GoldTradingPortalPage() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                    Gold Strategies ({config.enabledStrategies.length}/{ALL_GOLD_STRATEGIES.length} active)
-                  </label>
-                  <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <label className="block text-xs font-semibold text-slate-300">
+                      Gold Strategies ({config.enabledStrategies.length}/{ALL_GOLD_STRATEGIES.length} active)
+                    </label>
+                    {config.strategiesByTimeframe && Object.keys(config.strategiesByTimeframe).length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => updateConfig({ strategiesByTimeframe: {} })}
+                        className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700"
+                      >
+                        Reset TF Overrides
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[10px] text-slate-400 mb-2">
+                    Click any timeframe pill (5m, 15m, 1h...) on a strategy to turn it ON/OFF specifically for that timeframe.
+                  </p>
+                  <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
                     {ALL_GOLD_STRATEGIES.map((st) => {
                       const enabled = config.enabledStrategies.includes(st.id);
+                      const tfChoices: Array<"1m" | "5m" | "15m" | "30m" | "1h" | "4h"> = [
+                        "1m",
+                        "5m",
+                        "15m",
+                        "30m",
+                        "1h",
+                        "4h",
+                      ];
+                      const activeMultiTfs = config.enabledTimeframes || [config.timeframe];
                       return (
-                        <label
+                        <div
                           key={st.id}
-                          className={`flex items-start gap-2.5 p-2 rounded-xl border cursor-pointer transition ${
+                          className={`flex items-start gap-2.5 p-2 rounded-xl border transition ${
                             enabled
                               ? "bg-amber-500/5 border-amber-500/30"
-                              : "bg-slate-900/50 border-slate-800/80 opacity-60"
+                              : "bg-slate-900/50 border-slate-800/80 opacity-65"
                           }`}
                         >
                           <input
@@ -1846,20 +1869,66 @@ export default function GoldTradingPortalPage() {
                               const next = enabled
                                 ? config.enabledStrategies.filter((x) => x !== st.id)
                                 : [...config.enabledStrategies, st.id];
-                              updateConfig({ enabledStrategies: next });
+                              const nextMap = { ...(config.strategiesByTimeframe || {}) };
+                              for (const k of Object.keys(nextMap) as Array<keyof typeof nextMap>) {
+                                const arr = nextMap[k];
+                                if (Array.isArray(arr)) {
+                                  nextMap[k] = enabled
+                                    ? arr.filter((x) => x !== st.id)
+                                    : Array.from(new Set([...arr, st.id]));
+                                }
+                              }
+                              updateConfig({ enabledStrategies: next, strategiesByTimeframe: nextMap });
                             }}
-                            className="mt-0.5 accent-amber-500"
+                            className="mt-0.5 accent-amber-500 cursor-pointer"
                           />
-                          <div className="flex-1">
+                          <div className="flex-1 min-w-0">
                             <div className="flex items-center justify-between gap-2">
                               <span className="text-xs font-semibold text-white">{st.name}</span>
-                              <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-amber-300">
+                              <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 shrink-0">
                                 {st.category}
                               </span>
                             </div>
                             <div className="text-[11px] text-slate-400">{st.desc}</div>
+                            <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                              {tfChoices.map((tf) => {
+                                const listForTf =
+                                  config.strategiesByTimeframe?.[tf] ?? config.enabledStrategies;
+                                const isTfOn = listForTf.includes(st.id);
+                                const isBotTf = activeMultiTfs.includes(tf);
+                                return (
+                                  <button
+                                    key={tf}
+                                    type="button"
+                                    onClick={() => {
+                                      const curList =
+                                        config.strategiesByTimeframe?.[tf] ?? [...config.enabledStrategies];
+                                      const nextTfList = isTfOn
+                                        ? curList.filter((x) => x !== st.id)
+                                        : Array.from(new Set([...curList, st.id]));
+                                      updateConfig({
+                                        strategiesByTimeframe: {
+                                          ...(config.strategiesByTimeframe || {}),
+                                          [tf]: nextTfList,
+                                        },
+                                      });
+                                    }}
+                                    title={`Toggle ${st.name} on ${tf} (${isTfOn ? "ON" : "OFF"})`}
+                                    className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border transition ${
+                                      isTfOn
+                                        ? isBotTf
+                                          ? "bg-emerald-500/20 border-emerald-500/50 text-emerald-300"
+                                          : "bg-amber-500/15 border-amber-500/40 text-amber-300"
+                                        : "bg-slate-950 border-slate-800 text-slate-500 hover:text-slate-300"
+                                    }`}
+                                  >
+                                    {tf}
+                                  </button>
+                                );
+                              })}
+                            </div>
                           </div>
-                        </label>
+                        </div>
                       );
                     })}
                   </div>
