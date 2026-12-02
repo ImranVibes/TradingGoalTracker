@@ -2247,6 +2247,36 @@ export default function GoldTradingPortalPage() {
                   Save Binance Leverage &amp; Margin Guard
                 </button>
 
+                <button
+                  disabled={bnBusy}
+                  onClick={async () => {
+                    setBnBusy(true);
+                    try {
+                      const r = await fetch("/api/gold-portal/binance", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ action: "preflight" }),
+                      });
+                      const d = await r.json();
+                      if (d.success) {
+                        showToast(
+                          d.canPlaceOrder ? "ok" : "err",
+                          d.canPlaceOrder
+                            ? `Preflight PASSED! Min ${d.minQty} XAU needs $${d.minMarginReq} margin (${d.tgSent ? "Telegram sent" : "TG skipped"})`
+                            : `Preflight WARNING: Needs $${d.minMarginReq} free margin (avail $${d.snapshot?.freeMargin})`
+                        );
+                      } else {
+                        showToast("err", d.error || "Preflight failed");
+                      }
+                    } finally {
+                      setBnBusy(false);
+                    }
+                  }}
+                  className="w-full py-2 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-sky-200 font-bold transition"
+                >
+                  Run Preflight Check &amp; Test Telegram Alert
+                </button>
+
                 <div className="grid grid-cols-2 gap-2 pt-1">
                   <button
                     disabled={bnBusy}

@@ -30,6 +30,32 @@ export async function sendGoldTelegramMessage(htmlText: string): Promise<boolean
   }
 }
 
+const recentErrorSent = new Map<string, number>();
+
+export async function notifyGoldError(params: {
+  accountMode: string;
+  action: string;
+  error: string;
+  details?: string;
+}) {
+  const key = `${params.accountMode}:${params.action}:${params.error.slice(0, 80)}`;
+  const last = recentErrorSent.get(key) || 0;
+  if (Date.now() - last < 5 * 60 * 1000) return false;
+  recentErrorSent.set(key, Date.now());
+
+  const msg = [
+    `🚨 <b>GOLD BOT ERROR ALERT</b> • <i>${escapeHtml(params.accountMode)}</i>`,
+    `⚙️ <b>Action:</b> ${escapeHtml(params.action)}`,
+    `❌ <b>Error:</b> <code>${escapeHtml(params.error)}</code>`,
+    params.details ? `📝 <b>Details:</b> ${escapeHtml(params.details)}` : "",
+    `🕒 <b>Time:</b> ${new Date().toISOString().slice(11, 19)} UTC`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  return sendGoldTelegramMessage(msg);
+}
+
 export async function notifyGoldTradeOpened(params: {
   accountMode: string; // e.g. "Local Demo" | "cTrader Demo" | "cTrader Live"
   side: "BUY" | "SELL";

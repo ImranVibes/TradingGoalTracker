@@ -13,7 +13,7 @@ import {
   setBinanceGoldMarginType,
   StoredGoldBinanceConfig,
 } from "@/lib/goldBinance";
-import { notifyGoldTradeOpened } from "@/lib/goldTelegram";
+import { notifyGoldError, notifyGoldTradeOpened, sendGoldTelegramMessage } from "@/lib/goldTelegram";
 
 export const dynamic = "force-dynamic";
 
@@ -160,6 +160,40 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true });
     }
 
+    if (body.action === "preflight") {
+      const snap = await getBinanceGoldSnapshot(cfg);
+      const mid = snap.spot.mid || 3600;
+      const minQty = Math.ceil((5.25 / mid) / 0.001) * 0.001;
+      const minNotional = Number((minQty * mid).toFixed(2));
+      const minMarginReq = Number((minNotional / Math.max(1, cfg.leverage)).toFixed(2));
+      const marginRatioOk = snap.marginRatioPct < (cfg.maxMarginRatioPct ?? 15);
+      const canPlaceOrder = snap.freeMargin >= minMarginReq && marginRatioOk;
+
+      const report = [
+        canPlaceOrder
+          ? `✅ <b>BINANCE XAUUSDT PREFLIGHT PASSED</b>`
+          : `⚠️ <b>BINANCE XAUUSDT PREFLIGHT WARNING</b>`,
+        `🏦 <b>Account:</b> ${cfg.label} (${cfg.isDemo ? "DEMO" : "LIVE"})`,
+        `💰 <b>Balance:</b> $${snap.balance.toFixed(2)} | <b>Avail Margin:</b> $${snap.freeMargin.toFixed(2)}`,
+        `⚙️ <b>Config:</b> ${cfg.leverage}x ${cfg.marginType || "ISOLATED"} | <b>Margin Ratio:</b> ${snap.marginRatioPct}% / ${cfg.maxMarginRatioPct ?? 15}%`,
+        `📊 <b>Min Valid Order:</b> ${minQty.toFixed(3)} XAU (~$${minNotional} notional, needs <b>$${minMarginReq}</b> margin)`,
+        canPlaceOrder
+          ? `🚀 <b>Ready:</b> Live orders & Telegram error alerts are operational.`
+          : `❌ <b>Blocked:</b> ${snap.freeMargin < minMarginReq ? "Insufficient available margin" : "Margin ratio exceeds cap"}.`,
+      ].join("\n");
+
+      const tgSent = await sendGoldTelegramMessage(report);
+      return NextResponse.json({
+        success: true,
+        canPlaceOrder,
+        tgSent,
+        minQty: Number(minQty.toFixed(3)),
+        minNotional,
+        minMarginReq,
+        snapshot: snap,
+      });
+    }
+
     if (body.action === "order") {
       const side = body.side === "SELL" ? "SELL" : "BUY";
       const snap = await getBinanceGoldSnapshot(cfg);
@@ -223,9 +257,12 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ success: false, error: "Unknown Binance action" }, { status: 400 });
   } catch (err: any) {
-    return NextResponse.json(
-      { success: false, error: err?.message || "Binance action failed" },
-      { status: 500 }
-    );
+    const errMsg = err?.message || "Binance action failed";
+    void notifyGoldError({
+      accountMode: "Binance XAUUSDT",
+      action: "API Action",
+      error: errMsg,
+    });
+    return NextResponse.json({ success: false, error: errMsg }, { status: 500 });
   }
 }

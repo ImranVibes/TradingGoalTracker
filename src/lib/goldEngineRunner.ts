@@ -31,7 +31,7 @@ import {
   processLocalDemoTick,
   saveLocalDemoAccount,
 } from "@/lib/goldDemoAccount";
-import { notifyGoldTradeClosed, notifyGoldTradeOpened } from "@/lib/goldTelegram";
+import { notifyGoldError, notifyGoldTradeClosed, notifyGoldTradeOpened } from "@/lib/goldTelegram";
 import {
   amendBinanceGoldSLTP,
   BinanceGoldSnapshot,
@@ -102,6 +102,11 @@ export function startGoldBackgroundWorker() {
         g.__goldBgWorkerStats.lastRunAt = Date.now();
         g.__goldBgWorkerStats.lastError = err?.message || "Worker tick error";
       }
+      void notifyGoldError({
+        accountMode: "24/7 Cloud Worker",
+        action: "Background Cycle",
+        error: err?.message || "Unknown worker error",
+      });
     }
   };
 
@@ -141,7 +146,13 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
     if (binanceCfg?.enabled && binanceCfg.apiKey) {
       try {
         binanceSnap = await getBinanceGoldSnapshot(binanceCfg);
-      } catch {}
+      } catch (err: any) {
+        void notifyGoldError({
+          accountMode: binanceCfg.isDemo ? "Binance Demo" : binanceCfg.label,
+          action: "Account Sync (XAUUSDT)",
+          error: err?.message || "Failed to fetch Binance snapshot",
+        });
+      }
     }
 
     if (accessToken && active) {
@@ -443,11 +454,18 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
               riskPct: config.riskPerTradePct,
             });
           } catch (err: any) {
+            const errMsg = err?.message || "Unknown error";
             state.auditLog.unshift({
               id: `berr_${now}`,
               timestamp: now,
               type: "RISK_GUARD",
-              message: `Binance auto-order failed: ${err?.message || "Unknown error"}`,
+              message: `Binance auto-order failed: ${errMsg}`,
+            });
+            void notifyGoldError({
+              accountMode: binanceCfg.isDemo ? "Binance Demo" : binanceCfg.label,
+              action: `Auto-Order ${topSignal.side} XAUUSDT`,
+              error: errMsg,
+              details: `Strategy: ${topSignal.strategyLabel} (${topSignal.confidence}%) | Equity: $${binanceSnap.equity}`,
             });
           }
         } else if (isCTraderLive) {
@@ -488,11 +506,17 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
               riskPct: config.riskPerTradePct,
             });
           } catch (err: any) {
+            const errMsg = err?.message || "Unknown error";
             state.auditLog.unshift({
               id: `err_${now}`,
               timestamp: now,
               type: "RISK_GUARD",
-              message: `cTrader auto-order failed: ${err?.message || "Unknown error"}`,
+              message: `cTrader auto-order failed: ${errMsg}`,
+            });
+            void notifyGoldError({
+              accountMode: active!.isLive ? "cTrader LIVE" : "cTrader Demo",
+              action: `Auto-Order ${topSignal.side} XAUUSD`,
+              error: errMsg,
             });
           }
         } else {
