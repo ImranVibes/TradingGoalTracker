@@ -2037,8 +2037,28 @@ export default function GoldTradingPortalPage() {
                     },
                     {
                       key: "autoTrailingStop",
-                      label: "ATR Trailing Stop at 1.5R",
-                      tip: "Trails your Stop Loss tighter behind price using 1.3x ATR once profit reaches 1.5R. Never widens SL.",
+                      label: "ATR Trailing Stop",
+                      tip: "Trails your Stop Loss tighter behind price as profit expands. Never widens SL.",
+                    },
+                    {
+                      key: "progressiveTrailingEnabled",
+                      label: "Progressive ATR Trail (1.3x → 0.8x → 0.5x)",
+                      tip: "ON = tightens trail distance automatically as profit grows: 1.3x ATR at +1R, 0.8x at +2R, and 0.5x at +3R+.",
+                    },
+                    {
+                      key: "oppositeFlowEarlyExitEnabled",
+                      label: "Opposite-Structure / Flow Early Exit",
+                      tip: "ON = exits underwater trades early if an opposing candle breaks structure with 1.5x+ volume & 70%+ opposing orderflow.",
+                    },
+                    {
+                      key: "rollingAutoThrottleEnabled",
+                      label: "Rolling Performance Auto-Throttle",
+                      tip: "ON = cuts size 0.5x (or pauses) if a strategy's last 10–15 trades drop below 35% win rate, and boosts hot (>65%) strategies.",
+                    },
+                    {
+                      key: "smartWickReentryEnabled",
+                      label: "Smart Wicked-Out Re-Entry",
+                      tip: "ON = allows one instant re-entry if Gold sweeps your SL with a fast wick and the next candle reclaims with 65%+ orderflow.",
                     },
                     {
                       key: "skipIfMinLotExceedsRisk",

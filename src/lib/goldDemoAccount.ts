@@ -1,6 +1,7 @@
 import { getSettingValue, setSettingValue } from "./db";
 import type { GoldCandle } from "./ctrader";
 import { calcEMA, type GoldStrategyId, type MarketCondition, type MtfOverview } from "./goldEngine";
+import { computeProgressiveTrailDistance } from "./goldSmartAlgo";
 
 export const LOCAL_DEMO_KEY = "gold_local_demo_account_v1";
 
@@ -417,6 +418,7 @@ export function processLocalDemoTick(
   opts: {
     autoBreakeven: boolean;
     autoTrailingStop: boolean;
+    progressiveTrailing?: boolean;
     partialTp1Pct: number;
     partialTp2Pct: number;
   }
@@ -529,12 +531,15 @@ export function processLocalDemoTick(
         }
       }
 
-      if (opts.autoTrailingStop && origRisk > 0.2 && favMove >= origRisk * 1.5) {
-        const trailDist = Math.max(1.2, atr * 1.3);
+      const progEnabled = opts.progressiveTrailing !== false;
+      const trailStartR = progEnabled ? 1.0 : 1.5;
+      if (opts.autoTrailingStop && origRisk > 0.2 && favMove >= origRisk * trailStartR) {
+        const rNow = favMove / origRisk;
+        const trailDist = computeProgressiveTrailDistance(rNow, atr, progEnabled);
         const targetSl = Number((posFinal.side === "BUY" ? exitRef - trailDist : exitRef + trailDist).toFixed(2));
         if (!posFinal.stopLoss || (posFinal.side === "BUY" ? targetSl > posFinal.stopLoss + 0.3 : targetSl < posFinal.stopLoss - 0.3)) {
           posFinal.stopLoss = targetSl;
-          events.push(`Trailed #${pid} SL tighter to $${targetSl}`);
+          events.push(`Trailed #${pid} SL tighter to $${targetSl} (${rNow.toFixed(1)}R)`);
         }
       }
     }

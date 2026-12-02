@@ -1,5 +1,6 @@
 import {
   amendCTraderPositionSLTP,
+  closeCTraderPosition,
   fetchAccountSnapshot,
   fetchCTraderGoldCandles,
   fetchFallbackGoldCandles,
@@ -25,6 +26,7 @@ import {
   buildEntryForensicEnv,
   buildLiveTradeForensics,
   buildStrategyPerformanceSummary,
+  closeLocalDemoPosition,
   computeDemoAccountMetrics,
   getLocalDemoAccount,
   openLocalDemoMarketOrder,
@@ -35,6 +37,7 @@ import { notifyGoldError, notifyGoldTradeClosed, notifyGoldTradeOpened } from "@
 import {
   amendBinanceGoldSLTP,
   BinanceGoldSnapshot,
+  closeBinanceGoldPosition,
   getBinanceDailyRiskStats,
   getBinanceGoldSnapshot,
   getGoldBinanceConfig,
@@ -46,6 +49,13 @@ import {
   evaluateLiveCircuitBreaker,
 } from "@/lib/goldRiskGuards";
 import { getGoldDailySeasonalityReport } from "@/lib/goldSeasonality";
+import {
+  computeProgressiveTrailDistance,
+  computeRollingStrategyThrottle,
+  detectOppositeFlowEarlyExit,
+  detectWickedOutReentry,
+  type StoppedOutContext,
+} from "@/lib/goldSmartAlgo";
 
 const htfCache: Record<string, { candles: GoldCandle[]; fetchedAt: number }> = {};
 let binancePartialTracker: {
@@ -54,6 +64,7 @@ let binancePartialTracker: {
   qty: number;
   tpOrdersCount: number;
 } | null = null;
+let lastStoppedOutContext: StoppedOutContext | null = null;
 
 async function getCachedHtfCandles(tf: "1h" | "4h" | "1d", ttlMs: number): Promise<GoldCandle[]> {
   const entry = htfCache[tf];
@@ -259,6 +270,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
     const tickRes = processLocalDemoTick(localDemo, livePrice, analysis.overview.atr, {
       autoBreakeven: config.autoBreakeven,
       autoTrailingStop: config.autoTrailingStop,
+      progressiveTrailing: config.progressiveTrailingEnabled !== false,
       partialTp1Pct: config.partialTpEnabled === false ? 0 : config.partialTp1Pct ?? 30,
       partialTp2Pct: config.partialTpEnabled === false ? 0 : config.partialTp2Pct ?? 30,
     });
@@ -266,6 +278,18 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
     if (newlyClosedCount > 0) {
       const mAfter = computeDemoAccountMetrics(localDemo, livePrice);
       for (const ct of localDemo.closedTrades.slice(0, newlyClosedCount)) {
+        if (ct.netPnl < 0 && String(ct.exitReason || "").toLowerCase().includes("stop loss")) {
+          lastStoppedOutContext = {
+            side: ct.side,
+            stopLoss: ct.exitPrice,
+            entryPrice: ct.entryPrice,
+            slDistance: Math.max(1.0, Math.abs(ct.entryPrice - ct.exitPrice)),
+            tpDistance: Math.max(2.0, Math.abs(ct.entryPrice - ct.exitPrice) * 2.0),
+            strategyLabel: ct.strategy || "Smart Re-Entry",
+            stoppedAtMs: Date.now(),
+            reentered: false,
+          };
+        }
         const roiPct = mAfter.balance > 0 ? (ct.netPnl / Math.max(1, mAfter.balance - ct.netPnl)) * 100 : 0;
         void notifyGoldTradeClosed({
           accountMode: "Local Demo",
@@ -362,8 +386,10 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
             tpOrdersCount: Math.max(binancePartialTracker?.tpOrdersCount ?? 0, binanceSnap.tpOrdersCount),
           };
 
-          if (config.autoTrailingStop && favMove >= origRiskDist * 1.5) {
-            const trailDist = Math.max(1.2, analysis.overview.atr * 1.3);
+          const progTrail = config.progressiveTrailingEnabled !== false;
+          if (config.autoTrailingStop && favMove >= origRiskDist * (progTrail ? 1.0 : 1.5)) {
+            const rNow = favMove / origRiskDist;
+            const trailDist = computeProgressiveTrailDistance(rNow, analysis.overview.atr, progTrail);
             const targetSl = Number((pos.side === "BUY" ? livePrice - trailDist : livePrice + trailDist).toFixed(2));
             const improves = pos.side === "BUY" ? targetSl > pos.stopLoss + 0.3 : targetSl < pos.stopLoss - 0.3;
             if (improves) {
@@ -373,7 +399,23 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
                   id: `btr_${now}`,
                   timestamp: now,
                   type: "SLTP_MANAGE",
-                  message: `[Binance] Trailed ${pos.side} SL tighter to $${targetSl}.`,
+                  message: `[Binance] Progressive Trail (${rNow.toFixed(1)}R) moved ${pos.side} SL tighter to $${targetSl}.`,
+                });
+              } catch {}
+            }
+          }
+
+          if (config.oppositeFlowEarlyExitEnabled !== false) {
+            const curR = (pos.side === "BUY" ? livePrice - pos.entryPrice : pos.entryPrice - livePrice) / origRiskDist;
+            const early = detectOppositeFlowEarlyExit({ side: pos.side, candles, unrealizedR: curR });
+            if (early.shouldExit) {
+              try {
+                await closeBinanceGoldPosition(binanceCfg, pos.side, pos.lots, 100);
+                state.auditLog.unshift({
+                  id: `boe_${now}`,
+                  timestamp: now,
+                  type: "SLTP_MANAGE",
+                  message: `[Binance] ${early.reason}`,
                 });
               } catch {}
             }
@@ -412,8 +454,10 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
             }
           }
 
-          if (config.autoTrailingStop && favMove >= origRiskDist * 1.5) {
-            const trailDist = Math.max(1.2, analysis.overview.atr * 1.3);
+          const progTrail = config.progressiveTrailingEnabled !== false;
+          if (config.autoTrailingStop && favMove >= origRiskDist * (progTrail ? 1.0 : 1.5)) {
+            const rNow = favMove / origRiskDist;
+            const trailDist = computeProgressiveTrailDistance(rNow, analysis.overview.atr, progTrail);
             const targetSl = Number((pos.side === "BUY" ? livePrice - trailDist : livePrice + trailDist).toFixed(2));
             const improves = pos.side === "BUY" ? targetSl > pos.stopLoss + 0.3 : targetSl < pos.stopLoss - 0.3;
             if (improves) {
@@ -430,7 +474,29 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
                   id: `tr_${pos.positionId}_${now}`,
                   timestamp: now,
                   type: "SLTP_MANAGE",
-                  message: `Trailed #${pos.positionId} (${pos.side}) SL tighter to $${targetSl}.`,
+                  message: `Progressive Trail (${rNow.toFixed(1)}R) moved #${pos.positionId} (${pos.side}) SL to $${targetSl}.`,
+                });
+              } catch {}
+            }
+          }
+
+          if (config.oppositeFlowEarlyExitEnabled !== false) {
+            const curR = (pos.side === "BUY" ? livePrice - pos.entryPrice : pos.entryPrice - livePrice) / origRiskDist;
+            const early = detectOppositeFlowEarlyExit({ side: pos.side, candles, unrealizedR: curR });
+            if (early.shouldExit) {
+              try {
+                await closeCTraderPosition({
+                  ctidTraderAccountId: active!.ctidTraderAccountId,
+                  isLive: active!.isLive,
+                  accessToken: accessToken!,
+                  positionId: pos.positionId,
+                  volumeRaw: pos.volumeRaw,
+                });
+                state.auditLog.unshift({
+                  id: `coe_${pos.positionId}_${now}`,
+                  timestamp: now,
+                  type: "SLTP_MANAGE",
+                  message: `${early.reason} (#${pos.positionId})`,
                 });
               } catch {}
             }
@@ -438,7 +504,71 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         }
       }
 
-      const topSignal = combinedSignals.find((s) => s.status === "ACTIVE");
+      // Opposite-Flow Early Exit for Local Demo open positions
+      if (!isBinanceLive && !isCTraderLive && config.oppositeFlowEarlyExitEnabled !== false) {
+        for (const dPos of [...localDemo.positions]) {
+          const origSl = dPos.origStopLoss || dPos.stopLoss;
+          if (!origSl) continue;
+          const origRisk = Math.abs(dPos.entryPrice - origSl);
+          if (origRisk <= 0.2) continue;
+          const curR = (dPos.side === "BUY" ? livePrice - dPos.entryPrice : dPos.entryPrice - livePrice) / origRisk;
+          const early = detectOppositeFlowEarlyExit({ side: dPos.side, candles, unrealizedR: curR });
+          if (early.shouldExit) {
+            closeLocalDemoPosition(localDemo, dPos.positionId, livePrice, 100, early.reason || "Opposite-Flow Early Exit");
+            state.auditLog.unshift({
+              id: `doe_${dPos.positionId}_${now}`,
+              timestamp: now,
+              type: "SLTP_MANAGE",
+              message: `[Local Demo] ${early.reason} (#${dPos.positionId})`,
+            });
+          }
+        }
+      }
+
+      // Smart Wicked-Out Re-Entry if SL was swept and next candle strongly reclaimed
+      let isWickReentrySignal = false;
+      let topSignal = combinedSignals.find((s) => s.status === "ACTIVE");
+      if (!topSignal && config.smartWickReentryEnabled !== false && lastStoppedOutContext) {
+        const wickCheck = detectWickedOutReentry({
+          stopped: lastStoppedOutContext,
+          candles,
+          nowMs: now,
+        });
+        if (wickCheck.shouldReenter) {
+          const sSide = lastStoppedOutContext.side;
+          const slDist = Math.max(1.3, Math.min(analysis.overview.atr * 2.0, lastStoppedOutContext.slDistance));
+          const tp1Dist = Number((slDist * 0.85).toFixed(2));
+          const tp2Dist = Number((slDist * 2.0).toFixed(2));
+          const tp3Dist = Number((slDist * 3.0).toFixed(2));
+          isWickReentrySignal = true;
+          topSignal = {
+            id: `wick_reentry_${sSide}_${now}`,
+            strategy: "LIQUIDITY_FVG",
+            strategyLabel: lastStoppedOutContext.strategyLabel,
+            side: sSide,
+            timeframe,
+            confidence: 82,
+            confirmation: "CONFIRMED",
+            entryPrice: Number(livePrice.toFixed(2)),
+            stopLoss: Number((sSide === "BUY" ? livePrice - slDist : livePrice + slDist).toFixed(2)),
+            takeProfit: Number((sSide === "BUY" ? livePrice + tp2Dist : livePrice - tp2Dist).toFixed(2)),
+            tp1: Number((sSide === "BUY" ? livePrice + tp1Dist : livePrice - tp1Dist).toFixed(2)),
+            tp2: Number((sSide === "BUY" ? livePrice + tp2Dist : livePrice - tp2Dist).toFixed(2)),
+            tp3: Number((sSide === "BUY" ? livePrice + tp3Dist : livePrice - tp3Dist).toFixed(2)),
+            slDistance: slDist,
+            tpDistance: tp2Dist,
+            rrRatio: 2.0,
+            suggestedLots: 0.01,
+            estimatedRiskUsd: Number((0.01 * slDist * 100).toFixed(2)),
+            marketDirection: sSide === "BUY" ? "BULLISH" : "BEARISH",
+            marketCondition: analysis.overview.condition,
+            reason: wickCheck.reason || "Smart Wicked-Out Re-Entry",
+            timestamp: now,
+            status: "ACTIVE",
+          };
+          lastStoppedOutContext.reentered = true;
+        }
+      }
       if (topSignal && topSignal.id !== state.lastSignalId) {
         const cooldownMs = config.cooldownMinutes * 60 * 1000;
         const spread = isBinanceLive
@@ -474,7 +604,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
           blockReason = `Max open positions (${config.maxOpenPositions}) reached`;
         else if (spread > config.maxSpreadUsd)
           blockReason = `Spread ($${spread.toFixed(2)}) > Max ($${config.maxSpreadUsd.toFixed(2)})`;
-        else if (now - state.lastAutoOrderAt < cooldownMs)
+        else if (!isWickReentrySignal && now - state.lastAutoOrderAt < cooldownMs)
           blockReason = `Cooldown active (${config.cooldownMinutes}m)`;
         else if (config.skipIfMinLotExceedsRisk && minLotRiskUsd > maxAllowedRiskUsd)
           blockReason = `Min size risk ($${minLotRiskUsd.toFixed(2)}) exceeds max risk cap`;
@@ -544,6 +674,20 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
           }
         }
 
+        // Rolling Performance Auto-Throttle check
+        const throttle =
+          config.rollingAutoThrottleEnabled !== false
+            ? computeRollingStrategyThrottle({
+                strategyLabel: topSignal.strategyLabel,
+                strategyId: topSignal.strategy,
+                closedTrades: localDemo.closedTrades,
+              })
+            : { sizeMultiplier: 1.0, paused: false, recentWinRate: 50, sampleCount: 0, statusLabel: "Off" };
+
+        if (!blockReason && throttle.paused) {
+          blockReason = `Strategy Auto-Throttled: ${throttle.statusLabel}`;
+        }
+
         if (blockReason) {
           topSignal.status = "BLOCKED_RISK";
           topSignal.blockReason = blockReason;
@@ -556,13 +700,13 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         } else if (isBinanceLive && binanceCfg && binanceSnap) {
           try {
             const dynMult =
-              config.dynamicSizingEnabled === false
+              (config.dynamicSizingEnabled === false
                 ? 1.0
                 : topSignal.confidence >= 85
                 ? 1.4
                 : topSignal.confidence >= 75
                 ? 1.0
-                : 0.65;
+                : 0.65) * throttle.sizeMultiplier;
             const riskUsd = Math.max(0.15, equity * (config.riskPerTradePct / 100) * dynMult);
             const qtyOz = Math.max(0.002, Number((riskUsd / Math.max(0.5, topSignal.slDistance)).toFixed(3)));
             const { quantity } = await placeBinanceGoldMarketOrder(binanceCfg, {
@@ -620,12 +764,16 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
           }
         } else if (isCTraderLive) {
           try {
+            const cTraderLots = Math.max(
+              0.01,
+              Math.min(config.maxLots, Number((topSignal.suggestedLots * throttle.sizeMultiplier).toFixed(2)))
+            );
             await placeCTraderMarketOrder({
               ctidTraderAccountId: active!.ctidTraderAccountId,
               isLive: active!.isLive,
               accessToken: accessToken!,
               side: topSignal.side,
-              lots: topSignal.suggestedLots,
+              lots: cTraderLots,
               stopLossDistance: topSignal.slDistance,
               takeProfitDistance: topSignal.tpDistance,
               comment: `Auto:${topSignal.strategy}`,
@@ -633,7 +781,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
             topSignal.status = "EXECUTED";
             state.lastAutoOrderAt = now;
             state.lastSignalId = topSignal.id;
-            autoActionMsg = `Auto-executed (cTrader) ${topSignal.side} ${topSignal.suggestedLots} lots @ ~$${topSignal.entryPrice}`;
+            autoActionMsg = `Auto-executed (cTrader) ${topSignal.side} ${cTraderLots} lots @ ~$${topSignal.entryPrice}`;
             state.auditLog.unshift({
               id: `ord_${now}`,
               timestamp: now,
@@ -671,13 +819,13 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
           }
         } else {
           const dynMult =
-            config.dynamicSizingEnabled === false
+            (config.dynamicSizingEnabled === false
               ? 1.0
               : topSignal.confidence >= 85
               ? 1.4
               : topSignal.confidence >= 75
               ? 1.0
-              : 0.65;
+              : 0.65) * throttle.sizeMultiplier;
           const adjLots = Math.max(
             0.01,
             Math.min(config.maxLots, Number((topSignal.suggestedLots * dynMult).toFixed(2)))

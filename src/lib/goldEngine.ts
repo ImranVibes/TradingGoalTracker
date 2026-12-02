@@ -26,6 +26,10 @@ export interface GoldPortalConfig {
   postNewsCooldownEnabled?: boolean;
   partialTpEnabled?: boolean;
   dayOfWeekBiasEnabled?: boolean;
+  smartWickReentryEnabled?: boolean;
+  rollingAutoThrottleEnabled?: boolean;
+  oppositeFlowEarlyExitEnabled?: boolean;
+  progressiveTrailingEnabled?: boolean;
   riskPerTradePct: number;
   maxLots: number;
   skipIfMinLotExceedsRisk: boolean;
@@ -174,6 +178,10 @@ export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
   allowNySession: true,
   skipDeadChop: true,
   dayOfWeekBiasEnabled: true,
+  smartWickReentryEnabled: true,
+  rollingAutoThrottleEnabled: true,
+  oppositeFlowEarlyExitEnabled: true,
+  progressiveTrailingEnabled: true,
 };
 
 export async function getGoldPortalConfig(): Promise<GoldPortalConfig> {
