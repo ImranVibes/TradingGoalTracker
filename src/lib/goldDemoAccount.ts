@@ -567,17 +567,19 @@ export function buildStrategyPerformanceSummary(trades: LocalDemoClosedTrade[]) 
     const grossLoss = Math.abs(losses.reduce((s, x) => s + x.netPnl, 0));
     const profitFactor = grossLoss > 0 ? Number((grossWin / grossLoss).toFixed(2)) : grossWin > 0 ? 99 : 0;
     const winRate = count > 0 ? Number(((wins.length / count) * 100).toFixed(1)) : 0;
-    return { count, winRate, netPnl, profitFactor };
+    return { count, wins: wins.length, losses: losses.length, winRate, netPnl, profitFactor };
   };
 
-  const rows = Array.from(byStrategy.entries()).map(([strategy, list]) => {
-    const overall = calcStats(list);
-    const d7 = calcStats(list.filter((t) => t.exitTime >= windows["7d"]));
-    const d30 = calcStats(list.filter((t) => t.exitTime >= windows["30d"]));
-    const d90 = calcStats(list.filter((t) => t.exitTime >= windows["90d"]));
-    const needsReview = overall.count >= 5 && (overall.profitFactor < 0.9 || overall.netPnl < 0);
-    return { strategy, overall, d7, d30, d90, needsReview };
-  });
+  const rows = Array.from(byStrategy.entries())
+    .map(([strategy, list]) => {
+      const overall = calcStats(list);
+      const d7 = calcStats(list.filter((t) => t.exitTime >= windows["7d"]));
+      const d30 = calcStats(list.filter((t) => t.exitTime >= windows["30d"]));
+      const d90 = calcStats(list.filter((t) => t.exitTime >= windows["90d"]));
+      const needsReview = overall.count >= 5 && (overall.profitFactor < 0.9 || overall.netPnl < 0);
+      return { strategy, overall, d7, d30, d90, needsReview };
+    })
+    .sort((a, b) => b.overall.wins - a.overall.wins || b.overall.netPnl - a.overall.netPnl);
 
   // Daily report for today
   const todayStr = new Date().toISOString().slice(0, 10);

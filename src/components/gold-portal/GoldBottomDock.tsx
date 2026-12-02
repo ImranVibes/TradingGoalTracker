@@ -59,6 +59,7 @@ interface GoldBottomDockProps {
   btComparisons: any[];
   btSuite: any[];
   onRunBacktest: (mode: "combined" | "compare_all" | "compare_suite") => void;
+  onUseStrategiesOnly?: (strategyIds: GoldStrategyId[]) => void;
 }
 
 export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
@@ -90,6 +91,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
   btComparisons,
   btSuite,
   onRunBacktest,
+  onUseStrategiesOnly,
 }) => {
   const [expandedSignalId, setExpandedSignalId] = useState<string | null>(null);
   const [signalFilter, setSignalFilter] = useState<"ALL" | "ACTIVE" | "BUY" | "SELL" | "FILTERED">("ALL");
@@ -1336,38 +1338,90 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                 Strategy performance metrics will appear automatically as Local Demo trades close.
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs font-mono">
-                  <thead>
-                    <tr className="text-slate-400 border-b border-slate-800 text-left">
-                      <th className="py-2 pr-3">Strategy</th>
-                      <th className="py-2 pr-3">7d Net</th>
-                      <th className="py-2 pr-3">30d Net</th>
-                      <th className="py-2 pr-3">90d Net</th>
-                      <th className="py-2 pr-3">Win%</th>
-                      <th className="py-2 text-right">PF</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(localDemo?.performance?.strategies || []).map((row: any) => (
-                      <tr key={row.strategy} className="border-b border-slate-800/50">
-                        <td className="py-2 pr-3 font-sans text-white font-medium">
-                          {row.strategy}
-                          {row.needsReview && (
-                            <span className="ml-2 px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px]">
-                              Review
-                            </span>
-                          )}
-                        </td>
-                        <td className="py-2 pr-3">${row.d7.netPnl}</td>
-                        <td className="py-2 pr-3">${row.d30.netPnl}</td>
-                        <td className="py-2 pr-3">${row.d90.netPnl}</td>
-                        <td className="py-2 pr-3">{row.overall.winRate}%</td>
-                        <td className="py-2 text-right">{row.overall.profitFactor}</td>
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                    Strategy Win Leaderboard (Most Wins First)
+                  </span>
+                  {onUseStrategiesOnly && (
+                    <button
+                      onClick={() => {
+                        const winners = (localDemo?.performance?.strategies || [])
+                          .filter((r: any) => r.overall.wins > 0 && r.overall.netPnl > 0)
+                          .map((r: any) => ALL_GOLD_STRATEGIES.find((s) => s.name === r.strategy || s.id === r.strategy)?.id)
+                          .filter(Boolean) as GoldStrategyId[];
+                        if (winners.length > 0) onUseStrategiesOnly(winners);
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 text-xs font-semibold transition"
+                    >
+                      Use Profitable Winners Only
+                    </button>
+                  )}
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs font-mono">
+                    <thead>
+                      <tr className="text-slate-400 border-b border-slate-800 text-left">
+                        <th className="py-2 pr-3">Strategy</th>
+                        <th className="py-2 pr-3">Trades</th>
+                        <th className="py-2 pr-3">Wins / Losses</th>
+                        <th className="py-2 pr-3">Win%</th>
+                        <th className="py-2 pr-3">All-Time Net</th>
+                        <th className="py-2 pr-3">7d Net</th>
+                        <th className="py-2 pr-3">PF</th>
+                        <th className="py-2 text-right">Action</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {(localDemo?.performance?.strategies || []).map((row: any, idx: number) => {
+                        const matchedStrat = ALL_GOLD_STRATEGIES.find(
+                          (s) => s.name === row.strategy || s.id === row.strategy
+                        );
+                        return (
+                          <tr key={row.strategy} className="border-b border-slate-800/50">
+                            <td className="py-2 pr-3 font-sans text-white font-medium">
+                              {idx === 0 && row.overall.wins > 0 && (
+                                <span className="mr-1.5 text-amber-400" title="Most Wins">🏆</span>
+                              )}
+                              {row.strategy}
+                              {row.needsReview && (
+                                <span className="ml-2 px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px]">
+                                  Review
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2 pr-3">{row.overall.count}</td>
+                            <td className="py-2 pr-3">
+                              <span className="text-emerald-400 font-bold">{row.overall.wins ?? 0}W</span>
+                              <span className="text-slate-500"> / </span>
+                              <span className="text-rose-400">{row.overall.losses ?? 0}L</span>
+                            </td>
+                            <td className={`py-2 pr-3 font-bold ${row.overall.winRate >= 50 ? "text-emerald-300" : "text-amber-300"}`}>
+                              {row.overall.winRate}%
+                            </td>
+                            <td className={`py-2 pr-3 font-bold ${row.overall.netPnl >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                              {row.overall.netPnl >= 0 ? "+" : ""}${row.overall.netPnl}
+                            </td>
+                            <td className="py-2 pr-3">${row.d7.netPnl}</td>
+                            <td className="py-2 pr-3">{row.overall.profitFactor}</td>
+                            <td className="py-2 text-right">
+                              {matchedStrat && onUseStrategiesOnly ? (
+                                <button
+                                  onClick={() => onUseStrategiesOnly([matchedStrat.id])}
+                                  className="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/30 border border-amber-500/35 text-amber-300 text-[10px] font-sans font-semibold"
+                                >
+                                  Use Only
+                                </button>
+                              ) : (
+                                <span className="text-slate-500 text-[10px]">-</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )}
           </div>

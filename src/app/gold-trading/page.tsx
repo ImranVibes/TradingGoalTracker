@@ -1272,6 +1272,7 @@ export default function GoldTradingPortalPage() {
             btComparisons={btComparisons}
             btSuite={btSuite}
             onRunBacktest={runBacktest}
+            onUseStrategiesOnly={(ids) => updateConfig({ enabledStrategies: ids }, true)}
           />
         </div>
 
