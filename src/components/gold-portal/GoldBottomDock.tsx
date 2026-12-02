@@ -60,6 +60,7 @@ interface GoldBottomDockProps {
   btSuite: any[];
   onRunBacktest: (mode: "combined" | "compare_all" | "compare_suite") => void;
   onUseStrategiesOnly?: (strategyIds: GoldStrategyId[]) => void;
+  onReplayTrade?: (timestampSec: number, label?: string) => void;
 }
 
 export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
@@ -92,6 +93,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
   btSuite,
   onRunBacktest,
   onUseStrategiesOnly,
+  onReplayTrade,
 }) => {
   const [expandedSignalId, setExpandedSignalId] = useState<string | null>(null);
   const [signalFilter, setSignalFilter] = useState<"ALL" | "ACTIVE" | "BUY" | "SELL" | "FILTERED">("ALL");
@@ -841,9 +843,42 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                             {isOpen && (
                               <tr className="bg-slate-950/80 border-b border-slate-800">
                                 <td colSpan={7} className="p-3 font-sans text-xs space-y-2.5">
-                                  <div className="p-2.5 rounded-lg bg-slate-900/90 border border-slate-800 text-slate-200">
-                                    <span className="font-semibold text-amber-300">Forensic Diagnosis: </span>
-                                    {t.forensicDiagnosis || `${t.exitReason} — ${t.entryReason}`}
+                                  <div className="p-2.5 rounded-lg bg-slate-900/90 border border-slate-800 text-slate-200 flex flex-wrap items-center justify-between gap-2">
+                                    <div>
+                                      <span className="font-semibold text-amber-300">Forensic Diagnosis: </span>
+                                      {t.forensicDiagnosis || `${t.exitReason} — ${t.entryReason}`}
+                                    </div>
+                                    <div className="flex items-center gap-2">
+                                      {onReplayTrade && (t.entryTime || t.exitTime) && (
+                                        <button
+                                          type="button"
+                                          onClick={(ev) => {
+                                            ev.stopPropagation();
+                                            const tsSec = Math.floor((t.entryTime || t.exitTime) / 1000);
+                                            onReplayTrade(tsSec, `${t.side} @ $${t.entryPrice?.toFixed(2)}`);
+                                          }}
+                                          className="px-2.5 py-1 rounded-md bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300 text-[11px] font-semibold"
+                                        >
+                                          Replay on Chart
+                                        </button>
+                                      )}
+                                      <a
+                                        href="/api/export?format=monthly_statement"
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        onClick={(ev) => ev.stopPropagation()}
+                                        className="px-2.5 py-1 rounded-md bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-[11px] font-semibold"
+                                      >
+                                        Monthly / Tax Statement
+                                      </a>
+                                      <a
+                                        href="/api/export?format=tax_csv"
+                                        onClick={(ev) => ev.stopPropagation()}
+                                        className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-semibold"
+                                      >
+                                        Tax CSV
+                                      </a>
+                                    </div>
                                   </div>
                                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px]">
                                     <div className="p-2 rounded bg-slate-900/60 border border-slate-800/80">
@@ -1220,9 +1255,26 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                           </thead>
                           <tbody>
                             {btResult.recentTrades.slice(0, 25).map((t: any, idx: number) => (
-                              <tr key={`${t.entryTime}_${idx}`} className="border-b border-slate-800/40">
+                              <tr
+                                key={`${t.entryTime}_${idx}`}
+                                onClick={() =>
+                                  onReplayTrade?.(
+                                    t.entryTime,
+                                    `${t.side} ${new Date(t.entryTime * 1000).toISOString().slice(5, 16).replace("T", " ")}`
+                                  )
+                                }
+                                title="Click to jump chart to this trade"
+                                className={`border-b border-slate-800/40 ${
+                                  onReplayTrade ? "cursor-pointer hover:bg-sky-950/30 transition-colors" : ""
+                                }`}
+                              >
                                 <td className="py-1.5 pr-2 text-slate-400 whitespace-nowrap">
                                   {new Date(t.entryTime * 1000).toISOString().slice(5, 16).replace("T", " ")}
+                                  {onReplayTrade && (
+                                    <span className="ml-1.5 text-[9px] px-1 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                                      Replay
+                                    </span>
+                                  )}
                                 </td>
                                 <td className={`py-1.5 pr-2 font-bold ${t.side === "BUY" ? "text-emerald-400" : "text-rose-400"}`}>
                                   {t.side}

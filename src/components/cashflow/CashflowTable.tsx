@@ -27,7 +27,7 @@ export const CashflowTable: React.FC<CashflowTableProps> = ({
       const q = search.toLowerCase();
       return (
         item.category.toLowerCase().includes(q) ||
-        item.description.toLowerCase().includes(q) ||
+        (item.description || "").toLowerCase().includes(q) ||
         (item.source && item.source.toLowerCase().includes(q))
       );
     }

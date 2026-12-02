@@ -1300,7 +1300,7 @@ export async function updateGoal(
         ? parseLinkedTradeIds(updates.linked_trade_ids)
         : parseLinkedTradeIds(existing.linked_trade_ids);
 
-    updated = {
+    const updatedGoal = {
       ...existing,
       ...updates,
       account_id: updates.account_id !== undefined ? updates.account_id : existing.account_id || "ALL",
@@ -1321,6 +1321,7 @@ export async function updateGoal(
           : null,
       updated_at: new Date().toISOString(),
     };
+    updated = updatedGoal;
 
     await p.query(
       `UPDATE tracker_goals SET
@@ -1328,18 +1329,18 @@ export async function updateGoal(
         start_date = $8, target_date = $9, status = $10, notes = $11, updated_at = $12
       WHERE id = $13`,
       [
-        updated.account_id,
+        updatedGoal.account_id,
         trackingMode,
         JSON.stringify(linkedIds),
-        updated.title,
-        updated.category,
-        updated.target_amount,
-        updated.current_amount,
-        updated.start_date,
-        updated.target_date ?? null,
-        updated.status,
-        updated.notes || "",
-        updated.updated_at,
+        updatedGoal.title,
+        updatedGoal.category,
+        updatedGoal.target_amount,
+        updatedGoal.current_amount,
+        updatedGoal.start_date,
+        updatedGoal.target_date ?? null,
+        updatedGoal.status,
+        updatedGoal.notes || "",
+        updatedGoal.updated_at,
         id,
       ]
     );
@@ -1961,7 +1962,7 @@ export async function getSignalProviderStats(accountId?: string): Promise<Signal
   // Calculate detailed stats for each provider
   const statsList: SignalProviderStats[] = [];
 
-  for (const [key, meta] of providerMap.entries()) {
+  for (const [key, meta] of Array.from(providerMap.entries())) {
     const isSelf = key === "self";
     const providerTrades = trades.filter((t) => {
       const pName = (t.signal_provider?.trim() || "Self").toLowerCase();

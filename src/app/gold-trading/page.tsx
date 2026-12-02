@@ -28,8 +28,16 @@ import {
   Calendar,
   Volume2,
   VolumeX,
+  Bell,
 } from "lucide-react";
-import { announceGoldOrder, playGoldSound, speakGoldEvent, triggerBrowserNotification } from "@/lib/goldSound";
+import {
+  announceGoldOrder,
+  playGoldSound,
+  registerPwaServiceWorker,
+  requestBrowserPushPermission,
+  speakGoldEvent,
+  triggerBrowserNotification,
+} from "@/lib/goldSound";
 import { GoldLiveChart } from "@/components/gold-portal/GoldLiveChart";
 import { GoldBottomDock, DockTabId } from "@/components/gold-portal/GoldBottomDock";
 import { InfoTooltip } from "@/components/gold-portal/InfoTooltip";
@@ -159,6 +167,14 @@ export default function GoldTradingPortalPage() {
         Notification.requestPermission().catch(() => {});
       }
     } catch {}
+  }, []);
+
+  const [pushPerm, setPushPerm] = useState<string>("default");
+  useEffect(() => {
+    void registerPwaServiceWorker();
+    if (typeof window !== "undefined" && "Notification" in window) {
+      setPushPerm(Notification.permission);
+    }
   }, []);
 
   const prevPositionsRef = useRef<Map<string, "BUY" | "SELL"> | null>(null);
@@ -734,12 +750,12 @@ export default function GoldTradingPortalPage() {
       return;
     }
     const prev = prevPositionsRef.current;
-    for (const [id, side] of currentMap.entries()) {
+    for (const [id, side] of Array.from(currentMap.entries())) {
       if (!prev.has(id)) {
         triggerOrderVoice("placed", side, `manual_open_${side}`);
       }
     }
-    for (const [id, side] of prev.entries()) {
+    for (const [id, side] of Array.from(prev.entries())) {
       if (!currentMap.has(id)) {
         triggerOrderVoice("closed", side, `closed_${id}`);
       }
@@ -975,6 +991,27 @@ export default function GoldTradingPortalPage() {
             title={soundEnabled ? "Sound Notifications ON" : "Sound Notifications OFF"}
           >
             {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+          </button>
+
+          <button
+            onClick={async () => {
+              const res = await requestBrowserPushPermission();
+              setPushPerm(res);
+              if (res === "granted") {
+                showToast("ok", "Browser & PWA push alerts enabled!");
+                triggerBrowserNotification("Gold Portal Push Ready", "You will receive live order & risk alerts.");
+              } else {
+                showToast("err", `Push permission: ${res}`);
+              }
+            }}
+            className={`p-1.5 rounded-lg border transition ${
+              pushPerm === "granted"
+                ? "bg-slate-900 border-emerald-500/40 text-emerald-300 hover:bg-slate-800"
+                : "bg-slate-900 border-slate-800 text-slate-400 hover:text-white"
+            }`}
+            title={pushPerm === "granted" ? "Browser Push Notifications ON" : "Enable Browser / PWA Push Notifications"}
+          >
+            <Bell className="w-4 h-4" />
           </button>
 
           <button
@@ -1319,6 +1356,11 @@ export default function GoldTradingPortalPage() {
             btSuite={btSuite}
             onRunBacktest={runBacktest}
             onUseStrategiesOnly={(ids) => updateConfig({ enabledStrategies: ids }, true)}
+            onReplayTrade={(tsSec, label) => {
+              const iso = new Date(tsSec * 1000).toISOString();
+              void loadHistoricalCandles(selectedTf, { limit: 5000, jumpDate: iso });
+              if (label) showToast("ok", `Jumped chart to ${label}`);
+            }}
           />
         </div>
 

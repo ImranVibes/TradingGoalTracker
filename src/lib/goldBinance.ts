@@ -41,6 +41,7 @@ export interface BinanceGoldSnapshot {
   marginUsagePct: number;
   freeMargin: number;
   openOrdersCount: number;
+  tpOrdersCount: number;
   positions: BinanceGoldPosition[];
   spot: {
     bid: number;
@@ -212,7 +213,8 @@ export async function getBinanceGoldSnapshot(cfg: StoredGoldBinanceConfig): Prom
   const freeMargin = Number(account.availableBalance || Math.max(0, equity - marginUsed));
 
   const slOrder = (openOrders || []).find((o: any) => o.type === "STOP_MARKET" || o.type === "STOP");
-  const tpOrder = (openOrders || []).find((o: any) => o.type === "TAKE_PROFIT_MARKET" || o.type === "TAKE_PROFIT");
+  const tpOrders = (openOrders || []).filter((o: any) => o.type === "TAKE_PROFIT_MARKET" || o.type === "TAKE_PROFIT");
+  const tpOrder = tpOrders[0];
 
   const positions: BinanceGoldPosition[] = (posRisk || [])
     .filter((p: any) => Math.abs(Number(p.positionAmt || 0)) > 0)
@@ -246,9 +248,45 @@ export async function getBinanceGoldSnapshot(cfg: StoredGoldBinanceConfig): Prom
     marginUsagePct,
     freeMargin: Number(freeMargin.toFixed(2)),
     openOrdersCount: (openOrders || []).length,
+    tpOrdersCount: tpOrders.length,
     positions,
     spot: { bid, ask, mid, spread },
   };
+}
+
+export async function getBinanceDailyRiskStats(
+  cfg: StoredGoldBinanceConfig
+): Promise<{ dailyRealizedPnl: number; consecutiveLosses: number }> {
+  const symbol = cfg.symbol || "XAUUSDT";
+  const now = new Date();
+  const utcDayStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0);
+  try {
+    const income = await signedRequest(cfg, "GET", "/fapi/v1/income", {
+      symbol,
+      incomeType: "REALIZED_PNL",
+      startTime: utcDayStart,
+      limit: 100,
+    });
+    if (!Array.isArray(income) || income.length === 0) {
+      return { dailyRealizedPnl: 0, consecutiveLosses: 0 };
+    }
+    let dailyRealizedPnl = 0;
+    for (const row of income) {
+      dailyRealizedPnl += Number(row.income || 0);
+    }
+    let consecutiveLosses = 0;
+    for (let i = income.length - 1; i >= 0; i--) {
+      const val = Number(income[i]?.income || 0);
+      if (val < 0) consecutiveLosses++;
+      else if (val > 0) break;
+    }
+    return {
+      dailyRealizedPnl: Number(dailyRealizedPnl.toFixed(2)),
+      consecutiveLosses,
+    };
+  } catch {
+    return { dailyRealizedPnl: 0, consecutiveLosses: 0 };
+  }
 }
 
 export async function placeBinanceGoldMarketOrder(
@@ -258,6 +296,7 @@ export async function placeBinanceGoldMarketOrder(
     qtyOz?: number;
     usdAmount?: number;
     midPrice?: number;
+    maxSpreadUsd?: number;
     stopLossPrice?: number;
     takeProfitPrice?: number;
     tp1Price?: number;
@@ -270,14 +309,22 @@ export async function placeBinanceGoldMarketOrder(
   const symbol = cfg.symbol || "XAUUSDT";
   const meta = await getSymbolPrecision(cfg.isDemo, symbol);
   let refPrice = params.midPrice || 0;
-  if (refPrice <= 0) {
-    try {
-      const tRes = await fetch(`${getBaseUrl(cfg.isDemo)}/fapi/v1/ticker/bookTicker?symbol=${symbol}`, { cache: "no-store" });
-      if (tRes.ok) {
-        const tk = await tRes.json();
-        refPrice = (Number(tk.bidPrice || 0) + Number(tk.askPrice || 0)) / 2;
+  try {
+    const tRes = await fetch(`${getBaseUrl(cfg.isDemo)}/fapi/v1/ticker/bookTicker?symbol=${symbol}`, { cache: "no-store" });
+    if (tRes.ok) {
+      const tk = await tRes.json();
+      const bid = Number(tk.bidPrice || 0);
+      const ask = Number(tk.askPrice || 0);
+      if (bid > 0 && ask > 0) {
+        const liveSpread = Number((ask - bid).toFixed(2));
+        if (params.maxSpreadUsd && params.maxSpreadUsd > 0 && liveSpread > params.maxSpreadUsd) {
+          throw new Error(`Binance live spread ($${liveSpread.toFixed(2)}) exceeds max spread ($${params.maxSpreadUsd.toFixed(2)}).`);
+        }
+        if (refPrice <= 0) refPrice = (bid + ask) / 2;
       }
-    } catch {}
+    }
+  } catch (err: any) {
+    if (err?.message?.includes("exceeds max spread")) throw err;
   }
   const rawOz =
     params.usdAmount && params.usdAmount > 0 && refPrice > 0

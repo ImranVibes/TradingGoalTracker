@@ -35,12 +35,24 @@ import { notifyGoldError, notifyGoldTradeClosed, notifyGoldTradeOpened } from "@
 import {
   amendBinanceGoldSLTP,
   BinanceGoldSnapshot,
+  getBinanceDailyRiskStats,
   getBinanceGoldSnapshot,
   getGoldBinanceConfig,
   placeBinanceGoldMarketOrder,
 } from "@/lib/goldBinance";
+import {
+  detectBinancePartialTpTriggered,
+  evaluateDirectionalExposure,
+  evaluateLiveCircuitBreaker,
+} from "@/lib/goldRiskGuards";
 
 const htfCache: Record<string, { candles: GoldCandle[]; fetchedAt: number }> = {};
+let binancePartialTracker: {
+  side: "BUY" | "SELL";
+  entryPrice: number;
+  qty: number;
+  tpOrdersCount: number;
+} | null = null;
 
 async function getCachedHtfCandles(tf: "1h" | "4h" | "1d", ttlMs: number): Promise<GoldCandle[]> {
   const entry = htfCache[tf];
@@ -297,13 +309,30 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         ((session === "NEW_YORK" || session === "NY_OVERLAP") && config.allowNySession);
 
       if (isBinanceLive && binanceSnap && binanceCfg) {
+        if (binanceSnap.positions.length === 0) {
+          binancePartialTracker = null;
+        }
         for (const pos of binanceSnap.positions) {
           if (!pos.stopLoss || !livePrice) continue;
           const origRiskDist = Math.abs(pos.entryPrice - pos.stopLoss);
           if (origRiskDist <= 0.2) continue;
           const favMove = pos.side === "BUY" ? livePrice - pos.entryPrice : pos.entryPrice - livePrice;
 
-          if (config.autoBreakeven && favMove >= origRiskDist * 0.7) {
+          const partialHit =
+            binancePartialTracker &&
+            binancePartialTracker.side === pos.side &&
+            Math.abs(binancePartialTracker.entryPrice - pos.entryPrice) < 0.5 &&
+            detectBinancePartialTpTriggered({
+              prevQty: binancePartialTracker.qty,
+              currentQty: pos.lots,
+              prevTpOrdersCount: binancePartialTracker.tpOrdersCount,
+              currentTpOrdersCount: binanceSnap.tpOrdersCount,
+              entryPrice: pos.entryPrice,
+              currentStopLoss: pos.stopLoss,
+              side: pos.side,
+            });
+
+          if (config.autoBreakeven && (partialHit || favMove >= origRiskDist * 0.7)) {
             const beBuffer = Math.max(0.25, origRiskDist * 0.1);
             const bePrice = Number((pos.side === "BUY" ? pos.entryPrice + beBuffer : pos.entryPrice - beBuffer).toFixed(2));
             const improves = pos.side === "BUY" ? pos.stopLoss < pos.entryPrice : pos.stopLoss > pos.entryPrice;
@@ -314,11 +343,20 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
                   id: `bbe_${now}`,
                   timestamp: now,
                   type: "SLTP_MANAGE",
-                  message: `[Binance] Moved ${pos.side} SL to Breakeven+ ($${bePrice}) at 0.7R.`,
+                  message: partialHit
+                    ? `[Binance] TP1 Partial filled -> Immediately moved ${pos.side} SL to Breakeven+ ($${bePrice}).`
+                    : `[Binance] Moved ${pos.side} SL to Breakeven+ ($${bePrice}) at 0.7R.`,
                 });
               } catch {}
             }
           }
+
+          binancePartialTracker = {
+            side: pos.side,
+            entryPrice: pos.entryPrice,
+            qty: Math.max(binancePartialTracker?.qty ?? 0, pos.lots),
+            tpOrdersCount: Math.max(binancePartialTracker?.tpOrdersCount ?? 0, binanceSnap.tpOrdersCount),
+          };
 
           if (config.autoTrailingStop && favMove >= origRiskDist * 1.5) {
             const trailDist = Math.max(1.2, analysis.overview.atr * 1.3);
@@ -439,12 +477,58 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         else if (
           isBinanceLive &&
           binanceSnap &&
-          binanceCfg &&
-          (binanceCfg.maxMarginRatioPct ?? 0.3) > 0 &&
-          binanceSnap.marginRatioPct >= (binanceCfg.maxMarginRatioPct ?? 0.3)
+          config.maxSpreadUsd > 0 &&
+          binanceSnap.spot.spread > config.maxSpreadUsd
         ) {
-          blockReason = `Binance Margin Ratio (${binanceSnap.marginRatioPct}%) >= cap (${binanceCfg.maxMarginRatioPct ?? 0.3}%)`;
-        } else if (!isCTraderLive && !isBinanceLive) {
+          blockReason = `Binance spread ($${binanceSnap.spot.spread.toFixed(2)}) > max ($${config.maxSpreadUsd.toFixed(2)})`;
+        } else {
+          const openList = isBinanceLive && binanceSnap
+            ? binanceSnap.positions
+            : isCTraderLive && snapshot
+            ? snapshot.positions
+            : localDemo.positions;
+          const dirCheck = evaluateDirectionalExposure({
+            openPositions: openList,
+            newSide: topSignal.side,
+            newPrice: livePrice,
+            atr: analysis.overview.atr,
+            maxOpenPositions: config.maxOpenPositions,
+          });
+          if (dirCheck.blocked) {
+            blockReason = dirCheck.reason || "Directional exposure cap reached";
+          }
+        }
+
+        if (!blockReason && isBinanceLive && binanceSnap && binanceCfg) {
+          if (
+            (binanceCfg.maxMarginRatioPct ?? 0.3) > 0 &&
+            binanceSnap.marginRatioPct >= (binanceCfg.maxMarginRatioPct ?? 0.3)
+          ) {
+            blockReason = `Binance Margin Ratio (${binanceSnap.marginRatioPct}%) >= cap (${binanceCfg.maxMarginRatioPct ?? 0.3}%)`;
+          } else {
+            const bnRisk = await getBinanceDailyRiskStats(binanceCfg);
+            const cb = evaluateLiveCircuitBreaker({
+              equity: binanceSnap.equity,
+              balance: binanceSnap.balance,
+              dailyPnl: bnRisk.dailyRealizedPnl + binanceSnap.unrealizedPnl,
+              consecutiveLosses: bnRisk.consecutiveLosses,
+              maxDailyLossPct: config.maxDailyLossPct,
+              maxDrawdownPct: localDemo.settings.maxDrawdownPct,
+              maxConsecutiveLosses: localDemo.settings.maxConsecutiveLosses,
+            });
+            if (cb.blocked) blockReason = cb.reason || "Live circuit breaker triggered";
+          }
+        } else if (!blockReason && isCTraderLive && snapshot) {
+          const cb = evaluateLiveCircuitBreaker({
+            equity: snapshot.equity,
+            balance: snapshot.balance,
+            dailyPnl: snapshot.equity - snapshot.balance,
+            consecutiveLosses: 0,
+            maxDailyLossPct: config.maxDailyLossPct,
+            maxDrawdownPct: localDemo.settings.maxDrawdownPct,
+          });
+          if (cb.blocked) blockReason = cb.reason || "cTrader circuit breaker triggered";
+        } else if (!blockReason && !isCTraderLive && !isBinanceLive) {
           if (demoPreMetrics.dailyPnl <= -(localDemo.balance * (config.maxDailyLossPct / 100))) {
             blockReason = `Daily loss limit (${config.maxDailyLossPct}%) reached`;
           } else if (demoPreMetrics.drawdownPct >= localDemo.settings.maxDrawdownPct) {
@@ -481,6 +565,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
               side: topSignal.side,
               qtyOz,
               midPrice: livePrice,
+              maxSpreadUsd: config.maxSpreadUsd,
               stopLossPrice: topSignal.stopLoss,
               takeProfitPrice: topSignal.tp2,
               tp1Price: topSignal.tp1,

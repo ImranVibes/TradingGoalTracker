@@ -7,6 +7,12 @@ import { CoinIconProvider } from "@/components/providers/CoinIconProvider";
 export const metadata: Metadata = {
   title: "Trading & Goal Tracker",
   description: "Personal trading journal, profit goals, multi-account tracker, and exchange auto-sync",
+  manifest: "/manifest.webmanifest",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "black-translucent",
+    title: "GoldPortal",
+  },
 };
 
 export default function RootLayout({

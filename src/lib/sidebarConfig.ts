@@ -224,14 +224,14 @@ export function getLocalSidebarConfig(): SidebarConfig {
     const raw = localStorage.getItem(SIDEBAR_STORAGE_KEY);
     if (!raw) return { order: DEFAULT_SIDEBAR_ORDER, hidden: [] };
     const parsed = JSON.parse(raw);
-    const order = Array.isArray(parsed.order) ? parsed.order : DEFAULT_SIDEBAR_ORDER;
-    const hidden = Array.isArray(parsed.hidden) ? parsed.hidden : [];
+    const order: string[] = Array.isArray(parsed.order) ? parsed.order : DEFAULT_SIDEBAR_ORDER;
+    const hidden: string[] = Array.isArray(parsed.hidden) ? parsed.hidden : [];
 
     // Ensure any newly added items in ALL_SIDEBAR_ITEMS are preserved at the end
     const missing = DEFAULT_SIDEBAR_ORDER.filter((id) => !order.includes(id));
     return {
-      order: [...order.filter((id) => DEFAULT_SIDEBAR_ORDER.includes(id)), ...missing],
-      hidden: hidden.filter((id) => id !== "dashboard"), // dashboard can never be hidden
+      order: [...order.filter((id: string) => DEFAULT_SIDEBAR_ORDER.includes(id)), ...missing],
+      hidden: hidden.filter((id: string) => id !== "dashboard"), // dashboard can never be hidden
     };
   } catch (err) {
     return { order: DEFAULT_SIDEBAR_ORDER, hidden: [] };

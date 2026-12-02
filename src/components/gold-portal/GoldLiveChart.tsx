@@ -839,7 +839,6 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
                 const startY = e.clientY;
                 const liveMarkPrice =
                   candles[candles.length - 1]?.close ??
-                  pos.currentPrice ??
                   pos.entryPrice;
 
                 const checkInvalid = (candidate: number): boolean => {

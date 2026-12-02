@@ -81,11 +81,43 @@ export function announceGoldOrder(
   }, 180);
 }
 
+export async function registerPwaServiceWorker(): Promise<void> {
+  if (typeof window === "undefined" || !("serviceWorker" in navigator)) return;
+  try {
+    await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+  } catch {}
+}
+
+export async function requestBrowserPushPermission(): Promise<NotificationPermission | "unsupported"> {
+  if (typeof window === "undefined" || !("Notification" in window)) return "unsupported";
+  await registerPwaServiceWorker();
+  if (Notification.permission === "granted") return "granted";
+  try {
+    return await Notification.requestPermission();
+  } catch {
+    return Notification.permission;
+  }
+}
+
 export function triggerBrowserNotification(title: string, body: string): void {
   if (typeof window === "undefined" || !("Notification" in window)) return;
-  if (Notification.permission === "granted") {
-    try {
-      new Notification(title, { body });
-    } catch {}
-  }
+  if (Notification.permission !== "granted") return;
+  try {
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.ready
+        .then((reg) => {
+          return reg.showNotification(title, {
+            body,
+            icon: "/icon.svg",
+            badge: "/icon.svg",
+            tag: "gold-portal-alert",
+          });
+        })
+        .catch(() => {
+          new Notification(title, { body, icon: "/icon.svg" });
+        });
+    } else {
+      new Notification(title, { body, icon: "/icon.svg" });
+    }
+  } catch {}
 }

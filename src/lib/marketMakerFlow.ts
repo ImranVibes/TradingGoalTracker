@@ -279,7 +279,7 @@ export async function fetchCrossExchangeMarketMakerFlow(params: {
 
           for (const s of strikeKeys) {
             let totalLoss = 0;
-            for (const [otherStrike, data] of strikes.entries()) {
+            for (const [otherStrike, data] of Array.from(strikes.entries())) {
               if (s > otherStrike) totalLoss += (s - otherStrike) * data.callsOi;
               else if (s < otherStrike) totalLoss += (otherStrike - s) * data.putsOi;
             }
@@ -424,7 +424,7 @@ export async function fetchCrossExchangeMarketMakerFlow(params: {
   const aiPromptDigest = `Comprehensive Institutional Market Maker Intelligence for ${symbol}:
 - Current Price: $${currentPrice}
 - Global Monitored Leverage: $${(totalMonitoredOiUsd / 1e6).toFixed(1)}M across 5 Tier-1 Exchanges:
-  * Binance: $${(binanceData.oiUsd / 1e6).toFixed(1)}M (${binanceData.change24hPct >= 0 ? "+" : ""}${binanceData.change24hPct}%)
+  * Binance: $${(binanceData.oiUsd / 1e6).toFixed(1)}M (${(binanceData.change24hPct ?? 0) >= 0 ? "+" : ""}${binanceData.change24hPct ?? 0}%)
   * OKX: $${(okxData.oiUsd / 1e6).toFixed(1)}M
   * Bybit: $${(bybitData.oiUsd / 1e6).toFixed(1)}M
   * Bitget: $${(bitgetData.oiUsd / 1e6).toFixed(1)}M

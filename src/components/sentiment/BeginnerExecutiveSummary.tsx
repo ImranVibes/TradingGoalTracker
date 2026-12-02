@@ -25,7 +25,7 @@ import {
   Layers,
 } from "lucide-react";
 import { MarketMakerFlowResult } from "@/lib/marketMakerFlow";
-import { ConfluenceSRResult, TradeGptDebateResult } from "@/lib/technicalAnalysis";
+import { SupportResistanceLevel, TradeGptDebate } from "@/lib/technicalAnalysis";
 import { SentimentReport } from "@/lib/tradingMetrics";
 
 interface BeginnerExecutiveSummaryProps {
@@ -34,8 +34,8 @@ interface BeginnerExecutiveSummaryProps {
   report: SentimentReport | null;
   marketMakerFlow: MarketMakerFlowResult | null;
   technicalAnalysis: {
-    confluenceSR?: ConfluenceSRResult;
-    tradeGptDebate?: TradeGptDebateResult;
+    confluenceSR?: { supports?: SupportResistanceLevel[]; resistances?: SupportResistanceLevel[]; [key: string]: any };
+    tradeGptDebate?: TradeGptDebate & Record<string, any>;
     superTrend?: { direction: "BULL" | "BEAR"; value: number };
     rsi14?: number;
   } | null;
