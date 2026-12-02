@@ -194,7 +194,11 @@ export async function POST(req: NextRequest) {
       const pos = state.positions.find((p) => p.positionId === Number(body.positionId));
       if (!pos) return NextResponse.json({ success: false, error: "Position not found" }, { status: 404 });
       if (body.stopLoss !== undefined) pos.stopLoss = Number(body.stopLoss);
-      if (body.takeProfit !== undefined) pos.takeProfit = Number(body.takeProfit);
+      if (body.takeProfit !== undefined) {
+        const tpVal = Number(body.takeProfit);
+        pos.takeProfit = tpVal;
+        pos.tp2 = tpVal;
+      }
       await saveLocalDemoAccount(state);
       return NextResponse.json({ success: true, position: pos });
     }

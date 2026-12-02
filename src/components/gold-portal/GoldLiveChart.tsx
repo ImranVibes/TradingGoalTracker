@@ -132,6 +132,7 @@ interface GoldLiveChartProps {
   loadingHistory?: boolean;
   onLoadMoreHistory?: () => void;
   focusTimestamp?: number | null;
+  onAmendPosition?: (pos: CTraderPosition, newSl?: number, newTp?: number) => void;
 }
 
 const TV_TF: Record<string, string> = {
@@ -157,6 +158,7 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
   loadingHistory = false,
   onLoadMoreHistory,
   focusTimestamp,
+  onAmendPosition,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const subContainerRef = useRef<HTMLDivElement | null>(null);
@@ -190,9 +192,16 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
   const [drawings, setDrawings] = useState<ChartDrawing[]>([]);
   const [pendingPoint, setPendingPoint] = useState<{ time: number; price: number } | null>(null);
   const [svgTick, setSvgTick] = useState(0);
+  const [dragLevel, setDragLevel] = useState<{
+    pos: CTraderPosition;
+    field: "TP" | "SL";
+    price: number;
+  } | null>(null);
   const zonesPrimitiveRef = useRef<ChartZonesPrimitive>(new ChartZonesPrimitive());
   const drawingsCountRef = useRef(0);
+  const positionsCountRef = useRef(0);
   drawingsCountRef.current = drawings.length;
+  positionsCountRef.current = positions.length;
 
   const showSubPane = indicators.rsi.enabled || indicators.macd.enabled || indicators.atr.enabled;
 
@@ -287,7 +296,7 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
     const bbLower = chart.addLineSeries({ color: "rgba(45,212,191,0.55)", lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
 
     chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
-      if (drawingsCountRef.current > 0) {
+      if (drawingsCountRef.current > 0 || positionsCountRef.current > 0) {
         setSvgTick((t) => t + 1);
       }
       if (range && subChartRef.current) {
@@ -727,9 +736,113 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
         </div>
       </div>
 
-      {/* Main Chart + Synchronized Drawing SVG Overlay */}
-      <div className="relative w-full" style={{ height: showSubPane ? 400 : 490 }}>
+      {/* Main Chart + Synchronized Drawing SVG Overlay + Draggable TP/SL Handles */}
+      <div className="relative w-full select-none" style={{ height: showSubPane ? 400 : 490 }}>
         <div ref={containerRef} className="w-full h-full" />
+
+        {/* Exness-Style Draggable TP & SL Handles */}
+        {candleSeriesRef.current && positions.length > 0 && (
+          <div data-tick={svgTick} className="absolute inset-0 pointer-events-none z-20 overflow-hidden">
+            {positions.map((pos) => {
+              const tpPrice =
+                dragLevel && dragLevel.pos.positionId === pos.positionId && dragLevel.field === "TP"
+                  ? dragLevel.price
+                  : pos.takeProfit;
+              const slPrice =
+                dragLevel && dragLevel.pos.positionId === pos.positionId && dragLevel.field === "SL"
+                  ? dragLevel.price
+                  : pos.stopLoss;
+
+              const startDrag = (field: "TP" | "SL", initPrice: number) => (e: React.PointerEvent) => {
+                if (!onAmendPosition || !containerRef.current || !candleSeriesRef.current) return;
+                e.preventDefault();
+                e.stopPropagation();
+                chartRef.current?.applyOptions({ handleScroll: false, handleScale: false });
+                let latestPrice = initPrice;
+                setDragLevel({ pos, field, price: initPrice });
+
+                const onMove = (ev: PointerEvent) => {
+                  if (!containerRef.current || !candleSeriesRef.current) return;
+                  const rect = containerRef.current.getBoundingClientRect();
+                  const relY = Math.max(4, Math.min(rect.height - 4, ev.clientY - rect.top));
+                  const p = candleSeriesRef.current.coordinateToPrice(relY);
+                  if (p !== null && Number.isFinite(p)) {
+                    latestPrice = Number(p.toFixed(2));
+                    setDragLevel({ pos, field, price: latestPrice });
+                  }
+                };
+
+                const onUp = () => {
+                  window.removeEventListener("pointermove", onMove);
+                  window.removeEventListener("pointerup", onUp);
+                  chartRef.current?.applyOptions({ handleScroll: true, handleScale: true });
+                  setDragLevel(null);
+                  if (latestPrice !== initPrice) {
+                    onAmendPosition(
+                      pos,
+                      field === "SL" ? latestPrice : pos.stopLoss,
+                      field === "TP" ? latestPrice : pos.takeProfit
+                    );
+                  }
+                };
+
+                window.addEventListener("pointermove", onMove);
+                window.addEventListener("pointerup", onUp);
+              };
+
+              const renderHandle = (field: "TP" | "SL", priceVal: number | undefined) => {
+                if (!priceVal || !candleSeriesRef.current) return null;
+                const y = candleSeriesRef.current.priceToCoordinate(priceVal);
+                if (y === null || y < 6 || y > (showSubPane ? 390 : 480)) return null;
+                const isDragging = dragLevel?.pos.positionId === pos.positionId && dragLevel.field === field;
+                const isTp = field === "TP";
+                const diffUsd = Number(
+                  ((pos.side === "BUY" ? priceVal - pos.entryPrice : pos.entryPrice - priceVal) * pos.lots * 100).toFixed(2)
+                );
+                return (
+                  <div
+                    key={`${pos.positionId}_${field}`}
+                    style={{ top: y - 11 }}
+                    className="absolute left-0 right-16 flex items-center pointer-events-none"
+                  >
+                    {isDragging && (
+                      <div
+                        className={`flex-1 border-t-2 border-dashed ${
+                          isTp ? "border-emerald-400" : "border-rose-400"
+                        }`}
+                      />
+                    )}
+                    <button
+                      type="button"
+                      onPointerDown={startDrag(field, priceVal)}
+                      title={`Drag up/down to move ${field} for #${pos.positionId}`}
+                      className={`ml-auto pointer-events-auto cursor-ns-resize px-2 py-0.5 rounded-md text-[10px] font-mono font-bold shadow-lg border flex items-center gap-1 transition ${
+                        isTp
+                          ? "bg-emerald-950/90 border-emerald-400/70 text-emerald-200 hover:bg-emerald-900"
+                          : "bg-rose-950/90 border-rose-400/70 text-rose-200 hover:bg-rose-900"
+                      }`}
+                    >
+                      <span>{field} ${priceVal.toFixed(2)}</span>
+                      {isDragging && (
+                        <span className="text-[9px] opacity-90">
+                          ({diffUsd >= 0 ? "+" : ""}${diffUsd})
+                        </span>
+                      )}
+                      <span className="opacity-70">⇅</span>
+                    </button>
+                  </div>
+                );
+              };
+
+              return (
+                <React.Fragment key={`drag_${pos.positionId}`}>
+                  {renderHandle("TP", tpPrice)}
+                  {renderHandle("SL", slPrice)}
+                </React.Fragment>
+              );
+            })}
+          </div>
+        )}
 
         <svg
           data-tick={svgTick}

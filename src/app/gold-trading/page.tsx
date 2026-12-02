@@ -606,26 +606,37 @@ export default function GoldTradingPortalPage() {
     }
   };
 
-  const moveBreakeven = async (pos: CTraderPosition) => {
-    const be = Number((pos.side === "BUY" ? pos.entryPrice + 0.2 : pos.entryPrice - 0.2).toFixed(2));
-    const url = connected ? "/api/ctrader/order" : "/api/gold-portal/demo";
+  const amendPosition = async (pos: CTraderPosition, newSl?: number, newTp?: number) => {
+    const url = binanceActive
+      ? "/api/gold-portal/binance"
+      : connected
+      ? "/api/ctrader/order"
+      : "/api/gold-portal/demo";
     const res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         action: "amend",
         positionId: pos.positionId,
-        stopLoss: be,
-        takeProfit: pos.takeProfit,
+        stopLoss: newSl,
+        takeProfit: newTp,
       }),
     });
     const data = await res.json();
     if (data.success) {
-      showToast("ok", `Moved #${pos.positionId} SL to Breakeven ($${be})`);
+      showToast(
+        "ok",
+        `Updated #${pos.positionId}: ${newTp ? `TP $${newTp.toFixed(2)}` : ""} ${newSl ? `SL $${newSl.toFixed(2)}` : ""}`.trim()
+      );
       refreshPortal(selectedTf);
     } else {
-      showToast("err", data.error || "Failed to amend SL");
+      showToast("err", data.error || "Failed to update SL/TP");
     }
+  };
+
+  const moveBreakeven = async (pos: CTraderPosition) => {
+    const be = Number((pos.side === "BUY" ? pos.entryPrice + 0.2 : pos.entryPrice - 0.2).toFixed(2));
+    await amendPosition(pos, be, pos.takeProfit);
   };
 
   const handleKillSwitch = async () => {
@@ -1228,6 +1239,7 @@ export default function GoldTradingPortalPage() {
               loadingHistory={loadingHistory}
               onLoadMoreHistory={loadMoreHistory}
               focusTimestamp={focusTimestamp}
+              onAmendPosition={amendPosition}
             />
           </div>
 
