@@ -107,7 +107,12 @@ export default function GoldTradingPortalPage() {
   const [bnApiKey, setBnApiKey] = useState("");
   const [bnSecret, setBnSecret] = useState("");
   const [bnIsDemo, setBnIsDemo] = useState(false);
-  const [bnLeverage, setBnLeverage] = useState(50);
+  const [bnLeverage, setBnLeverage] = useState(100);
+  const [bnMarginType, setBnMarginType] = useState<"ISOLATED" | "CROSSED">("ISOLATED");
+  const [bnMaxMarginRatio, setBnMaxMarginRatio] = useState(0.3);
+  const [bnModalTab, setBnModalTab] = useState<"account" | "connect">("account");
+  const [bnSizeUnit, setBnSizeUnit] = useState<"XAU" | "USD">("XAU");
+  const [bnUsdAmount, setBnUsdAmount] = useState(100);
   const [bnBusy, setBnBusy] = useState(false);
 
   useEffect(() => {
@@ -267,7 +272,12 @@ export default function GoldTradingPortalPage() {
         if (e.overview) setOverview(e.overview);
         if (e.news) setNewsState(e.news);
         if (e.localDemo) setLocalDemo(e.localDemo);
-        if (e.binance) setBinanceInfo(e.binance);
+        if (e.binance) {
+          setBinanceInfo(e.binance);
+          if (e.binance.leverage) setBnLeverage(e.binance.leverage);
+          if (e.binance.marginType) setBnMarginType(e.binance.marginType);
+          if (e.binance.maxMarginRatioPct !== undefined) setBnMaxMarginRatio(e.binance.maxMarginRatioPct);
+        }
         setConflictSummary(e.conflictSummary || null);
         if (e.activeSignals) setActiveSignals(e.activeSignals);
         if (e.readiness !== undefined) setReadiness(e.readiness);
@@ -470,6 +480,8 @@ export default function GoldTradingPortalPage() {
           body: JSON.stringify({
             action: "order",
             side,
+            qtyOz: bnSizeUnit === "XAU" ? lots : undefined,
+            usdAmount: bnSizeUnit === "USD" ? bnUsdAmount : undefined,
             slDistance: slDist,
             tpDistance: tpDist,
             strategy: comment.startsWith("Sig:") ? comment.replace("Sig:", "") : "Manual",
@@ -786,21 +798,77 @@ export default function GoldTradingPortalPage() {
             </a>
           )}
 
-          <button
-            onClick={() => setShowBinanceModal(true)}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition ${
-              binanceActive
-                ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25"
-                : "bg-slate-900 border-amber-500/35 text-amber-300 hover:bg-slate-800"
-            }`}
-          >
-            <Zap className="w-3.5 h-3.5" />
-            <span>
-              {binanceActive
-                ? `${binanceInfo.label}: $${binanceInfo.snapshot.balance.toFixed(2)}`
-                : "Connect Binance Sub-Account"}
-            </span>
-          </button>
+          <div className="flex items-center gap-1 rounded-lg bg-slate-900 border border-slate-800 p-0.5">
+            <button
+              onClick={async () => {
+                if (binanceInfo?.enabled) {
+                  await fetch("/api/gold-portal/binance", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ action: "toggle", enabled: false }),
+                  });
+                  showToast("ok", "Switched to Local Demo (Binance live execution paused)");
+                  refreshPortal(selectedTf);
+                }
+              }}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition ${
+                !binanceActive && !connected
+                  ? "bg-amber-500 text-slate-950"
+                  : "text-slate-400 hover:text-white"
+              }`}
+              title="Trade safely on Local Demo Account"
+            >
+              Local Demo
+            </button>
+            <button
+              onClick={async () => {
+                if (binanceInfo?.hasCredentials || binanceInfo?.connected) {
+                  if (!binanceInfo.enabled) {
+                    await fetch("/api/gold-portal/binance", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ action: "toggle", enabled: true }),
+                    });
+                    showToast("ok", `Switched to ${binanceInfo.label} (XAUUSDT)`);
+                    refreshPortal(selectedTf);
+                  } else {
+                    setBnModalTab("account");
+                    setShowBinanceModal(true);
+                  }
+                } else {
+                  setBnModalTab("connect");
+                  setShowBinanceModal(true);
+                }
+              }}
+              className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition ${
+                binanceActive
+                  ? "bg-emerald-500 text-slate-950"
+                  : "text-amber-300 hover:text-amber-200"
+              }`}
+              title="Switch to Binance Futures XAUUSDT or open Binance Settings"
+            >
+              <Zap className="w-3 h-3" />
+              <span>
+                {binanceActive
+                  ? `Binance: $${binanceInfo.snapshot.balance.toFixed(2)}`
+                  : binanceInfo?.hasCredentials
+                  ? "Binance (Paused)"
+                  : "Connect Binance"}
+              </span>
+            </button>
+            {(binanceInfo?.connected || binanceInfo?.hasCredentials) && (
+              <button
+                onClick={() => {
+                  setBnModalTab("account");
+                  setShowBinanceModal(true);
+                }}
+                className="px-2 py-1 rounded-md text-[10px] font-mono text-slate-300 hover:text-white hover:bg-slate-800"
+                title="Open Binance XAUUSDT Settings & Controls"
+              >
+                ⚙
+              </button>
+            )}
+          </div>
 
           {config && (
             <div className="flex items-center gap-1.5">
@@ -1279,42 +1347,104 @@ export default function GoldTradingPortalPage() {
 
               <div>
                 <div className="flex items-center justify-between text-xs mb-1.5">
-                  <span className="text-slate-400">Lot Size (XAUUSD)</span>
+                  <span className="text-slate-400">
+                    {binanceActive ? "Order Size (XAUUSDT)" : "Lot Size (XAUUSD)"}
+                  </span>
                   <div className="flex items-center gap-1">
-                    <button
-                      onClick={() => applyRiskPreset(1)}
-                      className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-mono text-amber-300"
-                    >
-                      1% Risk
-                    </button>
-                    <button
-                      onClick={() => applyRiskPreset(2)}
-                      className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-mono text-amber-300"
-                    >
-                      2% Risk
-                    </button>
+                    {binanceActive ? (
+                      <>
+                        <button
+                          onClick={() => setBnSizeUnit("XAU")}
+                          className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
+                            bnSizeUnit === "XAU" ? "bg-amber-500 text-slate-950" : "bg-slate-800 text-slate-300"
+                          }`}
+                        >
+                          XAU
+                        </button>
+                        <button
+                          onClick={() => setBnSizeUnit("USD")}
+                          className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
+                            bnSizeUnit === "USD" ? "bg-amber-500 text-slate-950" : "bg-slate-800 text-slate-300"
+                          }`}
+                        >
+                          USD
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          onClick={() => applyRiskPreset(1)}
+                          className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-mono text-amber-300"
+                        >
+                          1% Risk
+                        </button>
+                        <button
+                          onClick={() => applyRiskPreset(2)}
+                          className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-mono text-amber-300"
+                        >
+                          2% Risk
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0.01"
-                  max="20"
-                  value={orderLots}
-                  onChange={(e) => setOrderLots(Math.max(0.01, Number(e.target.value) || 0.01))}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm font-mono text-white"
-                />
-                <div className="grid grid-cols-4 gap-1.5 mt-1.5">
-                  {[0.01, 0.02, 0.05, 0.1].map((l) => (
-                    <button
-                      key={l}
-                      onClick={() => setOrderLots(l)}
-                      className="py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[11px] font-mono text-slate-300"
-                    >
-                      {l}
-                    </button>
-                  ))}
-                </div>
+                {binanceActive && bnSizeUnit === "USD" ? (
+                  <>
+                    <input
+                      type="number"
+                      step="5"
+                      min="5"
+                      max="100000"
+                      value={bnUsdAmount}
+                      onChange={(e) => setBnUsdAmount(Math.max(5, Number(e.target.value) || 10))}
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm font-mono text-white"
+                    />
+                    <div className="text-[10px] font-mono text-slate-400 mt-1 flex justify-between">
+                      <span>≈ {liveBid > 0 ? (bnUsdAmount / liveBid).toFixed(4) : "0.000"} XAU</span>
+                      <span>Margin ({leverageVal}x): ${(bnUsdAmount / Math.max(1, leverageVal)).toFixed(2)}</span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1.5 mt-1.5">
+                      {[20, 50, 100, 250].map((u) => (
+                        <button
+                          key={u}
+                          onClick={() => setBnUsdAmount(u)}
+                          className="py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[11px] font-mono text-slate-300"
+                        >
+                          ${u}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <input
+                      type="number"
+                      step={binanceActive ? "0.001" : "0.01"}
+                      min={binanceActive ? "0.001" : "0.01"}
+                      max="20"
+                      value={orderLots}
+                      onChange={(e) => setOrderLots(Math.max(binanceActive ? 0.001 : 0.01, Number(e.target.value) || 0.01))}
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm font-mono text-white"
+                    />
+                    {binanceActive && (
+                      <div className="text-[10px] font-mono text-slate-400 mt-1 flex justify-between">
+                        <span>Notional: ${(orderLots * liveBid).toFixed(2)}</span>
+                        <span>Margin ({leverageVal}x): ${((orderLots * liveBid) / Math.max(1, leverageVal)).toFixed(2)}</span>
+                      </div>
+                    )}
+                    <div className="grid grid-cols-4 gap-1.5 mt-1.5">
+                      {(binanceActive ? [0.005, 0.01, 0.02, 0.05] : [0.01, 0.02, 0.05, 0.1]).map((l) => (
+                        <button
+                          key={l}
+                          onClick={() => setOrderLots(l)}
+                          className="py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[11px] font-mono text-slate-300"
+                        >
+                          {l}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -1980,15 +2110,15 @@ export default function GoldTradingPortalPage() {
         </div>
       )}
 
-      {/* Binance Sub-Account / Demo Connection Modal */}
+      {/* Binance Sub-Account / Demo Connection & Risk Modal */}
       {showBinanceModal && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-[#0b101b] border border-amber-500/35 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl text-xs">
+          <div className="bg-[#0b101b] border border-amber-500/35 rounded-2xl max-w-lg w-full p-5 space-y-4 shadow-2xl text-xs">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div>
-                <h3 className="text-sm font-bold text-amber-300">Binance Futures (XAUUSDT) Connector</h3>
+                <h3 className="text-sm font-bold text-amber-300">Binance Futures (XAUUSDT) Control Center</h3>
                 <p className="text-[11px] text-slate-400">
-                  Connect an isolated $20 Binance Sub-Account or Demo API key. Encrypted with AES-256-GCM at rest.
+                  100x Leverage • Isolated/Cross Margin • Margin Ratio Guard • Local Demo Toggle
                 </p>
               </div>
               <button onClick={() => setShowBinanceModal(false)} className="text-slate-400 hover:text-white px-2 py-1">
@@ -1996,17 +2126,115 @@ export default function GoldTradingPortalPage() {
               </button>
             </div>
 
-            {binanceInfo?.connected && (
-              <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-emerald-300">
-                    Connected: {binanceInfo.label} ({binanceInfo.isDemo ? "DEMO" : "LIVE"})
-                  </span>
-                  <span className="font-mono text-white font-bold">
-                    ${binanceInfo.snapshot?.balance?.toFixed(2) ?? "0.00"} USDT
-                  </span>
+            {(binanceInfo?.connected || binanceInfo?.hasCredentials) && (
+              <div className="flex gap-2 border-b border-slate-800 pb-2">
+                <button
+                  onClick={() => setBnModalTab("account")}
+                  className={`px-3 py-1.5 rounded-lg font-semibold transition ${
+                    bnModalTab === "account" ? "bg-amber-500 text-slate-950" : "bg-slate-900 text-slate-400"
+                  }`}
+                >
+                  Account &amp; Risk Controls
+                </button>
+                <button
+                  onClick={() => setBnModalTab("connect")}
+                  className={`px-3 py-1.5 rounded-lg font-semibold transition ${
+                    bnModalTab === "connect" ? "bg-amber-500 text-slate-950" : "bg-slate-900 text-slate-400"
+                  }`}
+                >
+                  API Connection
+                </button>
+              </div>
+            )}
+
+            {(binanceInfo?.connected || binanceInfo?.hasCredentials) && bnModalTab === "account" && (
+              <div className="space-y-3">
+                <div className="grid grid-cols-3 gap-2 font-mono">
+                  <div className="p-2.5 rounded-lg bg-slate-900/70 border border-slate-800">
+                    <div className="text-[10px] text-slate-400">Wallet Balance</div>
+                    <div className="text-sm font-bold text-white">${binanceInfo.snapshot?.balance?.toFixed(2) ?? "0.00"}</div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-slate-900/70 border border-slate-800">
+                    <div className="text-[10px] text-slate-400">Margin Ratio</div>
+                    <div className={`text-sm font-bold ${(binanceInfo.snapshot?.marginRatioPct ?? 0) >= bnMaxMarginRatio ? "text-rose-400" : "text-emerald-400"}`}>
+                      {binanceInfo.snapshot?.marginRatioPct ?? 0}% <span className="text-[10px] text-slate-400">/ {bnMaxMarginRatio}%</span>
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-slate-900/70 border border-slate-800">
+                    <div className="text-[10px] text-slate-400">Available Margin</div>
+                    <div className="text-sm font-bold text-sky-300">${binanceInfo.snapshot?.freeMargin?.toFixed(2) ?? "0.00"}</div>
+                  </div>
                 </div>
-                <div className="flex items-center gap-2">
+
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Leverage (Max 100x)</label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="100"
+                      value={bnLeverage}
+                      onChange={(e) => setBnLeverage(Math.max(1, Math.min(100, Number(e.target.value) || 100)))}
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Margin Mode</label>
+                    <select
+                      value={bnMarginType}
+                      onChange={(e) => setBnMarginType(e.target.value as "ISOLATED" | "CROSSED")}
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-white font-mono"
+                    >
+                      <option value="ISOLATED">ISOLATED</option>
+                      <option value="CROSSED">CROSSED</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Max Margin Ratio %</label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min="0.1"
+                      max="50"
+                      value={bnMaxMarginRatio}
+                      onChange={(e) => setBnMaxMarginRatio(Math.max(0.1, Math.min(50, Number(e.target.value) || 0.3)))}
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white font-mono"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  disabled={bnBusy}
+                  onClick={async () => {
+                    setBnBusy(true);
+                    try {
+                      const r = await fetch("/api/gold-portal/binance", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          action: "update_settings",
+                          leverage: bnLeverage,
+                          marginType: bnMarginType,
+                          maxMarginRatioPct: bnMaxMarginRatio,
+                        }),
+                      });
+                      const d = await r.json();
+                      if (d.success) {
+                        showToast("ok", `Saved Binance XAUUSDT: ${bnLeverage}x ${bnMarginType}, Max Margin Ratio ${bnMaxMarginRatio}%`);
+                        refreshPortal(selectedTf);
+                      } else {
+                        showToast("err", d.error || "Failed to update Binance settings");
+                      }
+                    } finally {
+                      setBnBusy(false);
+                    }
+                  }}
+                  className="w-full py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold transition"
+                >
+                  Save Binance Leverage &amp; Margin Guard
+                </button>
+
+                <div className="grid grid-cols-2 gap-2 pt-1">
                   <button
                     disabled={bnBusy}
                     onClick={async () => {
@@ -2019,20 +2247,71 @@ export default function GoldTradingPortalPage() {
                         });
                         const d = await r.json();
                         if (d.success) {
-                          showToast("ok", d.enabled ? "Binance Auto-Execution ENABLED" : "Binance Paused (using Local Demo)");
+                          showToast("ok", d.enabled ? "Binance XAUUSDT Execution ENABLED" : "Switched to Local Demo (Binance Paused)");
                           refreshPortal(selectedTf);
                         }
                       } finally {
                         setBnBusy(false);
                       }
                     }}
-                    className={`flex-1 py-1.5 rounded-lg font-semibold border transition ${
+                    className={`py-2 rounded-lg font-semibold border transition ${
                       binanceInfo.enabled
-                        ? "bg-amber-500/20 border-amber-500/40 text-amber-200"
-                        : "bg-emerald-500/20 border-emerald-500/40 text-emerald-200"
+                        ? "bg-amber-500/15 border-amber-500/40 text-amber-200"
+                        : "bg-emerald-500/15 border-emerald-500/40 text-emerald-200"
                     }`}
                   >
-                    {binanceInfo.enabled ? "Pause Binance Execution" : "Enable Binance Execution"}
+                    {binanceInfo.enabled ? "Pause Live (Use Local Demo)" : "Resume Binance Execution"}
+                  </button>
+                  <button
+                    disabled={bnBusy}
+                    onClick={async () => {
+                      setBnBusy(true);
+                      try {
+                        const r = await fetch("/api/gold-portal/binance", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ action: "cancel_orders" }),
+                        });
+                        const d = await r.json();
+                        if (d.success) {
+                          showToast("ok", "Cancelled all open Binance XAUUSDT orders");
+                          refreshPortal(selectedTf);
+                        }
+                      } finally {
+                        setBnBusy(false);
+                      }
+                    }}
+                    className="py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-semibold"
+                  >
+                    Cancel All Open Orders
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between pt-1 border-t border-slate-800">
+                  <button
+                    disabled={bnBusy}
+                    onClick={async () => {
+                      setBnBusy(true);
+                      try {
+                        const r = await fetch("/api/gold-portal/binance", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ action: "close", closePct: 100 }),
+                        });
+                        const d = await r.json();
+                        if (d.success) {
+                          showToast("ok", "Closed Binance XAUUSDT position");
+                          refreshPortal(selectedTf);
+                        } else {
+                          showToast("err", d.error || "No open position");
+                        }
+                      } finally {
+                        setBnBusy(false);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-rose-500/20 border border-rose-500/40 text-rose-300 font-semibold"
+                  >
+                    Close XAUUSDT Position
                   </button>
                   <button
                     disabled={bnBusy}
@@ -2051,15 +2330,16 @@ export default function GoldTradingPortalPage() {
                         setBnBusy(false);
                       }
                     }}
-                    className="px-3 py-1.5 rounded-lg bg-rose-500/20 border border-rose-500/40 text-rose-300 font-semibold"
+                    className="px-3 py-1.5 rounded-lg bg-slate-900 border border-rose-500/30 text-rose-400 font-semibold"
                   >
-                    Disconnect
+                    Disconnect API
                   </button>
                 </div>
               </div>
             )}
 
-            <div className="space-y-3">
+            {(!(binanceInfo?.connected || binanceInfo?.hasCredentials) || bnModalTab === "connect") && (
+              <div className="space-y-3">
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
@@ -2172,7 +2452,8 @@ export default function GoldTradingPortalPage() {
               >
                 {bnBusy ? "Verifying API..." : "Connect & Verify Binance Futures"}
               </button>
-            </div>
+              </div>
+            )}
           </div>
         </div>
       )}

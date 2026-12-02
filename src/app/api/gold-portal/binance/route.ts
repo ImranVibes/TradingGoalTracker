@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
   amendBinanceGoldSLTP,
+  cancelAllBinanceGoldOrders,
   closeBinanceGoldPosition,
   encryptSecret,
   getBinanceGoldSnapshot,
@@ -9,6 +10,7 @@ import {
   placeBinanceGoldMarketOrder,
   saveGoldBinanceConfig,
   setBinanceGoldLeverage,
+  setBinanceGoldMarginType,
   StoredGoldBinanceConfig,
 } from "@/lib/goldBinance";
 import { notifyGoldTradeOpened } from "@/lib/goldTelegram";
@@ -51,6 +53,8 @@ export async function GET() {
       label: cfg.label,
       symbol: cfg.symbol,
       leverage: cfg.leverage,
+      marginType: cfg.marginType || "ISOLATED",
+      maxMarginRatioPct: cfg.maxMarginRatioPct ?? 0.3,
       apiKeyPreview: maskKey(cfg.apiKey),
       snapshot,
       trades,
@@ -83,11 +87,14 @@ export async function POST(req: NextRequest) {
         isDemo: Boolean(body.isDemo),
         label: String(body.label || (body.isDemo ? "Binance Demo" : "Binance Sub-Account")).slice(0, 40),
         symbol: "XAUUSDT",
-        leverage: Math.max(1, Math.min(125, Number(body.leverage || 50))),
+        leverage: Math.max(1, Math.min(100, Number(body.leverage || 100))),
+        marginType: body.marginType === "CROSSED" ? "CROSSED" : "ISOLATED",
+        maxMarginRatioPct: Math.max(0.1, Math.min(50, Number(body.maxMarginRatioPct ?? 0.3))),
         apiKey,
         encryptedSecret: encryptSecret(apiSecret),
       };
 
+      await setBinanceGoldMarginType(candidate, candidate.marginType!).catch(() => {});
       await setBinanceGoldLeverage(candidate, candidate.leverage).catch(() => {});
       const snapshot = await getBinanceGoldSnapshot(candidate);
       await saveGoldBinanceConfig(candidate);
@@ -99,6 +106,8 @@ export async function POST(req: NextRequest) {
         isDemo: candidate.isDemo,
         label: candidate.label,
         leverage: candidate.leverage,
+        marginType: candidate.marginType,
+        maxMarginRatioPct: candidate.maxMarginRatioPct,
         apiKeyPreview: maskKey(candidate.apiKey),
         snapshot,
       });
@@ -120,6 +129,37 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, enabled: cfg.enabled });
     }
 
+    if (body.action === "update_settings") {
+      if (body.leverage !== undefined) {
+        cfg.leverage = Math.max(1, Math.min(100, Number(body.leverage)));
+        await setBinanceGoldLeverage(cfg, cfg.leverage);
+      }
+      if (body.marginType === "ISOLATED" || body.marginType === "CROSSED") {
+        const nextMargin: "ISOLATED" | "CROSSED" = body.marginType;
+        cfg.marginType = nextMargin;
+        await setBinanceGoldMarginType(cfg, nextMargin);
+      }
+      if (body.maxMarginRatioPct !== undefined) {
+        cfg.maxMarginRatioPct = Math.max(0.1, Math.min(50, Number(body.maxMarginRatioPct)));
+      }
+      if (body.label !== undefined) {
+        cfg.label = String(body.label).slice(0, 40);
+      }
+      await saveGoldBinanceConfig(cfg);
+      return NextResponse.json({
+        success: true,
+        leverage: cfg.leverage,
+        marginType: cfg.marginType,
+        maxMarginRatioPct: cfg.maxMarginRatioPct,
+        label: cfg.label,
+      });
+    }
+
+    if (body.action === "cancel_orders") {
+      await cancelAllBinanceGoldOrders(cfg);
+      return NextResponse.json({ success: true });
+    }
+
     if (body.action === "order") {
       const side = body.side === "SELL" ? "SELL" : "BUY";
       const snap = await getBinanceGoldSnapshot(cfg);
@@ -129,14 +169,18 @@ export async function POST(req: NextRequest) {
       const slPrice = slDist ? (side === "BUY" ? mid - slDist : mid + slDist) : undefined;
       const tpPrice = tpDist ? (side === "BUY" ? mid + tpDist : mid - tpDist) : undefined;
 
-      // Support either explicit qtyOz or risk-based sizing from equity
+      const usdAmount = body.usdAmount ? Number(body.usdAmount) : undefined;
       const qtyOz = body.qtyOz
         ? Number(body.qtyOz)
-        : Math.max(0.001, Number(((snap.equity * 0.02) / Math.max(1, slDist || 5)).toFixed(3)));
+        : !usdAmount
+        ? Math.max(0.001, Number(((snap.equity * 0.02) / Math.max(1, slDist || 5)).toFixed(3)))
+        : undefined;
 
       const { quantity } = await placeBinanceGoldMarketOrder(cfg, {
         side,
         qtyOz,
+        usdAmount,
+        midPrice: mid,
         stopLossPrice: slPrice,
         takeProfitPrice: tpPrice,
       });

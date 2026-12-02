@@ -9,6 +9,8 @@ export interface StoredGoldBinanceConfig {
   label: string;
   symbol: string;
   leverage: number;
+  marginType?: "ISOLATED" | "CROSSED";
+  maxMarginRatioPct?: number; // e.g. 0.3% of whole capital
   apiKey: string;
   encryptedSecret: string;
 }
@@ -21,6 +23,8 @@ export interface BinanceGoldPosition {
   lots: number;
   entryPrice: number;
   markPrice: number;
+  liquidationPrice?: number;
+  marginType?: string;
   unrealizedPnl: number;
   stopLoss?: number;
   takeProfit?: number;
@@ -32,7 +36,11 @@ export interface BinanceGoldSnapshot {
   equity: number;
   unrealizedPnl: number;
   marginUsed: number;
+  maintMargin: number;
+  marginRatioPct: number;
+  marginUsagePct: number;
   freeMargin: number;
+  openOrdersCount: number;
   positions: BinanceGoldPosition[];
   spot: {
     bid: number;
@@ -152,7 +160,28 @@ function roundToStep(val: number, step: number): number {
 export async function setBinanceGoldLeverage(cfg: StoredGoldBinanceConfig, leverage: number): Promise<void> {
   await signedRequest(cfg, "POST", "/fapi/v1/leverage", {
     symbol: cfg.symbol || "XAUUSDT",
-    leverage: Math.max(1, Math.min(125, Math.round(leverage))),
+    leverage: Math.max(1, Math.min(100, Math.round(leverage))),
+  });
+}
+
+export async function setBinanceGoldMarginType(
+  cfg: StoredGoldBinanceConfig,
+  marginType: "ISOLATED" | "CROSSED"
+): Promise<void> {
+  try {
+    await signedRequest(cfg, "POST", "/fapi/v1/marginType", {
+      symbol: cfg.symbol || "XAUUSDT",
+      marginType,
+    });
+  } catch (err: any) {
+    // Binance returns -4046 when already on that margin type
+    if (!String(err?.message || "").includes("-4046")) throw err;
+  }
+}
+
+export async function cancelAllBinanceGoldOrders(cfg: StoredGoldBinanceConfig): Promise<void> {
+  await signedRequest(cfg, "DELETE", "/fapi/v1/allOpenOrders", {
+    symbol: cfg.symbol || "XAUUSDT",
   });
 }
 
@@ -175,6 +204,9 @@ export async function getBinanceGoldSnapshot(cfg: StoredGoldBinanceConfig): Prom
   const unrealizedPnl = Number(account.totalUnrealizedProfit || 0);
   const equity = Number(account.totalMarginBalance || balance + unrealizedPnl);
   const marginUsed = Number(account.totalInitialMargin || 0);
+  const maintMargin = Number(account.totalMaintMargin || 0);
+  const marginRatioPct = equity > 0 ? Number(((maintMargin / equity) * 100).toFixed(2)) : 0;
+  const marginUsagePct = equity > 0 ? Number(((marginUsed / equity) * 100).toFixed(2)) : 0;
   const freeMargin = Number(account.availableBalance || Math.max(0, equity - marginUsed));
 
   const slOrder = (openOrders || []).find((o: any) => o.type === "STOP_MARKET" || o.type === "STOP");
@@ -193,6 +225,8 @@ export async function getBinanceGoldSnapshot(cfg: StoredGoldBinanceConfig): Prom
         lots: Number(qty.toFixed(3)),
         entryPrice: Number(Number(p.entryPrice || 0).toFixed(2)),
         markPrice: Number(Number(p.markPrice || mid).toFixed(2)),
+        liquidationPrice: Number(Number(p.liquidationPrice || 0).toFixed(2)) || undefined,
+        marginType: String(p.marginType || cfg.marginType || "ISOLATED").toUpperCase(),
         unrealizedPnl: Number(Number(p.unRealizedProfit || 0).toFixed(2)),
         stopLoss: slOrder ? Number(slOrder.stopPrice) : undefined,
         takeProfit: tpOrder ? Number(tpOrder.stopPrice) : undefined,
@@ -205,7 +239,11 @@ export async function getBinanceGoldSnapshot(cfg: StoredGoldBinanceConfig): Prom
     equity: Number(equity.toFixed(2)),
     unrealizedPnl: Number(unrealizedPnl.toFixed(2)),
     marginUsed: Number(marginUsed.toFixed(2)),
+    maintMargin: Number(maintMargin.toFixed(2)),
+    marginRatioPct,
+    marginUsagePct,
     freeMargin: Number(freeMargin.toFixed(2)),
+    openOrdersCount: (openOrders || []).length,
     positions,
     spot: { bid, ask, mid, spread },
   };
@@ -215,14 +253,20 @@ export async function placeBinanceGoldMarketOrder(
   cfg: StoredGoldBinanceConfig,
   params: {
     side: "BUY" | "SELL";
-    qtyOz: number;
+    qtyOz?: number;
+    usdAmount?: number;
+    midPrice?: number;
     stopLossPrice?: number;
     takeProfitPrice?: number;
   }
 ) {
   const symbol = cfg.symbol || "XAUUSDT";
   const meta = await getSymbolPrecision(cfg.isDemo, symbol);
-  const quantity = Math.max(meta.minQty, roundToStep(params.qtyOz, meta.stepSize));
+  const rawOz =
+    params.usdAmount && params.usdAmount > 0 && params.midPrice && params.midPrice > 0
+      ? params.usdAmount / params.midPrice
+      : params.qtyOz || meta.minQty;
+  const quantity = Math.max(meta.minQty, roundToStep(rawOz, meta.stepSize));
 
   const order = await signedRequest(cfg, "POST", "/fapi/v1/order", {
     symbol,

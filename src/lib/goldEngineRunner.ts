@@ -378,7 +378,15 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
           blockReason = `Cooldown active (${config.cooldownMinutes}m)`;
         else if (config.skipIfMinLotExceedsRisk && minLotRiskUsd > maxAllowedRiskUsd)
           blockReason = `Min size risk ($${minLotRiskUsd.toFixed(2)}) exceeds max risk cap`;
-        else if (!isCTraderLive && !isBinanceLive) {
+        else if (
+          isBinanceLive &&
+          binanceSnap &&
+          binanceCfg &&
+          (binanceCfg.maxMarginRatioPct ?? 0.3) > 0 &&
+          binanceSnap.marginRatioPct >= (binanceCfg.maxMarginRatioPct ?? 0.3)
+        ) {
+          blockReason = `Binance Margin Ratio (${binanceSnap.marginRatioPct}%) >= cap (${binanceCfg.maxMarginRatioPct ?? 0.3}%)`;
+        } else if (!isCTraderLive && !isBinanceLive) {
           if (demoPreMetrics.dailyPnl <= -(localDemo.balance * (config.maxDailyLossPct / 100))) {
             blockReason = `Daily loss limit (${config.maxDailyLossPct}%) reached`;
           } else if (demoPreMetrics.drawdownPct >= localDemo.settings.maxDrawdownPct) {
@@ -575,9 +583,13 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       },
       binance: {
         connected: isBinanceLive,
+        hasCredentials: Boolean(binanceCfg?.apiKey),
         enabled: Boolean(binanceCfg?.enabled),
         isDemo: Boolean(binanceCfg?.isDemo),
         label: binanceCfg?.label || "Binance Sub-Account",
+        leverage: binanceCfg?.leverage ?? 100,
+        marginType: binanceCfg?.marginType || "ISOLATED",
+        maxMarginRatioPct: binanceCfg?.maxMarginRatioPct ?? 0.3,
         snapshot: binanceSnap,
       },
       telemetry: {
