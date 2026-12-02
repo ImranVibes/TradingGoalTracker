@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -29,7 +29,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { playGoldSound, triggerBrowserNotification } from "@/lib/goldSound";
+import { announceGoldOrder, playGoldSound, speakGoldEvent, triggerBrowserNotification } from "@/lib/goldSound";
 import { GoldLiveChart } from "@/components/gold-portal/GoldLiveChart";
 import { GoldBottomDock, DockTabId } from "@/components/gold-portal/GoldBottomDock";
 import { InfoTooltip } from "@/components/gold-portal/InfoTooltip";
@@ -161,6 +161,22 @@ export default function GoldTradingPortalPage() {
     } catch {}
   }, []);
 
+  const prevPositionsRef = useRef<Map<string, "BUY" | "SELL"> | null>(null);
+  const announcedEventsRef = useRef<Map<string, number>>(new Map());
+
+  const triggerOrderVoice = useCallback(
+    (action: "placed" | "closed", side: "BUY" | "SELL", dedupeKey?: string) => {
+      const now = Date.now();
+      if (dedupeKey) {
+        const last = announcedEventsRef.current.get(dedupeKey);
+        if (last && now - last < 15000) return;
+        announcedEventsRef.current.set(dedupeKey, now);
+      }
+      announceGoldOrder(action, side, soundEnabled);
+    },
+    [soundEnabled]
+  );
+
   const showToast = useCallback((type: "ok" | "err", text: string) => {
     setToast({ type, text });
     setTimeout(() => setToast(null), 5000);
@@ -285,7 +301,8 @@ export default function GoldTradingPortalPage() {
         if (e.auditLog) setAuditLog(e.auditLog);
         if (e.autoActionMsg) {
           showToast("ok", e.autoActionMsg);
-          playGoldSound("open", soundEnabled);
+          const autoSide: "BUY" | "SELL" = /\bSELL\b/i.test(e.autoActionMsg) ? "SELL" : "BUY";
+          triggerOrderVoice("placed", autoSide, `auto_${e.autoActionMsg}`);
           triggerBrowserNotification("Gold Portal Auto-Trade", e.autoActionMsg);
         }
       }
@@ -467,7 +484,7 @@ export default function GoldTradingPortalPage() {
         if (data.success) {
           const msg = `${side} ${lots} lots XAUUSD (cTrader) submitted!`;
           showToast("ok", msg);
-          playGoldSound("open", soundEnabled);
+          triggerOrderVoice("placed", side, `manual_open_${side}`);
           triggerBrowserNotification("Trade Executed", msg);
           refreshPortal(selectedTf);
         } else {
@@ -492,7 +509,7 @@ export default function GoldTradingPortalPage() {
         if (data.success) {
           const msg = `${side} ${data.quantity} oz XAUUSDT filled on ${binanceInfo.label}!`;
           showToast("ok", msg);
-          playGoldSound("open", soundEnabled);
+          triggerOrderVoice("placed", side, `manual_open_${side}`);
           triggerBrowserNotification("Binance Order Filled", msg);
           refreshPortal(selectedTf);
         } else {
@@ -540,7 +557,7 @@ export default function GoldTradingPortalPage() {
             ? `Placed ${orderType} ${side} ${lots} lots @ $${triggerPrice || liveBid} (Local Demo)`
             : `${side} ${lots} lots XAUUSD filled on Local Demo!`;
           showToast("ok", msg);
-          playGoldSound("open", soundEnabled);
+          triggerOrderVoice("placed", side, `manual_open_${side}`);
           triggerBrowserNotification("Trade Placed", msg);
           refreshPortal(selectedTf);
         } else {
@@ -568,6 +585,7 @@ export default function GoldTradingPortalPage() {
         const data = await res.json();
         if (data.success) {
           showToast("ok", `Closed position #${pos.positionId}`);
+          triggerOrderVoice("closed", pos.side, `closed_${pos.positionId}`);
           refreshPortal(selectedTf);
         } else {
           showToast("err", data.error || "Failed to close position");
@@ -581,6 +599,7 @@ export default function GoldTradingPortalPage() {
         const data = await res.json();
         if (data.success) {
           showToast("ok", `Closed ${closePct}% of Binance XAUUSDT position`);
+          triggerOrderVoice("closed", pos.side, `closed_${pos.positionId}`);
           refreshPortal(selectedTf);
         } else {
           showToast("err", data.error || "Failed to close Binance position");
@@ -598,6 +617,7 @@ export default function GoldTradingPortalPage() {
         const data = await res.json();
         if (data.success) {
           showToast("ok", `Closed ${closePct}% of #${pos.positionId} (Local Demo)`);
+          triggerOrderVoice("closed", pos.side, `closed_${pos.positionId}`);
           refreshPortal(selectedTf);
         }
       }
@@ -703,6 +723,29 @@ export default function GoldTradingPortalPage() {
     : connected
     ? snapshot?.positions || []
     : localDemo?.metrics?.positions || [];
+
+  useEffect(() => {
+    const currentMap = new Map<string, "BUY" | "SELL">();
+    for (const p of positions) {
+      currentMap.set(String(p.positionId), p.side);
+    }
+    if (prevPositionsRef.current === null) {
+      prevPositionsRef.current = currentMap;
+      return;
+    }
+    const prev = prevPositionsRef.current;
+    for (const [id, side] of currentMap.entries()) {
+      if (!prev.has(id)) {
+        triggerOrderVoice("placed", side, `manual_open_${side}`);
+      }
+    }
+    for (const [id, side] of prev.entries()) {
+      if (!currentMap.has(id)) {
+        triggerOrderVoice("closed", side, `closed_${id}`);
+      }
+    }
+    prevPositionsRef.current = currentMap;
+  }, [positions, triggerOrderVoice]);
   const totalUnrealized = positions.reduce((s, p) => s + p.unrealizedPnl, 0);
   const estRiskUsd = Number((orderLots * slDistance * 100).toFixed(2));
   const estRewardUsd = Number((orderLots * tpDistance * 100).toFixed(2));
@@ -919,7 +962,10 @@ export default function GoldTradingPortalPage() {
               try {
                 localStorage.setItem("gold_portal_sound", String(next));
               } catch {}
-              if (next) playGoldSound("signal", true);
+              if (next) {
+                playGoldSound("signal", true);
+                speakGoldEvent("Voice alerts enabled", true);
+              }
             }}
             className={`p-1.5 rounded-lg border transition ${
               soundEnabled

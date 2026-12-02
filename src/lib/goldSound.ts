@@ -10,7 +10,7 @@ export function playGoldSound(type: GoldSoundType, enabled = true): void {
     const ctx = new AudioCtx();
     const now = ctx.currentTime;
 
-    const playTone = (freq: number, start: number, duration: number, wave: OscillatorType = "sine", vol = 0.12) => {
+    const playTone = (freq: number, start: number, duration: number, wave: OscillatorType = "sine", vol = 0.42) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = wave;
@@ -26,18 +26,18 @@ export function playGoldSound(type: GoldSoundType, enabled = true): void {
 
     if (type === "open") {
       // Crisp ascending confirmation chime
-      playTone(587.33, now, 0.12, "triangle", 0.14); // D5
-      playTone(880.0, now + 0.1, 0.22, "triangle", 0.14); // A5
+      playTone(587.33, now, 0.12, "triangle", 0.45); // D5
+      playTone(880.0, now + 0.1, 0.22, "triangle", 0.45); // A5
     } else if (type === "close") {
       // Double soft bell
-      playTone(783.99, now, 0.12, "sine", 0.13); // G5
-      playTone(1046.5, now + 0.11, 0.24, "sine", 0.13); // C6
+      playTone(783.99, now, 0.12, "sine", 0.42); // G5
+      playTone(1046.5, now + 0.11, 0.24, "sine", 0.42); // C6
     } else if (type === "signal") {
-      playTone(659.25, now, 0.14, "sine", 0.09); // E5
+      playTone(659.25, now, 0.14, "sine", 0.3); // E5
     } else {
       // Alert / Kill
-      playTone(330, now, 0.18, "sawtooth", 0.08);
-      playTone(261.63, now + 0.15, 0.25, "sawtooth", 0.08);
+      playTone(330, now, 0.18, "sawtooth", 0.3);
+      playTone(261.63, now + 0.15, 0.25, "sawtooth", 0.3);
     }
 
     setTimeout(() => {
@@ -46,6 +46,39 @@ export function playGoldSound(type: GoldSoundType, enabled = true): void {
       } catch {}
     }, 800);
   } catch {}
+}
+
+export function speakGoldEvent(text: string, enabled = true): void {
+  if (!enabled || typeof window === "undefined" || !("speechSynthesis" in window)) return;
+  try {
+    const synth = window.speechSynthesis;
+    synth.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = "en-US";
+    utterance.volume = 1.0;
+    utterance.rate = 1.05;
+    utterance.pitch = 1.0;
+    const voices = synth.getVoices();
+    const preferred =
+      voices.find((v) => v.lang.startsWith("en") && /natural|google|microsoft|aria|jenny|guy/i.test(v.name)) ||
+      voices.find((v) => v.lang.startsWith("en"));
+    if (preferred) utterance.voice = preferred;
+    synth.speak(utterance);
+  } catch {}
+}
+
+export function announceGoldOrder(
+  action: "placed" | "closed",
+  side: "BUY" | "SELL",
+  enabled = true
+): void {
+  if (!enabled || typeof window === "undefined") return;
+  playGoldSound(action === "placed" ? "open" : "close", enabled);
+  const label = side === "BUY" ? "Buy" : "Sell";
+  const phrase = `${label} order ${action}`;
+  setTimeout(() => {
+    speakGoldEvent(phrase, enabled);
+  }, 180);
 }
 
 export function triggerBrowserNotification(title: string, body: string): void {
