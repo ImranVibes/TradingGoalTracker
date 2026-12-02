@@ -36,6 +36,8 @@ import {
   Type,
   Undo2,
   Trash2,
+  Lock,
+  Unlock,
 } from "lucide-react";
 
 class ChartZonesRenderer implements ISeriesPrimitivePaneRenderer {
@@ -201,10 +203,12 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
   const [drawings, setDrawings] = useState<ChartDrawing[]>([]);
   const [pendingPoint, setPendingPoint] = useState<{ time: number; price: number } | null>(null);
   const [svgTick, setSvgTick] = useState(0);
+  const [lockLevels, setLockLevels] = useState(false);
   const [dragLevel, setDragLevel] = useState<{
     pos: CTraderPosition;
     field: "TP" | "SL";
     price: number;
+    invalid?: boolean;
   } | null>(null);
   const zonesPrimitiveRef = useRef<ChartZonesPrimitive>(new ChartZonesPrimitive());
   const drawingsCountRef = useRef(0);
@@ -773,6 +777,21 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5">
+          {positions.length > 0 && onAmendPosition && (
+            <button
+              type="button"
+              onClick={() => setLockLevels((v) => !v)}
+              className={`px-2 py-1 rounded-md text-[11px] font-medium flex items-center gap-1 border transition-colors ${
+                lockLevels
+                  ? "bg-amber-500/20 border-amber-500/50 text-amber-300"
+                  : "bg-slate-800/70 border-slate-700/70 text-slate-300 hover:text-white"
+              }`}
+              title={lockLevels ? "TP/SL handles locked (click to unlock dragging)" : "Lock TP/SL handles while zooming"}
+            >
+              {lockLevels ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+              <span>{lockLevels ? "TP/SL Locked" : "TP/SL Drag"}</span>
+            </button>
+          )}
           {drawings.length > 0 && (
             <>
               <button
@@ -812,30 +831,74 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
                   : pos.stopLoss;
 
               const startDrag = (field: "TP" | "SL", initPrice: number) => (e: React.PointerEvent) => {
-                if (!onAmendPosition || !containerRef.current || !candleSeriesRef.current) return;
+                if (lockLevels || !onAmendPosition || !containerRef.current || !candleSeriesRef.current) return;
+                if (e.pointerType === "mouse" && e.button !== 0) return;
                 e.preventDefault();
                 e.stopPropagation();
-                chartRef.current?.applyOptions({ handleScroll: false, handleScale: false });
+
+                const startY = e.clientY;
+                const liveMarkPrice =
+                  candles[candles.length - 1]?.close ??
+                  pos.currentPrice ??
+                  pos.entryPrice;
+
+                const checkInvalid = (candidate: number): boolean => {
+                  if (!liveMarkPrice || !Number.isFinite(liveMarkPrice)) return false;
+                  const minGap = 0.5;
+                  if (pos.side === "BUY") {
+                    return field === "SL"
+                      ? candidate >= liveMarkPrice - minGap
+                      : candidate <= liveMarkPrice + minGap;
+                  }
+                  return field === "SL"
+                    ? candidate <= liveMarkPrice + minGap
+                    : candidate >= liveMarkPrice - minGap;
+                };
+
+                let hasMoved = false;
                 let latestPrice = initPrice;
-                setDragLevel({ pos, field, price: initPrice });
+                let latestInvalid = false;
+
+                const cleanup = () => {
+                  window.removeEventListener("pointermove", onMove);
+                  window.removeEventListener("pointerup", onUp);
+                  window.removeEventListener("pointercancel", onCancel);
+                  window.removeEventListener("keydown", onKeyDown);
+                  chartRef.current?.applyOptions({ handleScroll: true, handleScale: true });
+                  setDragLevel(null);
+                };
+
+                const onCancel = () => {
+                  cleanup();
+                };
+
+                const onKeyDown = (kev: KeyboardEvent) => {
+                  if (kev.key === "Escape") {
+                    cleanup();
+                  }
+                };
 
                 const onMove = (ev: PointerEvent) => {
                   if (!containerRef.current || !candleSeriesRef.current) return;
+                  if (!hasMoved) {
+                    if (Math.abs(ev.clientY - startY) < 6) return;
+                    hasMoved = true;
+                    chartRef.current?.applyOptions({ handleScroll: false, handleScale: false });
+                  }
                   const rect = containerRef.current.getBoundingClientRect();
                   const relY = Math.max(4, Math.min(rect.height - 4, ev.clientY - rect.top));
                   const p = candleSeriesRef.current.coordinateToPrice(relY);
                   if (p !== null && Number.isFinite(p)) {
                     latestPrice = Number(p.toFixed(2));
-                    setDragLevel({ pos, field, price: latestPrice });
+                    latestInvalid = checkInvalid(latestPrice);
+                    setDragLevel({ pos, field, price: latestPrice, invalid: latestInvalid });
                   }
                 };
 
                 const onUp = () => {
-                  window.removeEventListener("pointermove", onMove);
-                  window.removeEventListener("pointerup", onUp);
-                  chartRef.current?.applyOptions({ handleScroll: true, handleScale: true });
-                  setDragLevel(null);
-                  if (latestPrice !== initPrice) {
+                  const committed = hasMoved && !latestInvalid && latestPrice !== initPrice;
+                  cleanup();
+                  if (committed) {
                     onAmendPosition(
                       pos,
                       field === "SL" ? latestPrice : pos.stopLoss,
@@ -846,6 +909,8 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
 
                 window.addEventListener("pointermove", onMove);
                 window.addEventListener("pointerup", onUp);
+                window.addEventListener("pointercancel", onCancel);
+                window.addEventListener("keydown", onKeyDown);
               };
 
               const renderHandle = (field: "TP" | "SL", priceVal: number | undefined) => {
@@ -883,20 +948,32 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
                     <button
                       type="button"
                       onPointerDown={startDrag(field, priceVal)}
-                      title={`Drag up/down to move ${field} for #${pos.positionId}`}
-                      className={`ml-auto pointer-events-auto cursor-ns-resize px-2 py-0.5 rounded-md text-[10px] font-mono font-bold shadow-lg border flex items-center gap-1 transition-colors ${
-                        isTp
+                      title={
+                        lockLevels
+                          ? "TP/SL handles are locked (click TP/SL Locked in toolbar to unlock)"
+                          : `Drag up/down to move ${field} for #${pos.positionId} (Esc cancels)`
+                      }
+                      className={`ml-auto pointer-events-auto px-2 py-0.5 rounded-md text-[10px] font-mono font-bold shadow-lg border flex items-center gap-1 transition-colors ${
+                        lockLevels ? "cursor-default opacity-80" : "cursor-ns-resize"
+                      } ${
+                        isDragging && dragLevel?.invalid
+                          ? "bg-amber-950/95 border-amber-400 text-amber-200"
+                          : isTp
                           ? "bg-emerald-950/90 border-emerald-400/70 text-emerald-200 hover:bg-emerald-900"
                           : "bg-rose-950/90 border-rose-400/70 text-rose-200 hover:bg-rose-900"
                       }`}
                     >
                       <span>{field} ${priceVal.toFixed(2)}</span>
-                      {isDragging && (
-                        <span className="text-[9px] opacity-90">
-                          ({diffUsd >= 0 ? "+" : ""}${diffUsd})
-                        </span>
+                      {isDragging && dragLevel?.invalid ? (
+                        <span className="text-[9px] text-amber-300">Crosses Market</span>
+                      ) : (
+                        isDragging && (
+                          <span className="text-[9px] opacity-90">
+                            ({diffUsd >= 0 ? "+" : ""}${diffUsd})
+                          </span>
+                        )
                       )}
-                      <span className="opacity-70">⇅</span>
+                      <span className="opacity-70">{lockLevels ? "🔒" : "⇅"}</span>
                     </button>
                   </div>
                 );
