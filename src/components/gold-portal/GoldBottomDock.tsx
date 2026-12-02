@@ -1533,6 +1533,30 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                       </tbody>
                     </table>
                   </div>
+
+                  {Array.isArray(seasonalityReport.regimes) && seasonalityReport.regimes.length > 0 && (
+                    <div className="pt-2 space-y-2 border-t border-slate-800/80">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+                        Environment-Conditioned Daily Odds (Real Edge Beyond 50/50 Weekdays)
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 font-mono text-[11px]">
+                        {seasonalityReport.regimes.map((rg: any) => (
+                          <div key={rg.id} className="p-2.5 rounded-lg bg-slate-950/75 border border-slate-800 space-y-1">
+                            <div className="font-sans font-semibold text-white text-xs">{rg.label}</div>
+                            <div className="flex items-center justify-between">
+                              <span className="text-slate-400">{rg.totalDays} days</span>
+                              <span>
+                                <strong className="text-emerald-400">{rg.upPct}% Up</strong>
+                                <span className="text-slate-500"> / </span>
+                                <strong className="text-rose-400">{rg.downPct}% Down</strong>
+                              </span>
+                            </div>
+                            <div className="text-[10px] font-sans text-amber-300/90">{rg.insight}</div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </>
               )}
             </div>

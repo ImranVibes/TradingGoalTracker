@@ -2017,8 +2017,8 @@ export default function GoldTradingPortalPage() {
                     },
                     {
                       key: "dayOfWeekBiasEnabled",
-                      label: "Weekday Seasonality Bias (Mon–Fri Daily History)",
-                      tip: "ON = favors trades aligned with historical Mon–Fri daily candle direction (e.g., selling more on bearish Fridays) and reduces counter-bias trades.",
+                      label: "Environment & Weekday Bias (EMA50 / PDH-PDL / Macro)",
+                      tip: "ON = combines Daily EMA50 trend regime, PDH/PDL exhaustion, DXY/US10Y macro, Asian range TP adaptation, and Sat/Sun market-off guard.",
                     },
                     {
                       key: "postNewsCooldownEnabled",

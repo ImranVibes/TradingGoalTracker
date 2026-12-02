@@ -362,7 +362,12 @@ export function getCurrentTradingSession(): {
   session: "ASIAN" | "LONDON" | "NY_OVERLAP" | "NEW_YORK" | "OFF_HOURS";
   label: string;
 } {
-  const hourUtc = new Date().getUTCHours();
+  const now = new Date();
+  const dow = now.getUTCDay();
+  const hourUtc = now.getUTCHours();
+  if (dow === 6 || (dow === 0 && hourUtc < 23) || (dow === 5 && hourUtc >= 21)) {
+    return { session: "OFF_HOURS", label: "Weekend (Gold Closed / Thin Liquidity)" };
+  }
   if (hourUtc >= 12 && hourUtc < 16) return { session: "NY_OVERLAP", label: "London / NY Overlap" };
   if (hourUtc >= 7 && hourUtc < 12) return { session: "LONDON", label: "London Session" };
   if (hourUtc >= 16 && hourUtc < 21) return { session: "NEW_YORK", label: "New York Session" };
@@ -570,6 +575,27 @@ export function analyzeGoldSignals(params: {
       : "BEARISH";
   }
 
+  // Daily Environment Context (Daily EMA50, Prior-Day Expansion, Avg Daily Range)
+  let d1Ema50: number | null = null;
+  let prevDayWasBigExpansion = false;
+  let prevDayDir: "UP" | "DOWN" | null = null;
+  if (params.d1Candles && params.d1Candles.length >= 25) {
+    const d1Closes = params.d1Candles.map((c) => c.close);
+    const d1EmaArr = calcEMA(d1Closes, Math.min(50, d1Closes.length));
+    d1Ema50 = d1EmaArr[d1EmaArr.length - 1] ?? null;
+    const prevDay = params.d1Candles[params.d1Candles.length - 2];
+    if (prevDay) {
+      prevDayDir = prevDay.close >= prevDay.open ? "UP" : "DOWN";
+      const d1Slice = params.d1Candles.slice(-22, -2);
+      if (d1Slice.length >= 10) {
+        const avgD1Range = d1Slice.reduce((s, c) => s + Math.max(0, c.high - c.low), 0) / d1Slice.length;
+        if (avgD1Range > 0 && prevDay.high - prevDay.low > avgD1Range * 1.5) {
+          prevDayWasBigExpansion = true;
+        }
+      }
+    }
+  }
+
   const rawCandidates: GoldSignal[] = [];
 
   const addCandidate = (
@@ -587,8 +613,11 @@ export function analyzeGoldSignals(params: {
 
     if (filterChop) {
       const candleDate = new Date(cLast.time * 1000);
+      const candleDow = candleDate.getUTCDay();
       const candleHr = candleDate.getUTCHours();
       const candleMin = candleDate.getUTCMinutes();
+      // 0. Skip weekend thin-liquidity crypto-gold hours (Sat, Sun < 23:00 UTC, Fri >= 21:00 UTC)
+      if (candleDow === 6 || (candleDow === 0 && candleHr < 23) || (candleDow === 5 && candleHr >= 21)) return;
       // 1. Skip dead sideways chop (ADX < 20) & weak volume (< 1.15x)
       if (adxEff < 20 || volRatio < minVolGate) return;
       // 2. Skip low-liquidity Rollover (21:00-00:00 UTC)
@@ -655,14 +684,43 @@ export function analyzeGoldSignals(params: {
     }
 
     let weekdayTag = "";
-    if (config.dayOfWeekBiasEnabled !== false && params.weekdayStats && params.weekdayStats.length > 0) {
-      const dow = new Date(cLast.time * 1000).getUTCDay();
-      const dayStat = params.weekdayStats.find((w) => w.dayIndex === dow);
-      const delta = getWeekdayBiasConfidenceDelta(dayStat, side);
-      if (delta !== 0 && dayStat) {
-        conf += delta;
-        const domPct = dayStat.bias === "BULLISH" ? dayStat.upPct : dayStat.downPct;
-        weekdayTag = ` • ${dayStat.dayName} ${dayStat.bias} (${domPct}%) ${delta > 0 ? `+${delta}` : delta}conf`;
+    if (config.dayOfWeekBiasEnabled !== false) {
+      // Method 1: Daily EMA 50 Trend Regime Conditioning
+      if (d1Ema50 !== null) {
+        if (livePrice > d1Ema50) {
+          conf += side === "BUY" ? 5 : -6;
+        } else {
+          conf += side === "SELL" ? 5 : -6;
+        }
+      }
+      // Method 2: PDH / PDL Exhaustion & Post-Expansion Guard
+      if (prevDayWasBigExpansion && prevDayDir) {
+        if ((prevDayDir === "UP" && side === "BUY") || (prevDayDir === "DOWN" && side === "SELL")) {
+          conf -= 8;
+        }
+      }
+      if (pdh !== null && side === "BUY" && livePrice >= pdh - atr * 0.4 && livePrice <= pdh + atr * 0.25 && !isMeanRevert) {
+        conf -= 8;
+      }
+      if (pdl !== null && side === "SELL" && livePrice <= pdl + atr * 0.4 && livePrice >= pdl - atr * 0.25 && !isMeanRevert) {
+        conf -= 8;
+      }
+      // Method 3: Macro DXY + US10Y Environment Confirmation
+      if (dxyChg > 0.2 && us10yChg > 0.4) {
+        conf += side === "SELL" ? 5 : -8;
+      } else if (dxyChg < -0.2 && us10yChg < -0.4) {
+        conf += side === "BUY" ? 5 : -8;
+      }
+      // Method 4: Weekday Seasonality Tie-Breaker (when >= 56% historical skew exists)
+      if (params.weekdayStats && params.weekdayStats.length > 0) {
+        const dow = new Date(cLast.time * 1000).getUTCDay();
+        const dayStat = params.weekdayStats.find((w) => w.dayIndex === dow);
+        const delta = getWeekdayBiasConfidenceDelta(dayStat, side);
+        if (delta !== 0 && dayStat) {
+          conf += delta;
+          const domPct = dayStat.bias === "BULLISH" ? dayStat.upPct : dayStat.downPct;
+          weekdayTag = ` • ${dayStat.dayName} ${dayStat.bias} (${domPct}%) ${delta > 0 ? `+${delta}` : delta}conf`;
+        }
       }
     }
 
@@ -703,6 +761,9 @@ export function analyzeGoldSignals(params: {
       adaptiveRr = Math.min(config.defaultRrRatio, 1.65);
     } else if (conf >= 82) {
       adaptiveRr = Math.max(config.defaultRrRatio, 2.25);
+    }
+    if (sessionInfo.session === "ASIAN") {
+      adaptiveRr = Math.min(adaptiveRr, 1.85);
     }
 
     const tp1Zone = rawTargets.find((d) => d >= slDistance * 0.75 && d <= slDistance * 1.35);

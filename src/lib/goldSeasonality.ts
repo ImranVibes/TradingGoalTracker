@@ -18,6 +18,19 @@ export interface WeekdayStat {
   recommendation: string;
 }
 
+export interface EnvironmentRegimeStat {
+  id: string;
+  label: string;
+  totalDays: number;
+  upDays: number;
+  downDays: number;
+  upPct: number;
+  downPct: number;
+  avgReturnPct: number;
+  bias: WeekdayBias;
+  insight: string;
+}
+
 export interface GoldDailySeasonalityReport {
   source: string;
   totalBars: number;
@@ -30,6 +43,7 @@ export interface GoldDailySeasonalityReport {
   bestDay: string;
   worstDay: string;
   weekdays: WeekdayStat[];
+  regimes: EnvironmentRegimeStat[];
   fetchedAt: number;
 }
 
@@ -125,6 +139,113 @@ export function analyzeDailyGoldSeasonality(
   const toDate =
     candles.length > 0 ? new Date(candles[candles.length - 1].time * 1000).toISOString().slice(0, 10) : "";
 
+  // Environment-Conditioned Regime Analysis (Trend EMA50, Prior-Day Direction, Expansion Day)
+  const monFriCandles = candles.filter((c) => {
+    if (!c || c.open <= 0 || c.close <= 0) return false;
+    const dow = new Date(c.time * 1000).getUTCDay();
+    return dow >= 1 && dow <= 5;
+  });
+
+  const makeRegime = (
+    id: string,
+    label: string,
+    items: GoldCandle[],
+    insightFn: (upPct: number, downPct: number) => string
+  ): EnvironmentRegimeStat => {
+    let up = 0;
+    let down = 0;
+    let sumRet = 0;
+    for (const c of items) {
+      if (c.close > c.open) up++;
+      else if (c.close < c.open) down++;
+      sumRet += ((c.close - c.open) / c.open) * 100;
+    }
+    const dirTotal = Math.max(1, up + down);
+    const upPct = items.length > 0 ? Number(((up / dirTotal) * 100).toFixed(1)) : 50;
+    const downPct = items.length > 0 ? Number(((down / dirTotal) * 100).toFixed(1)) : 50;
+    const avgReturnPct = items.length > 0 ? Number((sumRet / items.length).toFixed(3)) : 0;
+    const bias: WeekdayBias = upPct >= 56 ? "BULLISH" : downPct >= 56 ? "BEARISH" : "NEUTRAL";
+    return {
+      id,
+      label,
+      totalDays: items.length,
+      upDays: up,
+      downDays: down,
+      upPct,
+      downPct,
+      avgReturnPct,
+      bias,
+      insight: insightFn(upPct, downPct),
+    };
+  };
+
+  // Compute 50-day EMA across Mon-Fri daily closes
+  const ema50List: number[] = [];
+  const k50 = 2 / 51;
+  for (let i = 0; i < monFriCandles.length; i++) {
+    const close = monFriCandles[i].close;
+    ema50List.push(i === 0 ? close : close * k50 + ema50List[i - 1] * (1 - k50));
+  }
+
+  const uptrendDays: GoldCandle[] = [];
+  const downtrendDays: GoldCandle[] = [];
+  const afterGreenDays: GoldCandle[] = [];
+  const afterRedDays: GoldCandle[] = [];
+  const afterExpansionDays: GoldCandle[] = [];
+
+  for (let i = 1; i < monFriCandles.length; i++) {
+    const cur = monFriCandles[i];
+    const prev = monFriCandles[i - 1];
+    if (i >= 50) {
+      if (prev.close > ema50List[i - 1]) uptrendDays.push(cur);
+      else downtrendDays.push(cur);
+    }
+    if (prev.close > prev.open) afterGreenDays.push(cur);
+    else if (prev.close < prev.open) afterRedDays.push(cur);
+
+    if (i >= 20) {
+      const avgRange20 =
+        monFriCandles.slice(i - 20, i).reduce((s, x) => s + Math.max(0, x.high - x.low), 0) / 20;
+      const prevRange = Math.max(0, prev.high - prev.low);
+      if (avgRange20 > 0 && prevRange > avgRange20 * 1.5) {
+        afterExpansionDays.push(cur);
+      }
+    }
+  }
+
+  const regimes: EnvironmentRegimeStat[] = [
+    makeRegime(
+      "above_ema50",
+      "Uptrend Environment (Above Daily EMA 50)",
+      uptrendDays,
+      (u) => (u >= 56 ? `Strong BUY environment (${u}% Up)` : `Bullish trend bias (${u}% Up)`)
+    ),
+    makeRegime(
+      "below_ema50",
+      "Downtrend Environment (Below Daily EMA 50)",
+      downtrendDays,
+      (u, d) => (d >= 56 ? `Strong SELL environment (${d}% Down)` : `Bearish trend bias (${d}% Down)`)
+    ),
+    makeRegime(
+      "after_green",
+      "Day After Green Daily Candle",
+      afterGreenDays,
+      (u, d) => (u >= 55 ? `Continuation edge (${u}% Up)` : d >= 55 ? `Mean-revert edge (${d}% Down)` : "Balanced next day")
+    ),
+    makeRegime(
+      "after_red",
+      "Day After Red Daily Candle",
+      afterRedDays,
+      (u, d) => (u >= 55 ? `Bounce / Reversal edge (${u}% Up)` : d >= 55 ? `Continuation down (${d}% Down)` : "Balanced next day")
+    ),
+    makeRegime(
+      "after_expansion",
+      "Day After Big Expansion (>1.5x Avg Range)",
+      afterExpansionDays,
+      (u, d) => `Post-expansion day (${u}% Up / ${d}% Down — watch PDH/PDL sweeps)`
+    ),
+  ];
+
   return {
     source,
     totalBars: candles.length,
@@ -140,6 +261,7 @@ export function analyzeDailyGoldSeasonality(
     bestDay: sortedByUp[0] ? `${sortedByUp[0].dayName} (${sortedByUp[0].upPct}% Up)` : "-",
     worstDay: sortedByDown[0] ? `${sortedByDown[0].dayName} (${sortedByDown[0].downPct}% Down)` : "-",
     weekdays,
+    regimes,
     fetchedAt: Date.now(),
   };
 }
