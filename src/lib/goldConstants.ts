@@ -70,3 +70,19 @@ export const ALL_GOLD_STRATEGIES: {
     desc: "Previous-day Fixed Range Volume Profile (60 rows, 70% VA): trades POC Bounce, Value Area Reversal, and VA Breakout + BOS",
   },
 ];
+
+export type GoldTimeframe = "1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d";
+
+export function getEffectiveStrategiesForTimeframe(
+  config: {
+    enabledStrategies: GoldStrategyId[];
+    strategiesByTimeframe?: Partial<Record<GoldTimeframe, GoldStrategyId[]>>;
+  },
+  tf: GoldTimeframe
+): GoldStrategyId[] {
+  const custom = config.strategiesByTimeframe?.[tf];
+  if (Array.isArray(custom)) {
+    return custom;
+  }
+  return config.enabledStrategies;
+}

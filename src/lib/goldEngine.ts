@@ -1,6 +1,8 @@
 import { getSettingValue, setSettingValue } from "./db";
 import { GoldCandle } from "./ctrader";
 import type { GoldStrategyId } from "./goldConstants";
+import { getEffectiveStrategiesForTimeframe } from "./goldConstants";
+export { getEffectiveStrategiesForTimeframe };
 import { getWeekdayBiasConfidenceDelta, type WeekdayStat } from "./goldSeasonality";
 import { computePreviousDayVolumeProfile, detectVolumeProfileSetup } from "./goldVolumeProfile";
 export type { GoldStrategyId };
@@ -186,17 +188,6 @@ export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
   oppositeFlowEarlyExitEnabled: true,
   progressiveTrailingEnabled: true,
 };
-
-export function getEffectiveStrategiesForTimeframe(
-  config: Pick<GoldPortalConfig, "enabledStrategies" | "strategiesByTimeframe">,
-  tf: GoldPortalConfig["timeframe"]
-): GoldStrategyId[] {
-  const custom = config.strategiesByTimeframe?.[tf];
-  if (Array.isArray(custom)) {
-    return custom;
-  }
-  return config.enabledStrategies;
-}
 
 export async function getGoldPortalConfig(): Promise<GoldPortalConfig> {
   const saved = await getSettingValue<Partial<GoldPortalConfig>>(GOLD_CONFIG_KEY);

@@ -455,7 +455,10 @@ export default function GoldTradingPortalPage() {
           timeframe: btTimeframe,
           candleLimit: btCandlesLimit,
           frequency: config?.frequency || "BALANCED",
-          strategies: btStrategy === "SELECTED" ? config?.enabledStrategies : [btStrategy],
+          strategies:
+            btStrategy === "SELECTED"
+              ? config?.strategiesByTimeframe?.[btTimeframe] ?? config?.enabledStrategies
+              : [btStrategy],
           startingBalance: localDemo?.settings?.startingBalance || 10000,
           leverage: localDemo?.settings?.leverage || 100,
           riskPct: config?.riskPerTradePct || 1.0,
@@ -1368,7 +1371,7 @@ export default function GoldTradingPortalPage() {
             btComparisons={btComparisons}
             btSuite={btSuite}
             onRunBacktest={runBacktest}
-            onUseStrategiesOnly={(ids) => updateConfig({ enabledStrategies: ids }, true)}
+            onUseStrategiesOnly={(ids) => updateConfig({ enabledStrategies: ids, strategiesByTimeframe: {} }, true)}
             onReplayTrade={(tsSec, label) => {
               const iso = new Date(tsSec * 1000).toISOString();
               void loadHistoricalCandles(selectedTf, { limit: 5000, jumpDate: iso });
