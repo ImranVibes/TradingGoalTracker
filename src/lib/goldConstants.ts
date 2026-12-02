@@ -6,7 +6,8 @@ export type GoldStrategyId =
   | "ICT_OTE_KILLZONE"
   | "CVD_DIVERGENCE"
   | "TREND_PULLBACK"
-  | "MACD_IMPULSE";
+  | "MACD_IMPULSE"
+  | "VOLUME_PROFILE";
 
 export const ALL_GOLD_STRATEGIES: {
   id: GoldStrategyId;
@@ -61,5 +62,11 @@ export const ALL_GOLD_STRATEGIES: {
     name: "MACD + EMA 50/200 Impulse",
     category: "Trend",
     desc: "MACD histogram zero-line flip aligned with EMA 50 & EMA 200, ADX >= 20, and >= 1.1x volume surge (5m & 15m profitable)",
+  },
+  {
+    id: "VOLUME_PROFILE",
+    name: "Volume Profile (POC / VAH / VAL)",
+    category: "Orderflow",
+    desc: "Previous-day Fixed Range Volume Profile (60 rows, 70% VA): trades POC Bounce, Value Area Reversal, and VA Breakout + BOS",
   },
 ];

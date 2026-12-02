@@ -2,6 +2,7 @@ import { getSettingValue, setSettingValue } from "./db";
 import { GoldCandle } from "./ctrader";
 import type { GoldStrategyId } from "./goldConstants";
 import { getWeekdayBiasConfidenceDelta, type WeekdayStat } from "./goldSeasonality";
+import { computePreviousDayVolumeProfile, detectVolumeProfileSetup } from "./goldVolumeProfile";
 export type { GoldStrategyId };
 
 export type BotExecutionMode = "OFF" | "SEMI_AUTO" | "FULL_AUTO";
@@ -159,6 +160,7 @@ export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
     "CVD_DIVERGENCE",
     "TREND_PULLBACK",
     "MACD_IMPULSE",
+    "VOLUME_PROFILE",
   ],
   riskPerTradePct: 1.0,
   maxLots: 0.25,
@@ -1181,6 +1183,32 @@ export function analyzeGoldSignals(params: {
     }
   }
 
+  // 9. Volume Profile Blueprint (Previous Session 60-row / 70% VA: POC Bounce, VA Reversal, VA Breakout + BOS)
+  const vpProfile =
+    config.timeframe !== "1d"
+      ? computePreviousDayVolumeProfile(confirmedCandles, todayStr, { rowSize: 60, valueAreaPct: 0.7 })
+      : null;
+  if (vpProfile && volRatio >= minVolGate) {
+    const vpMatch = detectVolumeProfileSetup({
+      confirmedCandles,
+      todayDateStr: todayStr,
+      profile: vpProfile,
+      atr,
+    });
+    if (vpMatch) {
+      addCandidate(
+        "VOLUME_PROFILE",
+        "Volume Profile (POC / VAH / VAL)",
+        vpMatch.side,
+        vpMatch.confidence,
+        vpMatch.reason,
+        !vpMatch.isMeanRevert,
+        vpMatch.isMeanRevert,
+        true
+      );
+    }
+  }
+
   // 8. 24/7 Live Monitor Pulse (emits MONITOR_ONLY signal when no high-accuracy strategy fired so Signal Feed stays alive 24/7)
   if (rawCandidates.length === 0) {
     const pulseSide: "BUY" | "SELL" =
@@ -1445,6 +1473,17 @@ export function analyzeGoldSignals(params: {
         adxEff < 20
           ? { status: "PAUSED", detail: `Needs ADX >= 20 (now ${adx.toFixed(1)})` }
           : { status: "WAITING", detail: "Waiting for MACD histogram zero-flip aligned with EMA50 & EMA200" },
+    },
+    {
+      id: "VOLUME_PROFILE",
+      name: "Volume Profile (POC / VAH / VAL)",
+      checkWait: () =>
+        !vpProfile
+          ? { status: "PAUSED", detail: "Needs prior completed session bars for POC/VAH/VAL" }
+          : {
+              status: "WAITING",
+              detail: `POC $${vpProfile.poc.toFixed(1)} • VAL $${vpProfile.val.toFixed(1)} • VAH $${vpProfile.vah.toFixed(1)}`,
+            },
     },
   ];
 
