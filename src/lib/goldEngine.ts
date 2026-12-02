@@ -98,6 +98,35 @@ export interface MtfOverview {
   nearResistance?: number | null;
 }
 
+export interface ConfluenceCheckItem {
+  id: string;
+  name: string;
+  category: "Trend" | "Momentum" | "Liquidity" | "Orderflow" | "Regime" | "Timing";
+  passedBuy: boolean;
+  passedSell: boolean;
+  currentValue: string;
+  requirement: string;
+  explanation: string;
+}
+
+export interface StrategyReadinessItem {
+  id: GoldStrategyId;
+  name: string;
+  status: "ACTIVE" | "WAITING" | "PAUSED";
+  detail: string;
+}
+
+export interface TradeReadinessReport {
+  buyPassed: number;
+  sellPassed: number;
+  totalChecks: number;
+  requiredCount: number;
+  preferredSide: "BUY" | "SELL" | "WAIT";
+  verdict: "READY TO TRADE" | "BUILDING SETUP" | "WAITING (Low Confluence)";
+  checks: ConfluenceCheckItem[];
+  strategyStatuses: StrategyReadinessItem[];
+}
+
 export const GOLD_CONFIG_KEY = "gold_portal_config_v1";
 export const GOLD_STATE_KEY = "gold_portal_state_v1";
 
@@ -363,6 +392,7 @@ export function analyzeGoldSignals(params: {
 }): {
   signals: GoldSignal[];
   conflictSummary: string | null;
+  readiness?: TradeReadinessReport;
   overview: MtfOverview;
 } {
   const { candles, config, equity } = params;
@@ -1017,9 +1047,222 @@ export function analyzeGoldSignals(params: {
     conflictSummary = `Conflict Resolved → ${winnerSide} (${buys.length} BUY vs ${sells.length} SELL; ${conditionLabel}, 1H=${h1Dir}, 4H=${h4Dir})`;
   }
 
+  // Build Live Trade Readiness & Confluence Matrix
+  const activeBuys = finalSignals.filter((s) => s.status === "ACTIVE" && s.side === "BUY");
+  const activeSells = finalSignals.filter((s) => s.status === "ACTIVE" && s.side === "SELL");
+  const sessAllowed =
+    (sessionInfo.session === "ASIAN" && config.allowAsianSession) ||
+    (sessionInfo.session === "LONDON" && config.allowLondonSession) ||
+    ((sessionInfo.session === "NEW_YORK" || sessionInfo.session === "NY_OVERLAP") && config.allowNySession) ||
+    sessionInfo.session === "OFF_HOURS";
+
+  const checks: ConfluenceCheckItem[] = [
+    {
+      id: "htf_sentiment",
+      name: "HTF & Macro Sentiment (1D/4H/1H)",
+      category: "Trend",
+      passedBuy: sentimentScore >= 0.5,
+      passedSell: sentimentScore <= -0.5,
+      currentValue: `1D:${d1Dir} | 4H:${h4Dir} | 1H:${h1Dir}`,
+      requirement: "Aligned higher-timeframe bias (>= +0.5 BUY / <= -0.5 SELL)",
+      explanation: "Higher timeframes set the main institutional flow so you trade with the bigger wave.",
+    },
+    {
+      id: "ema200",
+      name: "EMA 200 Institutional Bias",
+      category: "Trend",
+      passedBuy: livePrice >= ema200,
+      passedSell: livePrice <= ema200,
+      currentValue: `$${livePrice.toFixed(1)} vs EMA200 $${ema200.toFixed(1)}`,
+      requirement: "Above EMA200 for BUY / Below EMA200 for SELL",
+      explanation: "Separates institutional bull territory from bear territory on your chart.",
+    },
+    {
+      id: "adx_chop",
+      name: "Trend Strength (Anti-Chop ADX)",
+      category: "Regime",
+      passedBuy: adxEff >= 18,
+      passedSell: adxEff >= 18,
+      currentValue: `ADX ${adx.toFixed(1)} (${conditionLabel})`,
+      requirement: filterChop ? "ADX >= 18 (Skip Dead Chop ON)" : "Bypassed (Skip Dead Chop OFF)",
+      explanation: "Low ADX (<18) means sideways chop where breakouts fail. Turn off Skip Dead Chop to override.",
+    },
+    {
+      id: "orderflow",
+      name: "Candle Orderflow Pressure",
+      category: "Orderflow",
+      passedBuy: buyPressure >= 0.6,
+      passedSell: sellPressure >= 0.6,
+      currentValue: `Buy ${(buyPressure * 100).toFixed(0)}% / Sell ${(sellPressure * 100).toFixed(0)}%`,
+      requirement: ">= 60% directional close pressure",
+      explanation: "Shows whether buyers or sellers actually controlled the close of the last confirmed candle.",
+    },
+    {
+      id: "volume",
+      name: "Relative Volume Surge",
+      category: "Orderflow",
+      passedBuy: volRatio >= minVolGate,
+      passedSell: volRatio >= minVolGate,
+      currentValue: `${volRatio.toFixed(2)}x avg`,
+      requirement: `>= ${minVolGate}x 20-bar average`,
+      explanation: "Confirms real institutional participation behind the candle instead of low-liquidity drift.",
+    },
+    {
+      id: "sr_location",
+      name: "S/R & Liquidity Zone Location",
+      category: "Liquidity",
+      passedBuy: atSupportZone || htfRangePos <= 0.45,
+      passedSell: atResistanceZone || htfRangePos >= 0.55,
+      currentValue: `${(htfRangePos * 100).toFixed(0)}% of HTF Range (${nearSupport ? `S:$${nearSupport.toFixed(0)}` : ""} ${nearResistance ? `R:$${nearResistance.toFixed(0)}` : ""})`,
+      requirement: "Discount/Support (<=45%) for BUY | Premium/Resistance (>=55%) for SELL",
+      explanation: "Prevents buying at the top of Resistance or shorting straight into a Support floor.",
+    },
+    {
+      id: "session",
+      name: "Trading Session Window",
+      category: "Timing",
+      passedBuy: sessAllowed,
+      passedSell: sessAllowed,
+      currentValue: `${sessionInfo.label} (${barHourUtc}:00 UTC)`,
+      requirement: "Enabled in Session Settings",
+      explanation: "Ensures trades only fire during sessions you enabled (Asian / London / NY).",
+    },
+    {
+      id: "rsi_room",
+      name: "RSI Momentum Room",
+      category: "Momentum",
+      passedBuy: rsi <= 65,
+      passedSell: rsi >= 35,
+      currentValue: `RSI ${rsi.toFixed(1)}`,
+      requirement: "RSI <= 65 (not overbought) for BUY | >= 35 for SELL",
+      explanation: "Avoids chasing exhausted moves after RSI has already stretched too far.",
+    },
+    {
+      id: "strategy_trigger",
+      name: "Confirmed Strategy Trigger",
+      category: "Liquidity",
+      passedBuy: activeBuys.length > 0,
+      passedSell: activeSells.length > 0,
+      currentValue:
+        activeBuys.length > 0
+          ? `${activeBuys[0].strategyLabel} BUY (${activeBuys[0].confidence}%)`
+          : activeSells.length > 0
+          ? `${activeSells[0].strategyLabel} SELL (${activeSells[0].confidence}%)`
+          : "No pattern triggered yet",
+      requirement: `>= 1 enabled strategy >= ${minConfidence}% confidence`,
+      explanation: "Requires a specific entry pattern (Sweep+FVG, OTE, Pullback, Cross, or Divergence).",
+    },
+  ];
+
+  const buyPassed = checks.filter((c) => c.passedBuy).length;
+  const sellPassed = checks.filter((c) => c.passedSell).length;
+  const requiredCount = config.frequency === "AGGRESSIVE" ? 5 : config.frequency === "BALANCED" ? 6 : 7;
+  const preferredSide: "BUY" | "SELL" | "WAIT" =
+    activeBuys.length > 0 ? "BUY" : activeSells.length > 0 ? "SELL" : buyPassed > sellPassed ? "BUY" : sellPassed > buyPassed ? "SELL" : "WAIT";
+  const bestCount = Math.max(buyPassed, sellPassed);
+  const verdict: TradeReadinessReport["verdict"] =
+    activeBuys.length > 0 || activeSells.length > 0
+      ? "READY TO TRADE"
+      : bestCount >= requiredCount
+      ? "BUILDING SETUP"
+      : "WAITING (Low Confluence)";
+
+  const stratMeta: { id: GoldStrategyId; name: string; checkWait: () => { status: "WAITING" | "PAUSED"; detail: string } }[] = [
+    {
+      id: "LIQUIDITY_FVG",
+      name: "Liquidity Sweep + FVG",
+      checkWait: () =>
+        volRatio < minVolGate
+          ? { status: "WAITING", detail: `Needs Vol >= ${minVolGate}x (now ${volRatio.toFixed(2)}x) + Sweep & FVG` }
+          : { status: "WAITING", detail: "Scanning for Sweep wick + 3-bar FVG displacement" },
+    },
+    {
+      id: "TREND_PULLBACK",
+      name: "24h Trend Pullback (EMA21/VWAP)",
+      checkWait: () =>
+        adxEff < 22
+          ? { status: "PAUSED", detail: `Needs ADX >= 22 (now ${adx.toFixed(1)})` }
+          : { status: "WAITING", detail: "Waiting for EMA21 pullback + VWAP alignment + 65% orderflow" },
+    },
+    {
+      id: "ICT_OTE_KILLZONE",
+      name: "ICT Killzone + OTE / Discount",
+      checkWait: () =>
+        !inIctKillzone
+          ? { status: "PAUSED", detail: `Outside Killzone (07-11 & 13-16 UTC; now ${barHourUtc}:00)` }
+          : adxEff < 18
+          ? { status: "PAUSED", detail: `Needs ADX >= 18 (now ${adx.toFixed(1)})` }
+          : { status: "WAITING", detail: "Scanning 72-bar OTE zone (10-42% / 58-90%) + Sweep" },
+    },
+    {
+      id: "SESSION_TRADING",
+      name: "Session Open Expansion",
+      checkWait: () =>
+        barHourUtc < 7 || barHourUtc >= 16
+          ? { status: "PAUSED", detail: `Active 07:00-15:59 UTC only (now ${barHourUtc}:00)` }
+          : { status: "WAITING", detail: "Waiting for Asian High/Low breakout candle" },
+    },
+    {
+      id: "ASIAN_LONDON_BREAKOUT",
+      name: "Asia 00-07 London Breakout",
+      checkWait: () =>
+        barHourUtc < 7 || barHourUtc >= 14
+          ? { status: "PAUSED", detail: `Active 07:00-13:59 UTC only (now ${barHourUtc}:00)` }
+          : adxEff < 18
+          ? { status: "PAUSED", detail: `Needs ADX >= 18 (now ${adx.toFixed(1)})` }
+          : { status: "WAITING", detail: "Waiting for 00-07 Asia range breakout" },
+    },
+    {
+      id: "EMA_CROSS_200",
+      name: "EMA 50/100 + 200 Trend Cross",
+      checkWait: () =>
+        config.timeframe === "15m"
+          ? { status: "PAUSED", detail: "Skipped on 15m (use 5m / 1H / 4H)" }
+          : adxEff < 22
+          ? { status: "PAUSED", detail: `Needs ADX >= 22 (now ${adx.toFixed(1)})` }
+          : { status: "WAITING", detail: "Waiting for EMA50/100 crossover aligned with EMA200" },
+    },
+    {
+      id: "CVD_DIVERGENCE",
+      name: "CVD + Price Divergence",
+      checkWait: () =>
+        config.timeframe === "5m" || config.timeframe === "1m"
+          ? { status: "PAUSED", detail: "15m / 1H / 4H only (too noisy on 5m)" }
+          : adxEff < 16
+          ? { status: "PAUSED", detail: `Needs ADX >= 16 (now ${adx.toFixed(1)})` }
+          : { status: "WAITING", detail: "Scanning for Price vs CVD divergence at Bollinger extreme" },
+    },
+  ];
+
+  const strategyStatuses: StrategyReadinessItem[] = stratMeta
+    .filter((m) => config.enabledStrategies.includes(m.id))
+    .map((m) => {
+      const fired = finalSignals.find((s) => s.strategy === m.id && s.status === "ACTIVE");
+      if (fired) {
+        return {
+          id: m.id,
+          name: m.name,
+          status: "ACTIVE",
+          detail: `${fired.side} @ $${fired.entryPrice} (${fired.confidence}% conf)`,
+        };
+      }
+      const w = m.checkWait();
+      return { id: m.id, name: m.name, status: w.status, detail: w.detail };
+    });
+
   return {
     signals: finalSignals.sort((a, b) => b.confidence - a.confidence),
     conflictSummary,
+    readiness: {
+      buyPassed,
+      sellPassed,
+      totalChecks: checks.length,
+      requiredCount,
+      preferredSide,
+      verdict,
+      checks,
+      strategyStatuses,
+    },
     overview: {
       daily: d1Dir,
       h4: h4Dir,

@@ -67,6 +67,7 @@ export default function GoldTradingPortalPage() {
   const [overview, setOverview] = useState<MtfOverview | null>(null);
   const [conflictSummary, setConflictSummary] = useState<string | null>(null);
   const [activeSignals, setActiveSignals] = useState<GoldSignal[]>([]);
+  const [readiness, setReadiness] = useState<any>(null);
   const [signalHistory, setSignalHistory] = useState<GoldSignal[]>([]);
   const [auditLog, setAuditLog] = useState<GoldAuditEntry[]>([]);
 
@@ -269,6 +270,7 @@ export default function GoldTradingPortalPage() {
         if (e.binance) setBinanceInfo(e.binance);
         setConflictSummary(e.conflictSummary || null);
         if (e.activeSignals) setActiveSignals(e.activeSignals);
+        if (e.readiness !== undefined) setReadiness(e.readiness);
         if (e.signalHistory) setSignalHistory(e.signalHistory);
         if (e.auditLog) setAuditLog(e.auditLog);
         if (e.autoActionMsg) {
@@ -1171,6 +1173,7 @@ export default function GoldTradingPortalPage() {
             onMoveBreakeven={moveBreakeven}
             onClosePos={closePos}
             activeSignals={activeSignals}
+            readiness={readiness}
             signalHistory={signalHistory}
             onExecuteSignal={(sig) => executeOrder(sig.side, sig.suggestedLots, sig.slDistance, sig.tpDistance, `Sig:${sig.strategyLabel}`)}
             deals={deals}

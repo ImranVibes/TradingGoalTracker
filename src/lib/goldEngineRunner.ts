@@ -589,6 +589,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         bias: analysis.overview.h1,
       },
       activeSignals: analysis.signals,
+      readiness: (analysis as any).readiness || null,
       signalHistory: state.signals,
       auditLog: state.auditLog,
       autoActionMsg,
