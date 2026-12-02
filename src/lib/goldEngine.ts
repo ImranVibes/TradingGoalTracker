@@ -62,7 +62,7 @@ export interface GoldSignal {
   marketCondition: MarketCondition;
   reason: string;
   timestamp: number;
-  status: "ACTIVE" | "EXECUTED" | "BLOCKED_RISK" | "CONFLICT_FILTERED";
+  status: "ACTIVE" | "EXECUTED" | "BLOCKED_RISK" | "CONFLICT_FILTERED" | "MONITOR_ONLY";
   blockReason?: string;
 }
 
@@ -612,7 +612,9 @@ export function analyzeGoldSignals(params: {
       conf -= 24;
     }
 
-    if (conf < minConfidence) return;
+    const roundedConf = Math.max(40, Math.min(97, Math.round(conf)));
+    const isMonitorOnly = roundedConf < minConfidence;
+    if (roundedConf < 42) return;
 
     // Dynamic SL bounded by ATR & recent swing structure (never wider than 2.2x ATR)
     const atrSl = atr * (slMultOverride ?? config.atrSlMultiplier);
@@ -681,7 +683,7 @@ export function analyzeGoldSignals(params: {
       strategyLabel,
       side,
       timeframe: config.timeframe,
-      confidence: Math.min(97, Math.round(conf)),
+      confidence: roundedConf,
       confirmation: "CONFIRMED",
       entryPrice: Number(livePrice.toFixed(2)),
       stopLoss,
@@ -698,7 +700,10 @@ export function analyzeGoldSignals(params: {
       marketCondition: condition,
       reason: enrichedReason,
       timestamp: cLast.time * 1000,
-      status: "ACTIVE",
+      status: isMonitorOnly ? "MONITOR_ONLY" : "ACTIVE",
+      blockReason: isMonitorOnly
+        ? `Monitor Only (${roundedConf}% < ${minConfidence}% high-accuracy execution threshold)`
+        : undefined,
     });
   };
 
@@ -1020,11 +1025,57 @@ export function analyzeGoldSignals(params: {
     }
   }
 
+  // 8. 24/7 Live Monitor Pulse (emits MONITOR_ONLY signal when no high-accuracy strategy fired so Signal Feed stays alive 24/7)
+  if (rawCandidates.length === 0) {
+    const pulseSide: "BUY" | "SELL" =
+      buyPressure >= sellPressure && cLast.close >= cLast.open ? "BUY" : "SELL";
+    const pulseConf = Math.min(
+      minConfidence - 2,
+      Math.max(46, Math.round(48 + Math.max(buyPressure, sellPressure) * 14))
+    );
+    const pulseSl = Number(Math.max(1.3, Math.min(atr * 1.8, atr * config.atrSlMultiplier)).toFixed(2));
+    const pulseTp1 = Number((pulseSl * 1.0).toFixed(2));
+    const pulseTp2 = Number((pulseSl * 1.6).toFixed(2));
+    const pulseTp3 = Number((pulseSl * 2.5).toFixed(2));
+    const sizing = calculateRiskLotSize({
+      equity,
+      riskPct: config.riskPerTradePct,
+      slDistanceUsd: pulseSl,
+      maxLots: config.maxLots,
+    });
+    rawCandidates.push({
+      id: `MONITOR_${pulseSide}_${cLast.time}`,
+      strategy: config.enabledStrategies[0] || "LIQUIDITY_FVG",
+      strategyLabel: "24/7 Live Flow Monitor",
+      side: pulseSide,
+      timeframe: config.timeframe,
+      confidence: pulseConf,
+      confirmation: "CONFIRMED",
+      entryPrice: Number(livePrice.toFixed(2)),
+      stopLoss: Number((pulseSide === "BUY" ? livePrice - pulseSl : livePrice + pulseSl).toFixed(2)),
+      takeProfit: Number((pulseSide === "BUY" ? livePrice + pulseTp2 : livePrice - pulseTp2).toFixed(2)),
+      tp1: Number((pulseSide === "BUY" ? livePrice + pulseTp1 : livePrice - pulseTp1).toFixed(2)),
+      tp2: Number((pulseSide === "BUY" ? livePrice + pulseTp2 : livePrice - pulseTp2).toFixed(2)),
+      tp3: Number((pulseSide === "BUY" ? livePrice + pulseTp3 : livePrice - pulseTp3).toFixed(2)),
+      slDistance: pulseSl,
+      tpDistance: pulseTp2,
+      rrRatio: 1.6,
+      suggestedLots: sizing.lots,
+      estimatedRiskUsd: sizing.estimatedRiskUsd,
+      marketDirection: pulseSide === "BUY" ? "BULLISH" : "BEARISH",
+      marketCondition: condition,
+      reason: `24/7 Monitor Signal (${(Math.max(buyPressure, sellPressure) * 100).toFixed(0)}% candle pressure, ADX ${adx.toFixed(1)}, RSI ${rsi.toFixed(0)}) — low confluence, will NOT auto-execute.`,
+      timestamp: cLast.time * 1000,
+      status: "MONITOR_ONLY",
+      blockReason: `Monitor Only (${pulseConf}% < ${minConfidence}% execution threshold — high-accuracy setups only auto-execute)`,
+    });
+  }
+
   // ============================================================================
   // Signal Conflict Resolution (Score- & Structure-based, NOT naive vote counting)
   // ============================================================================
-  const buys = rawCandidates.filter((s) => s.side === "BUY");
-  const sells = rawCandidates.filter((s) => s.side === "SELL");
+  const buys = rawCandidates.filter((s) => s.side === "BUY" && s.status === "ACTIVE");
+  const sells = rawCandidates.filter((s) => s.side === "SELL" && s.status === "ACTIVE");
   let conflictSummary: string | null = null;
   let finalSignals = rawCandidates;
 

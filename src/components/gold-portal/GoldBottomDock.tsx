@@ -516,7 +516,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
               if (signalFilter === "ACTIVE") return s.status === "ACTIVE";
               if (signalFilter === "BUY") return s.side === "BUY";
               if (signalFilter === "SELL") return s.side === "SELL";
-              if (signalFilter === "FILTERED") return s.status === "CONFLICT_FILTERED" || s.status === "BLOCKED_RISK";
+              if (signalFilter === "FILTERED") return s.status === "CONFLICT_FILTERED" || s.status === "BLOCKED_RISK" || s.status === "MONITOR_ONLY";
               return true;
             }).length === 0 ? (
               <div className="text-center py-10 text-xs text-slate-400">
@@ -529,7 +529,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                     if (signalFilter === "ACTIVE") return s.status === "ACTIVE";
                     if (signalFilter === "BUY") return s.side === "BUY";
                     if (signalFilter === "SELL") return s.side === "SELL";
-                    if (signalFilter === "FILTERED") return s.status === "CONFLICT_FILTERED" || s.status === "BLOCKED_RISK";
+                    if (signalFilter === "FILTERED") return s.status === "CONFLICT_FILTERED" || s.status === "BLOCKED_RISK" || s.status === "MONITOR_ONLY";
                     return true;
                   })
                   .map((sig) => {
@@ -572,6 +572,11 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                             {(sig.status === "BLOCKED_RISK" || sig.status === "CONFLICT_FILTERED") && (
                               <span className="inline-flex items-center gap-1 text-xs text-rose-400 font-medium">
                                 <XCircle className="w-3.5 h-3.5" /> {sig.blockReason}
+                              </span>
+                            )}
+                            {sig.status === "MONITOR_ONLY" && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-[11px] text-sky-300 font-medium">
+                                Monitor Only (No Auto-Trade)
                               </span>
                             )}
                           </div>
