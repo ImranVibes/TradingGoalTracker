@@ -121,7 +121,7 @@ async function signedRequest(
   return data;
 }
 
-const symbolMetaCache: Record<string, { stepSize: number; minQty: number; tickSize: number; fetchedAt: number }> = {};
+const symbolMetaCache: Record<string, { stepSize: number; minQty: number; tickSize: number; minNotional: number; fetchedAt: number }> = {};
 
 async function getSymbolPrecision(isDemo: boolean, symbol: string) {
   const key = `${isDemo ? "demo" : "live"}_${symbol}`;
@@ -136,10 +136,12 @@ async function getSymbolPrecision(isDemo: boolean, symbol: string) {
       if (sym) {
         const lotFilter = (sym.filters || []).find((f: any) => f.filterType === "LOT_SIZE");
         const priceFilter = (sym.filters || []).find((f: any) => f.filterType === "PRICE_FILTER");
+        const notionalFilter = (sym.filters || []).find((f: any) => f.filterType === "MIN_NOTIONAL");
         const meta = {
           stepSize: Number(lotFilter?.stepSize || 0.001),
           minQty: Number(lotFilter?.minQty || 0.001),
           tickSize: Number(priceFilter?.tickSize || 0.01),
+          minNotional: Number(notionalFilter?.notional || 5),
           fetchedAt: Date.now(),
         };
         symbolMetaCache[key] = meta;
@@ -147,7 +149,7 @@ async function getSymbolPrecision(isDemo: boolean, symbol: string) {
       }
     }
   } catch {}
-  return { stepSize: 0.001, minQty: 0.001, tickSize: 0.01, fetchedAt: Date.now() };
+  return { stepSize: 0.001, minQty: 0.001, tickSize: 0.01, minNotional: 5, fetchedAt: Date.now() };
 }
 
 function roundToStep(val: number, step: number): number {
@@ -262,11 +264,26 @@ export async function placeBinanceGoldMarketOrder(
 ) {
   const symbol = cfg.symbol || "XAUUSDT";
   const meta = await getSymbolPrecision(cfg.isDemo, symbol);
+  let refPrice = params.midPrice || 0;
+  if (refPrice <= 0) {
+    try {
+      const tRes = await fetch(`${getBaseUrl(cfg.isDemo)}/fapi/v1/ticker/bookTicker?symbol=${symbol}`, { cache: "no-store" });
+      if (tRes.ok) {
+        const tk = await tRes.json();
+        refPrice = (Number(tk.bidPrice || 0) + Number(tk.askPrice || 0)) / 2;
+      }
+    } catch {}
+  }
   const rawOz =
-    params.usdAmount && params.usdAmount > 0 && params.midPrice && params.midPrice > 0
-      ? params.usdAmount / params.midPrice
+    params.usdAmount && params.usdAmount > 0 && refPrice > 0
+      ? params.usdAmount / refPrice
       : params.qtyOz || meta.minQty;
-  const quantity = Math.max(meta.minQty, roundToStep(rawOz, meta.stepSize));
+  let quantity = Math.max(meta.minQty, roundToStep(rawOz, meta.stepSize));
+  if (refPrice > 0 && quantity * refPrice < meta.minNotional * 1.05) {
+    const decimals = Math.max(0, Math.round(-Math.log10(meta.stepSize)));
+    const minNotionalQty = Math.ceil(((meta.minNotional * 1.05) / refPrice) / meta.stepSize) * meta.stepSize;
+    quantity = Number(Math.max(meta.minQty, minNotionalQty).toFixed(decimals));
+  }
 
   const order = await signedRequest(cfg, "POST", "/fapi/v1/order", {
     symbol,
