@@ -160,6 +160,24 @@ function roundToStep(val: number, step: number): number {
   return Number(stepped.toFixed(decimals));
 }
 
+const hedgeModeCache: Record<string, { dualSide: boolean; fetchedAt: number }> = {};
+
+export async function isBinanceHedgeMode(cfg: StoredGoldBinanceConfig): Promise<boolean> {
+  const key = `${cfg.isDemo ? "demo" : "live"}:${cfg.apiKey.slice(0, 8)}`;
+  const cached = hedgeModeCache[key];
+  if (cached && Date.now() - cached.fetchedAt < 60_000) {
+    return cached.dualSide;
+  }
+  try {
+    const res = await signedRequest(cfg, "GET", "/fapi/v1/positionSide/dual");
+    const dualSide = Boolean(res?.dualSidePosition);
+    hedgeModeCache[key] = { dualSide, fetchedAt: Date.now() };
+    return dualSide;
+  } catch {
+    return false;
+  }
+}
+
 export async function setBinanceGoldLeverage(cfg: StoredGoldBinanceConfig, leverage: number): Promise<void> {
   await signedRequest(cfg, "POST", "/fapi/v1/leverage", {
     symbol: cfg.symbol || "XAUUSDT",
@@ -337,11 +355,16 @@ export async function placeBinanceGoldMarketOrder(
     quantity = Number(Math.max(meta.minQty, minNotionalQty).toFixed(decimals));
   }
 
+  const hedgeMode = await isBinanceHedgeMode(cfg);
+  const posSideParam: Record<string, string> = hedgeMode ? { positionSide: params.side === "BUY" ? "LONG" : "SHORT" } : {};
+  const reduceOnlyParam: Record<string, string> = hedgeMode ? {} : { reduceOnly: "true" };
+
   const order = await signedRequest(cfg, "POST", "/fapi/v1/order", {
     symbol,
     side: params.side,
     type: "MARKET",
     quantity,
+    ...posSideParam,
   });
 
   const closeSide = params.side === "BUY" ? "SELL" : "BUY";
@@ -354,6 +377,7 @@ export async function placeBinanceGoldMarketOrder(
       stopPrice: sl,
       closePosition: "true",
       workingType: "MARK_PRICE",
+      ...posSideParam,
     }).catch(() => {});
   }
 
@@ -380,8 +404,9 @@ export async function placeBinanceGoldMarketOrder(
       type: "TAKE_PROFIT_MARKET",
       stopPrice: roundToStep(params.tp1Price, meta.tickSize),
       quantity: q1,
-      reduceOnly: "true",
       workingType: "MARK_PRICE",
+      ...posSideParam,
+      ...reduceOnlyParam,
     }).catch(() => {});
     await signedRequest(cfg, "POST", "/fapi/v1/order", {
       symbol,
@@ -389,8 +414,9 @@ export async function placeBinanceGoldMarketOrder(
       type: "TAKE_PROFIT_MARKET",
       stopPrice: roundToStep(params.takeProfitPrice, meta.tickSize),
       quantity: q2,
-      reduceOnly: "true",
       workingType: "MARK_PRICE",
+      ...posSideParam,
+      ...reduceOnlyParam,
     }).catch(() => {});
     await signedRequest(cfg, "POST", "/fapi/v1/order", {
       symbol,
@@ -399,6 +425,7 @@ export async function placeBinanceGoldMarketOrder(
       stopPrice: roundToStep(params.tp3Price, meta.tickSize),
       closePosition: "true",
       workingType: "MARK_PRICE",
+      ...posSideParam,
     }).catch(() => {});
   } else if (params.takeProfitPrice && params.takeProfitPrice > 0) {
     const tp = roundToStep(params.takeProfitPrice, meta.tickSize);
@@ -409,6 +436,7 @@ export async function placeBinanceGoldMarketOrder(
       stopPrice: tp,
       closePosition: "true",
       workingType: "MARK_PRICE",
+      ...posSideParam,
     }).catch(() => {});
   }
 
@@ -423,6 +451,8 @@ export async function amendBinanceGoldSLTP(
 ) {
   const symbol = cfg.symbol || "XAUUSDT";
   const meta = await getSymbolPrecision(cfg.isDemo, symbol);
+  const hedgeMode = await isBinanceHedgeMode(cfg);
+  const posSideParam: Record<string, string> = hedgeMode ? { positionSide: posSide === "BUY" ? "LONG" : "SHORT" } : {};
   await signedRequest(cfg, "DELETE", "/fapi/v1/allOpenOrders", { symbol }).catch(() => {});
 
   const closeSide = posSide === "BUY" ? "SELL" : "BUY";
@@ -434,6 +464,7 @@ export async function amendBinanceGoldSLTP(
       stopPrice: roundToStep(stopLossPrice, meta.tickSize),
       closePosition: "true",
       workingType: "MARK_PRICE",
+      ...posSideParam,
     });
   }
   if (takeProfitPrice && takeProfitPrice > 0) {
@@ -444,6 +475,7 @@ export async function amendBinanceGoldSLTP(
       stopPrice: roundToStep(takeProfitPrice, meta.tickSize),
       closePosition: "true",
       workingType: "MARK_PRICE",
+      ...posSideParam,
     });
   }
 }
@@ -456,6 +488,9 @@ export async function closeBinanceGoldPosition(
 ) {
   const symbol = cfg.symbol || "XAUUSDT";
   const meta = await getSymbolPrecision(cfg.isDemo, symbol);
+  const hedgeMode = await isBinanceHedgeMode(cfg);
+  const posSideParam: Record<string, string> = hedgeMode ? { positionSide: posSide === "BUY" ? "LONG" : "SHORT" } : {};
+  const reduceOnlyParam: Record<string, string> = hedgeMode ? {} : { reduceOnly: "true" };
   const rawQty = closePct >= 99 ? qtyOz : (qtyOz * closePct) / 100;
   const quantity = Math.max(meta.minQty, roundToStep(rawQty, meta.stepSize));
   const closeSide = posSide === "BUY" ? "SELL" : "BUY";
@@ -465,7 +500,8 @@ export async function closeBinanceGoldPosition(
     side: closeSide,
     type: "MARKET",
     quantity,
-    reduceOnly: "true",
+    ...posSideParam,
+    ...reduceOnlyParam,
   });
 
   if (closePct >= 99) {
