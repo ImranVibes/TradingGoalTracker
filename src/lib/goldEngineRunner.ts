@@ -45,6 +45,7 @@ import {
   evaluateDirectionalExposure,
   evaluateLiveCircuitBreaker,
 } from "@/lib/goldRiskGuards";
+import { getGoldDailySeasonalityReport } from "@/lib/goldSeasonality";
 
 const htfCache: Record<string, { candles: GoldCandle[]; fetchedAt: number }> = {};
 let binancePartialTracker: {
@@ -180,7 +181,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       } catch {}
     }
 
-    const [fallbackCandles, h1Candles, h4Candles, d1Candles, cal, macro, newsRestrictions, localDemo] =
+    const [fallbackCandles, h1Candles, h4Candles, d1Candles, cal, macro, newsRestrictions, localDemo, seasonality] =
       await Promise.all([
         candles.length === 0 ? fetchFallbackGoldCandles(timeframe, 240) : Promise.resolve([]),
         getCachedHtfCandles("1h", 60 * 1000),
@@ -190,6 +191,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         fetchMacroMarketSnapshot(),
         getNewsRestrictions(),
         getLocalDemoAccount(),
+        config.dayOfWeekBiasEnabled !== false ? getGoldDailySeasonalityReport().catch(() => null) : Promise.resolve(null),
       ]);
 
     if (candles.length === 0) {
@@ -210,6 +212,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       h4Candles,
       d1Candles,
       macro,
+      weekdayStats: seasonality?.weekdays || null,
       config: { ...config, timeframe },
       equity,
       currentPrice: livePrice,
@@ -234,6 +237,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
               h4Candles,
               d1Candles,
               macro,
+              weekdayStats: seasonality?.weekdays || null,
               config: { ...config, timeframe: etf },
               equity,
               currentPrice: livePrice,

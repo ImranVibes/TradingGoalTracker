@@ -1,6 +1,7 @@
 import { getSettingValue, setSettingValue } from "./db";
 import { GoldCandle } from "./ctrader";
 import type { GoldStrategyId } from "./goldConstants";
+import { getWeekdayBiasConfidenceDelta, type WeekdayStat } from "./goldSeasonality";
 export type { GoldStrategyId };
 
 export type BotExecutionMode = "OFF" | "SEMI_AUTO" | "FULL_AUTO";
@@ -24,6 +25,7 @@ export interface GoldPortalConfig {
   dynamicSizingEnabled?: boolean;
   postNewsCooldownEnabled?: boolean;
   partialTpEnabled?: boolean;
+  dayOfWeekBiasEnabled?: boolean;
   riskPerTradePct: number;
   maxLots: number;
   skipIfMinLotExceedsRisk: boolean;
@@ -171,6 +173,7 @@ export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
   allowLondonSession: true,
   allowNySession: true,
   skipDeadChop: true,
+  dayOfWeekBiasEnabled: true,
 };
 
 export async function getGoldPortalConfig(): Promise<GoldPortalConfig> {
@@ -395,6 +398,7 @@ export function analyzeGoldSignals(params: {
   h4Candles?: GoldCandle[];
   d1Candles?: GoldCandle[];
   macro?: { dxyChangePct?: number | null; us10yChangePct?: number | null };
+  weekdayStats?: WeekdayStat[] | null;
   config: GoldPortalConfig;
   equity: number;
   currentPrice?: number;
@@ -650,6 +654,18 @@ export function analyzeGoldSignals(params: {
       conf -= 24;
     }
 
+    let weekdayTag = "";
+    if (config.dayOfWeekBiasEnabled !== false && params.weekdayStats && params.weekdayStats.length > 0) {
+      const dow = new Date(cLast.time * 1000).getUTCDay();
+      const dayStat = params.weekdayStats.find((w) => w.dayIndex === dow);
+      const delta = getWeekdayBiasConfidenceDelta(dayStat, side);
+      if (delta !== 0 && dayStat) {
+        conf += delta;
+        const domPct = dayStat.bias === "BULLISH" ? dayStat.upPct : dayStat.downPct;
+        weekdayTag = ` • ${dayStat.dayName} ${dayStat.bias} (${domPct}%) ${delta > 0 ? `+${delta}` : delta}conf`;
+      }
+    }
+
     const roundedConf = Math.max(40, Math.min(97, Math.round(conf)));
     const isMonitorOnly = roundedConf < minConfidence;
     if (roundedConf < 42) return;
@@ -706,7 +722,7 @@ export function analyzeGoldSignals(params: {
 
     const tpSource = tp2Zone ? "HTF Liquidity Zone" : isStrongAlignedTrend ? "Trend Extension" : isMeanRevert ? "Range Mean-Revert" : "Adaptive R:R";
     const dynamicRr = Number((tp2Dist / slDistance).toFixed(2));
-    const enrichedReason = `${reason} [TP2 ${dynamicRr}R @ $${tp2} via ${tpSource}]`;
+    const enrichedReason = `${reason}${weekdayTag} [TP2 ${dynamicRr}R @ $${tp2} via ${tpSource}]`;
 
     const sizing = calculateRiskLotSize({
       equity,

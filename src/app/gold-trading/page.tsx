@@ -2016,6 +2016,11 @@ export default function GoldTradingPortalPage() {
                       tip: "ON = scales size to 1.4x on 85%+ A+ setups and 0.65x on lower-confluence setups.",
                     },
                     {
+                      key: "dayOfWeekBiasEnabled",
+                      label: "Weekday Seasonality Bias (Mon–Fri Daily History)",
+                      tip: "ON = favors trades aligned with historical Mon–Fri daily candle direction (e.g., selling more on bearish Fridays) and reduces counter-bias trades.",
+                    },
+                    {
                       key: "postNewsCooldownEnabled",
                       label: "Post-News Volatility Cool-Down",
                       tip: "ON = waits after high-impact news until candle range calms below 2.2x ATR.",
@@ -2027,8 +2032,8 @@ export default function GoldTradingPortalPage() {
                     },
                     {
                       key: "autoBreakeven",
-                      label: "Auto-Breakeven SL at 1.0R",
-                      tip: "Automatically moves your Stop Loss to entry + $0.20 once profit reaches 1x your initial risk.",
+                      label: "Auto-Breakeven+ SL at 0.7R",
+                      tip: "Automatically moves your Stop Loss to entry +0.1R once profit reaches 0.7x your initial risk.",
                     },
                     {
                       key: "autoTrailingStop",

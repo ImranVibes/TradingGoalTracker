@@ -183,6 +183,31 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
   };
 
   const closedTrades: any[] = localDemo?.closedTrades || [];
+  const [seasonalityReport, setSeasonalityReport] = useState<any>(null);
+  const [seasonalityLoading, setSeasonalityLoading] = useState(false);
+
+  const loadSeasonality = async (force = false) => {
+    setSeasonalityLoading(true);
+    try {
+      const res = await fetch(`/api/gold-portal/seasonality?limit=10000${force ? "&refresh=1" : ""}`, {
+        cache: "no-store",
+      });
+      if (res.ok) {
+        const d = await res.json();
+        if (d.success && d.report) setSeasonalityReport(d.report);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setSeasonalityLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (dockTab === "performance" && !seasonalityReport && !seasonalityLoading) {
+      void loadSeasonality(false);
+    }
+  }, [dockTab, seasonalityReport, seasonalityLoading]);
 
   const filteredDemoHistory = useMemo(() => {
     return closedTrades
@@ -1388,6 +1413,130 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
         {/* 6. PERFORMANCE & DAILY REPORT */}
         {dockTab === "performance" && (
           <div className="space-y-4 text-xs">
+            {/* Daily Candle History & Mon-Fri Seasonality Analysis */}
+            <div className="p-3.5 rounded-xl bg-slate-900/75 border border-amber-500/25 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-bold text-amber-300 flex items-center gap-1.5 text-sm">
+                    <Calendar className="w-4 h-4" />
+                    <span>Gold Daily Candle History &amp; Weekday Bias (Mon–Fri)</span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    {seasonalityReport
+                      ? `${seasonalityReport.source} • ${seasonalityReport.totalBars.toLocaleString()} daily bars (${seasonalityReport.fromDate} → ${seasonalityReport.toDate})`
+                      : "Analyzes daily open-to-close Gold candles across maximum available history."}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={seasonalityLoading}
+                  onClick={() => void loadSeasonality(true)}
+                  className="px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-[11px] font-semibold disabled:opacity-50"
+                >
+                  {seasonalityLoading ? "Analyzing Daily Bars..." : "Pull Max History (10,000 Bars)"}
+                </button>
+              </div>
+
+              {seasonalityReport && (
+                <>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px]">
+                    <div className="p-2 rounded-lg bg-slate-950/70 border border-slate-800">
+                      <div className="text-slate-400">Daily Bars Analyzed</div>
+                      <div className="text-white font-bold text-sm mt-0.5">
+                        {seasonalityReport.weekdayBars.toLocaleString()} <span className="text-[10px] text-slate-400">Mon–Fri</span>
+                      </div>
+                    </div>
+                    <div className="p-2 rounded-lg bg-slate-950/70 border border-slate-800">
+                      <div className="text-slate-400">Overall Up / Down</div>
+                      <div className="font-bold text-sm mt-0.5">
+                        <span className="text-emerald-400">{seasonalityReport.overallUpPct}% Up</span>
+                        <span className="text-slate-500"> / </span>
+                        <span className="text-rose-400">{(100 - seasonalityReport.overallUpPct).toFixed(1)}% Down</span>
+                      </div>
+                    </div>
+                    <div className="p-2 rounded-lg bg-slate-950/70 border border-slate-800">
+                      <div className="text-slate-400">Strongest Bull Day</div>
+                      <div className="text-emerald-300 font-bold text-xs mt-1">{seasonalityReport.bestDay}</div>
+                    </div>
+                    <div className="p-2 rounded-lg bg-slate-950/70 border border-slate-800">
+                      <div className="text-slate-400">Strongest Bear Day</div>
+                      <div className="text-rose-300 font-bold text-xs mt-1">{seasonalityReport.worstDay}</div>
+                    </div>
+                  </div>
+
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs font-mono">
+                      <thead>
+                        <tr className="text-slate-400 border-b border-slate-800 text-left">
+                          <th className="py-2 pr-3">Day</th>
+                          <th className="py-2 pr-3">Total Days</th>
+                          <th className="py-2 pr-3">Up Days</th>
+                          <th className="py-2 pr-3">Down Days</th>
+                          <th className="py-2 pr-3 w-36">Up vs Down</th>
+                          <th className="py-2 pr-3">Avg Move</th>
+                          <th className="py-2 pr-3">Avg Range</th>
+                          <th className="py-2">Trading Sentiment Bias</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(seasonalityReport.weekdays || []).map((w: any) => {
+                          const isToday = new Date().getUTCDay() === w.dayIndex;
+                          return (
+                            <tr
+                              key={w.dayName}
+                              className={`border-b border-slate-800/50 ${isToday ? "bg-amber-500/5" : ""}`}
+                            >
+                              <td className="py-2 pr-3 font-sans font-semibold text-white whitespace-nowrap">
+                                {w.dayName}
+                                {isToday && (
+                                  <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[9px] font-mono">
+                                    TODAY
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-2 pr-3 text-slate-300">{w.totalDays}</td>
+                              <td className="py-2 pr-3 text-emerald-400 font-bold">
+                                {w.upDays} ({w.upPct}%)
+                              </td>
+                              <td className="py-2 pr-3 text-rose-400 font-bold">
+                                {w.downDays} ({w.downPct}%)
+                              </td>
+                              <td className="py-2 pr-3">
+                                <div className="w-32 h-2 rounded-full bg-rose-500/60 overflow-hidden flex">
+                                  <div
+                                    className="h-full bg-emerald-400"
+                                    style={{ width: `${Math.max(0, Math.min(100, w.upPct))}%` }}
+                                  />
+                                </div>
+                              </td>
+                              <td className={`py-2 pr-3 ${w.avgReturnPct >= 0 ? "text-emerald-300" : "text-rose-300"}`}>
+                                {w.avgReturnPct >= 0 ? "+" : ""}
+                                {w.avgReturnPct}%
+                              </td>
+                              <td className="py-2 pr-3 text-slate-300">${w.avgRangeUsd}</td>
+                              <td className="py-2 font-sans">
+                                <span
+                                  className={`px-2 py-0.5 rounded text-[10px] font-semibold border ${
+                                    w.bias === "BULLISH"
+                                      ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                                      : w.bias === "BEARISH"
+                                      ? "bg-rose-500/15 border-rose-500/40 text-rose-300"
+                                      : "bg-slate-800 border-slate-700 text-slate-300"
+                                  }`}
+                                >
+                                  {w.recommendation}
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+            </div>
+
             <EquityCurveSvg
               points={demoEquityPoints}
               startingBalance={localDemo?.settings?.startingBalance || 10000}
