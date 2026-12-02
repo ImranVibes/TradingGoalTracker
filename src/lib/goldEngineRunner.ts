@@ -203,6 +203,39 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       currentPrice: livePrice,
     });
 
+    // Multi-Timeframe Autonomous Evaluation across all enabledTimeframes
+    const enabledTfs =
+      config.enabledTimeframes && config.enabledTimeframes.length > 0
+        ? config.enabledTimeframes
+        : [timeframe];
+    const extraTfs = enabledTfs.filter((tf) => tf !== timeframe);
+    let combinedSignals = analysis.signals.map((s) => ({ ...s, id: `${s.id}_${timeframe}` }));
+    if (extraTfs.length > 0) {
+      const extraResults = await Promise.all(
+        extraTfs.map(async (etf) => {
+          try {
+            const ec = await fetchFallbackGoldCandles(etf, 240);
+            if (ec.length < 55) return [];
+            const ea = analyzeGoldSignals({
+              candles: ec,
+              h1Candles,
+              h4Candles,
+              d1Candles,
+              macro,
+              config: { ...config, timeframe: etf },
+              equity,
+              currentPrice: livePrice,
+            });
+            return ea.signals.map((s) => ({ ...s, id: `${s.id}_${etf}` }));
+          } catch {
+            return [];
+          }
+        })
+      );
+      for (const arr of extraResults) combinedSignals.push(...arr);
+      combinedSignals.sort((a, b) => b.confidence - a.confidence);
+    }
+
     const newsLockout = evaluateNewsLockout(cal.events, newsRestrictions);
 
     // Tick local demo open positions & pending orders
@@ -210,8 +243,8 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
     const tickRes = processLocalDemoTick(localDemo, livePrice, analysis.overview.atr, {
       autoBreakeven: config.autoBreakeven,
       autoTrailingStop: config.autoTrailingStop,
-      partialTp1Pct: config.partialTp1Pct ?? 30,
-      partialTp2Pct: config.partialTp2Pct ?? 30,
+      partialTp1Pct: config.partialTpEnabled === false ? 0 : config.partialTp1Pct ?? 30,
+      partialTp2Pct: config.partialTpEnabled === false ? 0 : config.partialTp2Pct ?? 30,
     });
     const newlyClosedCount = localDemo.closedTrades.length - prevClosedCount;
     if (newlyClosedCount > 0) {
@@ -362,7 +395,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         }
       }
 
-      const topSignal = analysis.signals.find((s) => s.status === "ACTIVE");
+      const topSignal = combinedSignals.find((s) => s.status === "ACTIVE");
       if (topSignal && topSignal.id !== state.lastSignalId) {
         const cooldownMs = config.cooldownMinutes * 60 * 1000;
         const spread = isBinanceLive
@@ -375,11 +408,24 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
           : isCTraderLive
           ? snapshot!.positions.length
           : localDemo.positions.length;
-        const minLotRiskUsd = isBinanceLive ? 0.001 * topSignal.slDistance : 0.01 * topSignal.slDistance * 100;
+        const minLotRiskUsd = isBinanceLive ? 0.002 * topSignal.slDistance : 0.01 * topSignal.slDistance * 100;
         const maxAllowedRiskUsd = equity * (config.riskPerTradePct / 100) * 1.5;
+
+        // Post-News Volatility Cool-Down check
+        const recentHighNews = cal.events.find(
+          (ev) => (ev.impact === "HIGH" || ev.impact === "VERY_HIGH") && ev.minutesUntil < 0 && ev.minutesUntil >= -20
+        );
+        const lastClosed = candles.length >= 2 ? candles[candles.length - 2] : candles[candles.length - 1];
+        const lastRange = lastClosed ? lastClosed.high - lastClosed.low : 0;
+        const postNewsSpike =
+          config.postNewsCooldownEnabled !== false &&
+          Boolean(recentHighNews) &&
+          lastRange > analysis.overview.atr * 2.2;
 
         let blockReason: string | null = null;
         if (newsLockout.isLocked) blockReason = newsLockout.reason;
+        else if (postNewsSpike)
+          blockReason = `Post-news volatility cooling down (${recentHighNews!.title}: range $${lastRange.toFixed(1)} > 2.2x ATR)`;
         else if (!sessionAllowed) blockReason = `Session (${session}) disabled in settings`;
         else if (openCount >= config.maxOpenPositions)
           blockReason = `Max open positions (${config.maxOpenPositions}) reached`;
@@ -420,13 +466,27 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
           });
         } else if (isBinanceLive && binanceCfg && binanceSnap) {
           try {
-            const riskUsd = Math.max(0.15, equity * (config.riskPerTradePct / 100));
-            const qtyOz = Math.max(0.001, Number((riskUsd / Math.max(0.5, topSignal.slDistance)).toFixed(3)));
+            const dynMult =
+              config.dynamicSizingEnabled === false
+                ? 1.0
+                : topSignal.confidence >= 85
+                ? 1.4
+                : topSignal.confidence >= 75
+                ? 1.0
+                : 0.65;
+            const riskUsd = Math.max(0.15, equity * (config.riskPerTradePct / 100) * dynMult);
+            const qtyOz = Math.max(0.002, Number((riskUsd / Math.max(0.5, topSignal.slDistance)).toFixed(3)));
             const { quantity } = await placeBinanceGoldMarketOrder(binanceCfg, {
               side: topSignal.side,
               qtyOz,
+              midPrice: livePrice,
               stopLossPrice: topSignal.stopLoss,
               takeProfitPrice: topSignal.tp2,
+              tp1Price: topSignal.tp1,
+              tp3Price: topSignal.tp3,
+              partialTpEnabled: config.partialTpEnabled !== false,
+              partialTp1Pct: config.partialTp1Pct,
+              partialTp2Pct: config.partialTp2Pct,
             });
             topSignal.status = "EXECUTED";
             state.lastAutoOrderAt = now;
@@ -520,6 +580,18 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
             });
           }
         } else {
+          const dynMult =
+            config.dynamicSizingEnabled === false
+              ? 1.0
+              : topSignal.confidence >= 85
+              ? 1.4
+              : topSignal.confidence >= 75
+              ? 1.0
+              : 0.65;
+          const adjLots = Math.max(
+            0.01,
+            Math.min(config.maxLots, Number((topSignal.suggestedLots * dynMult).toFixed(2)))
+          );
           const entryEnv = buildEntryForensicEnv({
             candles,
             overview: analysis.overview,
@@ -529,13 +601,13 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
           });
           openLocalDemoMarketOrder(localDemo, {
             side: topSignal.side,
-            lots: topSignal.suggestedLots,
+            lots: adjLots,
             midPrice: livePrice,
             slDistance: topSignal.slDistance,
             tpDistance: topSignal.tpDistance,
-            tp1: topSignal.tp1,
+            tp1: config.partialTpEnabled === false ? undefined : topSignal.tp1,
             tp2: topSignal.tp2,
-            tp3: topSignal.tp3,
+            tp3: config.partialTpEnabled === false ? undefined : topSignal.tp3,
             strategy: topSignal.strategyLabel,
             marketCondition: analysis.overview.conditionLabel,
             newsState: newsLockout.isLocked ? "Restricted" : "Clear",
@@ -572,11 +644,11 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       }
     }
 
-    if (analysis.signals.length > 0) {
+    if (combinedSignals.length > 0) {
       const existingIds = new Set(state.signals.map((s) => s.id));
-      const fresh = analysis.signals.filter((s) => !existingIds.has(s.id));
+      const fresh = combinedSignals.filter((s) => !existingIds.has(s.id));
       if (fresh.length > 0) {
-        state.signals = [...fresh, ...state.signals].slice(0, 40);
+        state.signals = [...fresh, ...state.signals].slice(0, 60);
       }
     }
 
@@ -624,7 +696,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         session: analysis.overview.session,
         bias: analysis.overview.h1,
       },
-      activeSignals: analysis.signals,
+      activeSignals: combinedSignals,
       readiness: (analysis as any).readiness || null,
       signalHistory: state.signals,
       auditLog: state.auditLog,

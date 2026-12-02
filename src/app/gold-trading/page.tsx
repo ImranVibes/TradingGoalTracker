@@ -1659,30 +1659,45 @@ export default function GoldTradingPortalPage() {
             config && (
               <div className="p-4 space-y-4 overflow-y-auto max-h-[680px]">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                    Signal &amp; Auto-Trade Timeframe (24/7 Engine)
-                  </label>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="text-xs font-semibold text-slate-300">
+                      Multi-Timeframe Auto-Trading (Select 1+)
+                    </label>
+                    <span className="text-[10px] font-mono text-amber-300">
+                      {(config.enabledTimeframes && config.enabledTimeframes.length > 0
+                        ? config.enabledTimeframes
+                        : [config.timeframe]
+                      ).join(" + ")}
+                    </span>
+                  </div>
                   <div className="grid grid-cols-7 gap-1">
-                    {(["1m", "5m", "15m", "30m", "1h", "4h", "1d"] as const).map((tf) => (
-                      <button
-                        key={tf}
-                        onClick={() => {
-                          setSelectedTf(tf);
-                          try {
-                            localStorage.setItem("gold_portal_timeframe", tf);
-                          } catch {}
-                          loadHistoricalCandles(tf, { limit: 5000 });
-                          updateConfig({ timeframe: tf }, true);
-                        }}
-                        className={`py-1.5 rounded-lg text-[11px] font-mono font-semibold border transition ${
-                          config.timeframe === tf
-                            ? "bg-amber-500 text-slate-950 border-amber-400"
-                            : "bg-slate-900 border-slate-800 text-slate-400 hover:text-white"
-                        }`}
-                      >
-                        {tf}
-                      </button>
-                    ))}
+                    {(["1m", "5m", "15m", "30m", "1h", "4h", "1d"] as const).map((tf) => {
+                      const activeTfs =
+                        config.enabledTimeframes && config.enabledTimeframes.length > 0
+                          ? config.enabledTimeframes
+                          : [config.timeframe];
+                      const isOn = activeTfs.includes(tf);
+                      return (
+                        <button
+                          key={tf}
+                          onClick={() => {
+                            const next = isOn
+                              ? activeTfs.length > 1
+                                ? activeTfs.filter((x) => x !== tf)
+                                : activeTfs
+                              : [...activeTfs, tf];
+                            updateConfig({ enabledTimeframes: next, timeframe: next[0] }, true);
+                          }}
+                          className={`py-1.5 rounded-lg text-[11px] font-mono font-semibold border transition ${
+                            isOn
+                              ? "bg-amber-500 text-slate-950 border-amber-400"
+                              : "bg-slate-900 border-slate-800 text-slate-400 hover:text-white"
+                          }`}
+                        >
+                          {tf}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -1889,6 +1904,21 @@ export default function GoldTradingPortalPage() {
 
                 <div className="space-y-2.5 pt-1 text-xs">
                   {[
+                    {
+                      key: "partialTpEnabled",
+                      label: "Multi-Target Partial TP (TP1/TP2/TP3)",
+                      tip: "ON = takes partial profit at TP1, TP2, and runner TP3. Turn OFF to use a single TP only.",
+                    },
+                    {
+                      key: "dynamicSizingEnabled",
+                      label: "Dynamic Confluence Sizing (A+ Boost)",
+                      tip: "ON = scales size to 1.4x on 85%+ A+ setups and 0.65x on lower-confluence setups.",
+                    },
+                    {
+                      key: "postNewsCooldownEnabled",
+                      label: "Post-News Volatility Cool-Down",
+                      tip: "ON = waits after high-impact news until candle range calms below 2.2x ATR.",
+                    },
                     {
                       key: "skipDeadChop",
                       label: "Skip Dead Chop (Low-ADX Sideways)",

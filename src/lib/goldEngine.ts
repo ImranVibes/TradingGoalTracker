@@ -19,7 +19,11 @@ export interface GoldPortalConfig {
   mode: BotExecutionMode;
   frequency: SignalFrequencyMode;
   timeframe: "1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d";
+  enabledTimeframes?: ("1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d")[];
   enabledStrategies: GoldStrategyId[];
+  dynamicSizingEnabled?: boolean;
+  postNewsCooldownEnabled?: boolean;
+  partialTpEnabled?: boolean;
   riskPerTradePct: number;
   maxLots: number;
   skipIfMinLotExceedsRisk: boolean;
@@ -137,6 +141,10 @@ export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
   mode: "SEMI_AUTO",
   frequency: "BALANCED",
   timeframe: "5m",
+  enabledTimeframes: ["5m", "15m"],
+  dynamicSizingEnabled: true,
+  postNewsCooldownEnabled: true,
+  partialTpEnabled: true,
   enabledStrategies: [
     "LIQUIDITY_FVG",
     "SESSION_TRADING",

@@ -260,6 +260,11 @@ export async function placeBinanceGoldMarketOrder(
     midPrice?: number;
     stopLossPrice?: number;
     takeProfitPrice?: number;
+    tp1Price?: number;
+    tp3Price?: number;
+    partialTpEnabled?: boolean;
+    partialTp1Pct?: number;
+    partialTp2Pct?: number;
   }
 ) {
   const symbol = cfg.symbol || "XAUUSDT";
@@ -305,7 +310,50 @@ export async function placeBinanceGoldMarketOrder(
     }).catch(() => {});
   }
 
-  if (params.takeProfitPrice && params.takeProfitPrice > 0) {
+  const tp1Pct = Math.max(10, Math.min(70, params.partialTp1Pct ?? 30));
+  const tp2Pct = Math.max(10, Math.min(70, params.partialTp2Pct ?? 30));
+  const q1 = roundToStep((quantity * tp1Pct) / 100, meta.stepSize);
+  const q2 = roundToStep((quantity * tp2Pct) / 100, meta.stepSize);
+  const q3 = roundToStep(quantity - q1 - q2, meta.stepSize);
+  const canSplitTp =
+    Boolean(params.partialTpEnabled) &&
+    Boolean(params.tp1Price && params.tp3Price) &&
+    refPrice > 0 &&
+    q1 >= meta.minQty &&
+    q2 >= meta.minQty &&
+    q3 >= meta.minQty &&
+    q1 * refPrice >= meta.minNotional &&
+    q2 * refPrice >= meta.minNotional &&
+    q3 * refPrice >= meta.minNotional;
+
+  if (canSplitTp && params.tp1Price && params.takeProfitPrice && params.tp3Price) {
+    await signedRequest(cfg, "POST", "/fapi/v1/order", {
+      symbol,
+      side: closeSide,
+      type: "TAKE_PROFIT_MARKET",
+      stopPrice: roundToStep(params.tp1Price, meta.tickSize),
+      quantity: q1,
+      reduceOnly: "true",
+      workingType: "MARK_PRICE",
+    }).catch(() => {});
+    await signedRequest(cfg, "POST", "/fapi/v1/order", {
+      symbol,
+      side: closeSide,
+      type: "TAKE_PROFIT_MARKET",
+      stopPrice: roundToStep(params.takeProfitPrice, meta.tickSize),
+      quantity: q2,
+      reduceOnly: "true",
+      workingType: "MARK_PRICE",
+    }).catch(() => {});
+    await signedRequest(cfg, "POST", "/fapi/v1/order", {
+      symbol,
+      side: closeSide,
+      type: "TAKE_PROFIT_MARKET",
+      stopPrice: roundToStep(params.tp3Price, meta.tickSize),
+      closePosition: "true",
+      workingType: "MARK_PRICE",
+    }).catch(() => {});
+  } else if (params.takeProfitPrice && params.takeProfitPrice > 0) {
     const tp = roundToStep(params.takeProfitPrice, meta.tickSize);
     await signedRequest(cfg, "POST", "/fapi/v1/order", {
       symbol,
