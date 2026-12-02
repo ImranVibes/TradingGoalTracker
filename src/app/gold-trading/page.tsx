@@ -115,9 +115,14 @@ export default function GoldTradingPortalPage() {
   const [bnApiKey, setBnApiKey] = useState("");
   const [bnSecret, setBnSecret] = useState("");
   const [bnIsDemo, setBnIsDemo] = useState(false);
-  const [bnLeverage, setBnLeverage] = useState(100);
+  const [bnLeverage, setBnLeverage] = useState(20);
+  const [bnLeverageInput, setBnLeverageInput] = useState("20");
   const [bnMarginType, setBnMarginType] = useState<"ISOLATED" | "CROSSED">("ISOLATED");
-  const [bnMaxMarginRatio, setBnMaxMarginRatio] = useState(0.3);
+  const [bnMaxMarginRatio, setBnMaxMarginRatio] = useState(1);
+  const [bnMaxMarginInput, setBnMaxMarginInput] = useState("1");
+  const [bnModalFeedback, setBnModalFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const showBinanceModalRef = useRef(false);
+  showBinanceModalRef.current = showBinanceModal;
   const [bnModalTab, setBnModalTab] = useState<"account" | "connect">("account");
   const [bnSizeUnit, setBnSizeUnit] = useState<"XAU" | "USD">("XAU");
   const [bnUsdAmount, setBnUsdAmount] = useState(100);
@@ -306,9 +311,17 @@ export default function GoldTradingPortalPage() {
         if (e.localDemo) setLocalDemo(e.localDemo);
         if (e.binance) {
           setBinanceInfo(e.binance);
-          if (e.binance.leverage) setBnLeverage(e.binance.leverage);
-          if (e.binance.marginType) setBnMarginType(e.binance.marginType);
-          if (e.binance.maxMarginRatioPct !== undefined) setBnMaxMarginRatio(e.binance.maxMarginRatioPct);
+          if (!showBinanceModalRef.current) {
+            if (e.binance.leverage) {
+              setBnLeverage(e.binance.leverage);
+              setBnLeverageInput(String(e.binance.leverage));
+            }
+            if (e.binance.marginType) setBnMarginType(e.binance.marginType);
+            if (e.binance.maxMarginRatioPct !== undefined) {
+              setBnMaxMarginRatio(e.binance.maxMarginRatioPct);
+              setBnMaxMarginInput(String(e.binance.maxMarginRatioPct));
+            }
+          }
         }
         setConflictSummary(e.conflictSummary || null);
         if (e.activeSignals) setActiveSignals(e.activeSignals);
@@ -1027,10 +1040,10 @@ export default function GoldTradingPortalPage() {
 
       {toast && (
         <div
-          className={`fixed top-20 right-4 z-50 max-w-sm px-4 py-3 rounded-xl border text-xs font-semibold flex items-center gap-3 shadow-2xl backdrop-blur-md ${
+          className={`fixed top-4 left-1/2 -translate-x-1/2 z-[120] max-w-md w-[calc(100%-2rem)] sm:w-auto px-4 py-3 rounded-xl border text-xs font-semibold flex items-center justify-between gap-3 shadow-2xl backdrop-blur-md ${
             toast.type === "ok"
-              ? "bg-emerald-950/90 border-emerald-500/50 text-emerald-200"
-              : "bg-rose-950/90 border-rose-500/50 text-rose-200"
+              ? "bg-emerald-950/95 border-emerald-500/60 text-emerald-200"
+              : "bg-rose-950/95 border-rose-500/60 text-rose-200"
           }`}
         >
           <span>{toast.text}</span>
@@ -2249,13 +2262,34 @@ export default function GoldTradingPortalPage() {
               <div>
                 <h3 className="text-sm font-bold text-amber-300">Binance Futures (XAUUSDT) Control Center</h3>
                 <p className="text-[11px] text-slate-400">
-                  100x Leverage • Isolated/Cross Margin • Margin Ratio Guard • Local Demo Toggle
+                  {bnLeverage}x Leverage • Isolated/Cross Margin • Margin Ratio Guard • Local Demo Toggle
                 </p>
               </div>
-              <button onClick={() => setShowBinanceModal(false)} className="text-slate-400 hover:text-white px-2 py-1">
+              <button
+                onClick={() => {
+                  setBnModalFeedback(null);
+                  setShowBinanceModal(false);
+                }}
+                className="text-slate-400 hover:text-white px-2 py-1"
+              >
                 ✕
               </button>
             </div>
+
+            {bnModalFeedback && (
+              <div
+                className={`px-3 py-2 rounded-lg border text-xs font-semibold flex items-center justify-between gap-2 ${
+                  bnModalFeedback.type === "ok"
+                    ? "bg-emerald-950/80 border-emerald-500/50 text-emerald-200"
+                    : "bg-rose-950/80 border-rose-500/50 text-rose-200"
+                }`}
+              >
+                <span>{bnModalFeedback.text}</span>
+                <button onClick={() => setBnModalFeedback(null)} className="opacity-70 hover:opacity-100">
+                  ✕
+                </button>
+              </div>
+            )}
 
             {(binanceInfo?.connected || binanceInfo?.hasCredentials) && (
               <div className="flex gap-2 border-b border-slate-800 pb-2">
@@ -2299,13 +2333,13 @@ export default function GoldTradingPortalPage() {
 
                 <div className="grid grid-cols-3 gap-2">
                   <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">Leverage (Max 100x)</label>
+                    <label className="block text-[11px] text-slate-400 mb-1">Leverage (1x–100x)</label>
                     <input
-                      type="number"
-                      min="1"
-                      max="100"
-                      value={bnLeverage}
-                      onChange={(e) => setBnLeverage(Math.max(1, Math.min(100, Number(e.target.value) || 100)))}
+                      type="text"
+                      inputMode="numeric"
+                      value={bnLeverageInput}
+                      onChange={(e) => setBnLeverageInput(e.target.value)}
+                      placeholder="e.g. 20"
                       className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white font-mono"
                     />
                   </div>
@@ -2323,20 +2357,70 @@ export default function GoldTradingPortalPage() {
                   <div>
                     <label className="block text-[11px] text-slate-400 mb-1">Max Margin Ratio %</label>
                     <input
-                      type="number"
-                      step="0.1"
-                      min="0.1"
-                      max="50"
-                      value={bnMaxMarginRatio}
-                      onChange={(e) => setBnMaxMarginRatio(Math.max(0.1, Math.min(50, Number(e.target.value) || 0.3)))}
+                      type="text"
+                      inputMode="decimal"
+                      value={bnMaxMarginInput}
+                      onChange={(e) => setBnMaxMarginInput(e.target.value)}
+                      placeholder="e.g. 1"
                       className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white font-mono"
                     />
                   </div>
                 </div>
 
+                {(() => {
+                  const walletBal = Number(binanceInfo.snapshot?.balance ?? 0);
+                  const previewLev = Number(bnLeverageInput);
+                  const previewMarginPct = Number(bnMaxMarginInput);
+                  const validLev = Number.isFinite(previewLev) && previewLev > 0 ? previewLev : bnLeverage;
+                  const validMargin = Number.isFinite(previewMarginPct) && previewMarginPct > 0 ? previewMarginPct : bnMaxMarginRatio;
+                  const marginUsd = walletBal * (validMargin / 100);
+                  const tradeWorthUsd = marginUsd * validLev;
+                  const refGoldPrice = liveBid > 0 ? liveBid : 2650;
+                  const estXau = tradeWorthUsd / refGoldPrice;
+                  const minMarginNeededPct =
+                    walletBal > 0 && validLev > 0 ? (5 / (walletBal * validLev)) * 100 : 0;
+                  return (
+                    <div className="p-2.5 rounded-xl bg-slate-900/70 border border-slate-800 space-y-1.5 font-mono text-[11px]">
+                      <div className="flex items-center justify-between text-slate-300">
+                        <span>Margin at {validMargin}% of ${walletBal.toFixed(2)}:</span>
+                        <span className="font-bold text-white">${marginUsd.toFixed(2)}</span>
+                      </div>
+                      <div className="flex items-center justify-between text-slate-300">
+                        <span>Execution Worth at {validLev}x Leverage:</span>
+                        <span className="font-bold text-amber-300">
+                          ${tradeWorthUsd.toFixed(2)} (~{estXau.toFixed(4)} XAU)
+                        </span>
+                      </div>
+                      {walletBal > 0 && tradeWorthUsd < 5 && (
+                        <div className="text-[10px] text-amber-400 font-sans pt-0.5">
+                          Note: Binance XAUUSDT minimum order is ~$5.00 notional (needs at least{" "}
+                          {minMarginNeededPct.toFixed(1)}% margin at {validLev}x).
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 <button
                   disabled={bnBusy}
                   onClick={async () => {
+                    const parsedLev = Number(bnLeverageInput.trim());
+                    const parsedMargin = Number(bnMaxMarginInput.trim());
+                    if (!Number.isFinite(parsedLev) || parsedLev < 1 || parsedLev > 100) {
+                      const msg = "Leverage must be a number between 1x and 100x.";
+                      setBnModalFeedback({ type: "err", text: msg });
+                      showToast("err", msg);
+                      return;
+                    }
+                    if (!Number.isFinite(parsedMargin) || parsedMargin < 0.1 || parsedMargin > 100) {
+                      const msg = "Max Margin Ratio % must be between 0.1% and 100%.";
+                      setBnModalFeedback({ type: "err", text: msg });
+                      showToast("err", msg);
+                      return;
+                    }
+                    const cleanLev = Math.round(parsedLev);
+                    const cleanMargin = Number(parsedMargin.toFixed(2));
+                    setBnModalFeedback(null);
                     setBnBusy(true);
                     try {
                       const r = await fetch("/api/gold-portal/binance", {
@@ -2344,17 +2428,25 @@ export default function GoldTradingPortalPage() {
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({
                           action: "update_settings",
-                          leverage: bnLeverage,
+                          leverage: cleanLev,
                           marginType: bnMarginType,
-                          maxMarginRatioPct: bnMaxMarginRatio,
+                          maxMarginRatioPct: cleanMargin,
                         }),
                       });
                       const d = await r.json();
                       if (d.success) {
-                        showToast("ok", `Saved Binance XAUUSDT: ${bnLeverage}x ${bnMarginType}, Max Margin Ratio ${bnMaxMarginRatio}%`);
+                        setBnLeverage(cleanLev);
+                        setBnLeverageInput(String(cleanLev));
+                        setBnMaxMarginRatio(cleanMargin);
+                        setBnMaxMarginInput(String(cleanMargin));
+                        const msg = `Saved Binance XAUUSDT: ${cleanLev}x ${bnMarginType}, Max Margin Ratio ${cleanMargin}%`;
+                        setBnModalFeedback({ type: "ok", text: msg });
+                        showToast("ok", msg);
                         refreshPortal(selectedTf);
                       } else {
-                        showToast("err", d.error || "Failed to update Binance settings");
+                        const errMsg = d.error || "Failed to update Binance settings";
+                        setBnModalFeedback({ type: "err", text: errMsg });
+                        showToast("err", errMsg);
                       }
                     } finally {
                       setBnBusy(false);
@@ -2545,11 +2637,11 @@ export default function GoldTradingPortalPage() {
                 <div>
                   <label className="block text-[11px] text-slate-400 mb-1">Leverage (x)</label>
                   <input
-                    type="number"
-                    min="1"
-                    max="125"
-                    value={bnLeverage}
-                    onChange={(e) => setBnLeverage(Math.max(1, Math.min(125, Number(e.target.value) || 50)))}
+                    type="text"
+                    inputMode="numeric"
+                    value={bnLeverageInput}
+                    onChange={(e) => setBnLeverageInput(e.target.value)}
+                    placeholder="e.g. 20"
                     className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white font-mono"
                   />
                 </div>
@@ -2580,6 +2672,14 @@ export default function GoldTradingPortalPage() {
               <button
                 disabled={bnBusy}
                 onClick={async () => {
+                  const parsedLev = Number(bnLeverageInput.trim());
+                  if (!Number.isFinite(parsedLev) || parsedLev < 1 || parsedLev > 125) {
+                    const msg = "Leverage must be a number between 1x and 125x.";
+                    setBnModalFeedback({ type: "err", text: msg });
+                    showToast("err", msg);
+                    return;
+                  }
+                  const cleanLev = Math.round(parsedLev);
                   setBnBusy(true);
                   try {
                     const r = await fetch("/api/gold-portal/binance", {
@@ -2591,7 +2691,7 @@ export default function GoldTradingPortalPage() {
                         apiSecret: bnSecret,
                         isDemo: bnIsDemo,
                         label: bnLabel,
-                        leverage: bnLeverage,
+                        leverage: cleanLev,
                       }),
                     });
                     const d = await r.json();
