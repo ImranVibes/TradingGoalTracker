@@ -566,6 +566,29 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                             <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-[11px] font-mono">
                               {sig.timeframe} • {sig.confirmation || "CONFIRMED"}
                             </span>
+                            {sig.timestamp > 0 && (() => {
+                              const diffSec = Math.max(0, Math.floor((nowMs - sig.timestamp) / 1000));
+                              const ago =
+                                diffSec < 60
+                                  ? `${diffSec}s ago`
+                                  : diffSec < 3600
+                                  ? `${Math.floor(diffSec / 60)}m ago`
+                                  : diffSec < 86400
+                                  ? `${Math.floor(diffSec / 3600)}h ${Math.floor((diffSec % 3600) / 60)}m ago`
+                                  : `${Math.floor(diffSec / 86400)}d ago`;
+                              const exactTime = new Date(sig.timestamp).toLocaleTimeString([], {
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              });
+                              return (
+                                <span
+                                  title={new Date(sig.timestamp).toLocaleString()}
+                                  className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-amber-300 text-[11px] font-mono"
+                                >
+                                  {ago} ({exactTime})
+                                </span>
+                              );
+                            })()}
                             {sig.status === "EXECUTED" && (
                               <span className="inline-flex items-center gap-1 text-xs text-emerald-400 font-medium">
                                 <CheckCircle2 className="w-3.5 h-3.5" /> Executed
