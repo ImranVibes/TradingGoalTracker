@@ -1085,16 +1085,34 @@ export default function GoldTradingPortalPage() {
             <span>Account Mode</span>
             {!connected && (
               <button
-                onClick={() => setRightTab("demo_news")}
+                onClick={() => (binanceActive ? setShowBinanceModal(true) : setRightTab("demo_news"))}
                 className="text-[11px] text-amber-300 hover:text-amber-200 underline decoration-dotted"
-                title="Configure Starting Balance & Leverage"
+                title={binanceActive ? "Open Binance Futures Control Center" : "Configure Starting Balance & Leverage"}
               >
                 Setup
               </button>
             )}
           </div>
-          <div className={`text-sm font-mono font-bold mt-1 ${activeAccount?.isLive ? "text-rose-400" : "text-amber-300"}`}>
-            {connected ? (activeAccount?.isLive ? "cTrader LIVE" : "cTrader DEMO") : "LOCAL DEMO"}
+          <div
+            className={`text-sm font-mono font-bold mt-1 ${
+              binanceActive
+                ? binanceInfo?.isDemo
+                  ? "text-sky-300"
+                  : "text-emerald-400"
+                : activeAccount?.isLive
+                ? "text-rose-400"
+                : "text-amber-300"
+            }`}
+          >
+            {binanceActive
+              ? binanceInfo?.isDemo
+                ? "BINANCE DEMO"
+                : "BINANCE LIVE"
+              : connected
+              ? activeAccount?.isLive
+                ? "cTrader LIVE"
+                : "cTrader DEMO"
+              : "LOCAL DEMO"}
           </div>
         </div>
 
@@ -1420,7 +1438,7 @@ export default function GoldTradingPortalPage() {
 
           {rightTab === "ticket" ? (
             <div className="p-4 space-y-4">
-              {!connected && (
+              {!connected && !binanceActive && (
                 <div className="p-2.5 rounded-xl bg-sky-500/10 border border-sky-500/30 text-[11px] text-sky-200 flex items-center justify-between gap-2">
                   <span>Using <strong>Persistent Local Demo</strong> (no cTrader needed)</span>
                   <a
@@ -1429,6 +1447,20 @@ export default function GoldTradingPortalPage() {
                   >
                     Link cTrader
                   </a>
+                </div>
+              )}
+              {binanceActive && (
+                <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-200 flex items-center justify-between gap-2">
+                  <span>
+                    Trading <strong>{binanceInfo?.label || "Binance XAUUSDT"}</strong> ({binanceInfo?.isDemo ? "Demo" : "LIVE"})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowBinanceModal(true)}
+                    className="px-2 py-1 rounded bg-amber-500 text-slate-950 font-bold text-[10px] shrink-0"
+                  >
+                    Controls
+                  </button>
                 </div>
               )}
 
