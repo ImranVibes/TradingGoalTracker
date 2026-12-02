@@ -152,6 +152,7 @@ export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
     "EMA_CROSS_200",
     "CVD_DIVERGENCE",
     "TREND_PULLBACK",
+    "MACD_IMPULSE",
   ],
   riskPerTradePct: 1.0,
   maxLots: 0.25,
@@ -1033,6 +1034,39 @@ export function analyzeGoldSignals(params: {
     }
   }
 
+  // 8. MACD + EMA 50/200 Impulse (5m & 15m verified: MACD histogram zero-flip + EMA50/200 + ADX >= 20 + Volume)
+  if (adxEff >= 20 && volRatio >= minVolGate && macdSeries.length >= 30) {
+    const macdSigArr = calcEMA(macdSeries, 9);
+    const hNow = macdSeries[macdSeries.length - 1] - macdSigArr[macdSigArr.length - 1];
+    const hPrev = macdSeries[macdSeries.length - 2] - macdSigArr[macdSigArr.length - 2];
+
+    if (hPrev <= 0 && hNow > 0 && cLast.close > ema50 && cLast.close > ema200 && buyPressure >= 0.6) {
+      addCandidate(
+        "MACD_IMPULSE",
+        "MACD + EMA 50/200 Impulse",
+        "BUY",
+        75,
+        `MACD histogram flipped bullish above EMA50 ($${ema50.toFixed(1)}) & EMA200 ($${ema200.toFixed(1)}) with ${volRatio.toFixed(1)}x vol.`,
+        true,
+        false,
+        true,
+        1.8
+      );
+    } else if (hPrev >= 0 && hNow < 0 && cLast.close < ema50 && cLast.close < ema200 && sellPressure >= 0.6) {
+      addCandidate(
+        "MACD_IMPULSE",
+        "MACD + EMA 50/200 Impulse",
+        "SELL",
+        75,
+        `MACD histogram flipped bearish below EMA50 ($${ema50.toFixed(1)}) & EMA200 ($${ema200.toFixed(1)}) with ${volRatio.toFixed(1)}x vol.`,
+        true,
+        false,
+        true,
+        1.8
+      );
+    }
+  }
+
   // 8. 24/7 Live Monitor Pulse (emits MONITOR_ONLY signal when no high-accuracy strategy fired so Signal Feed stays alive 24/7)
   if (rawCandidates.length === 0) {
     const pulseSide: "BUY" | "SELL" =
@@ -1290,6 +1324,14 @@ export function analyzeGoldSignals(params: {
           : adxEff < 16
           ? { status: "PAUSED", detail: `Needs ADX >= 16 (now ${adx.toFixed(1)})` }
           : { status: "WAITING", detail: "Scanning for Price vs CVD divergence at Bollinger extreme" },
+    },
+    {
+      id: "MACD_IMPULSE",
+      name: "MACD + EMA 50/200 Impulse",
+      checkWait: () =>
+        adxEff < 20
+          ? { status: "PAUSED", detail: `Needs ADX >= 20 (now ${adx.toFixed(1)})` }
+          : { status: "WAITING", detail: "Waiting for MACD histogram zero-flip aligned with EMA50 & EMA200" },
     },
   ];
 

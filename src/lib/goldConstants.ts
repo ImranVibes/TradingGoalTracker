@@ -5,7 +5,8 @@ export type GoldStrategyId =
   | "EMA_CROSS_200"
   | "ICT_OTE_KILLZONE"
   | "CVD_DIVERGENCE"
-  | "TREND_PULLBACK";
+  | "TREND_PULLBACK"
+  | "MACD_IMPULSE";
 
 export const ALL_GOLD_STRATEGIES: {
   id: GoldStrategyId;
@@ -54,5 +55,11 @@ export const ALL_GOLD_STRATEGIES: {
     name: "24h Trend Pullback (EMA21/VWAP)",
     category: "Trend",
     desc: "24-hour trend continuation pullback to EMA21/VWAP aligned with EMA200, ADX, and orderflow across all sessions",
+  },
+  {
+    id: "MACD_IMPULSE",
+    name: "MACD + EMA 50/200 Impulse",
+    category: "Trend",
+    desc: "MACD histogram zero-line flip aligned with EMA 50 & EMA 200, ADX >= 20, and >= 1.1x volume surge (5m & 15m profitable)",
   },
 ];
