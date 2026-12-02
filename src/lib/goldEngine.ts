@@ -114,6 +114,7 @@ export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
     "ASIAN_LONDON_BREAKOUT",
     "EMA_CROSS_200",
     "CVD_DIVERGENCE",
+    "TREND_PULLBACK",
   ],
   riskPerTradePct: 1.0,
   maxLots: 0.25,
@@ -937,6 +938,55 @@ export function analyzeGoldSignals(params: {
           1.8
         );
       }
+    }
+  }
+
+  // 7. 24h Trend Pullback (EMA21 / VWAP + EMA200 + Orderflow — works across Asian, London, and NY)
+  if (adxEff >= 22) {
+    if (
+      cLast.close > ema200 &&
+      ema21 > ema50 &&
+      cPrev.low <= ema21 + atr * 0.25 &&
+      cLast.close > cPrev.high &&
+      cLast.close > vwap &&
+      buyPressure >= 0.65 &&
+      volRatio >= minVolGate &&
+      rsi >= 45 &&
+      rsi <= 65
+    ) {
+      addCandidate(
+        "TREND_PULLBACK",
+        "24h Trend Pullback (EMA21/VWAP)",
+        "BUY",
+        74,
+        `Bullish EMA21 ($${ema21.toFixed(2)}) pullback above EMA200 & VWAP with ${(buyPressure * 100).toFixed(0)}% buy orderflow.`,
+        true,
+        false,
+        true,
+        1.6
+      );
+    } else if (
+      cLast.close < ema200 &&
+      ema21 < ema50 &&
+      cPrev.high >= ema21 - atr * 0.25 &&
+      cLast.close < cPrev.low &&
+      cLast.close < vwap &&
+      sellPressure >= 0.65 &&
+      volRatio >= minVolGate &&
+      rsi >= 35 &&
+      rsi <= 55
+    ) {
+      addCandidate(
+        "TREND_PULLBACK",
+        "24h Trend Pullback (EMA21/VWAP)",
+        "SELL",
+        74,
+        `Bearish EMA21 ($${ema21.toFixed(2)}) pullback below EMA200 & VWAP with ${(sellPressure * 100).toFixed(0)}% sell orderflow.`,
+        true,
+        false,
+        true,
+        1.6
+      );
     }
   }
 

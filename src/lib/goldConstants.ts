@@ -4,7 +4,8 @@ export type GoldStrategyId =
   | "ASIAN_LONDON_BREAKOUT"
   | "EMA_CROSS_200"
   | "ICT_OTE_KILLZONE"
-  | "CVD_DIVERGENCE";
+  | "CVD_DIVERGENCE"
+  | "TREND_PULLBACK";
 
 export const ALL_GOLD_STRATEGIES: {
   id: GoldStrategyId;
@@ -47,5 +48,11 @@ export const ALL_GOLD_STRATEGIES: {
     name: "CVD + Price Divergence",
     category: "Orderflow",
     desc: "Detects Price vs Cumulative Volume Delta exhaustion + Bollinger + EMA200 + Orderflow confirmation (15m/1H/4H optimized)",
+  },
+  {
+    id: "TREND_PULLBACK",
+    name: "24h Trend Pullback (EMA21/VWAP)",
+    category: "Trend",
+    desc: "24-hour trend continuation pullback to EMA21/VWAP aligned with EMA200, ADX, and orderflow across all sessions",
   },
 ];
