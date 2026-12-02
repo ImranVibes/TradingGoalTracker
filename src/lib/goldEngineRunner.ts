@@ -294,8 +294,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       const sessionAllowed =
         (session === "ASIAN" && config.allowAsianSession) ||
         (session === "LONDON" && config.allowLondonSession) ||
-        ((session === "NEW_YORK" || session === "NY_OVERLAP") && config.allowNySession) ||
-        session === "OFF_HOURS";
+        ((session === "NEW_YORK" || session === "NY_OVERLAP") && config.allowNySession);
 
       if (isBinanceLive && binanceSnap && binanceCfg) {
         for (const pos of binanceSnap.positions) {
@@ -304,8 +303,9 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
           if (origRiskDist <= 0.2) continue;
           const favMove = pos.side === "BUY" ? livePrice - pos.entryPrice : pos.entryPrice - livePrice;
 
-          if (config.autoBreakeven && favMove >= origRiskDist * 1.0) {
-            const bePrice = Number((pos.side === "BUY" ? pos.entryPrice + 0.25 : pos.entryPrice - 0.25).toFixed(2));
+          if (config.autoBreakeven && favMove >= origRiskDist * 0.7) {
+            const beBuffer = Math.max(0.25, origRiskDist * 0.1);
+            const bePrice = Number((pos.side === "BUY" ? pos.entryPrice + beBuffer : pos.entryPrice - beBuffer).toFixed(2));
             const improves = pos.side === "BUY" ? pos.stopLoss < pos.entryPrice : pos.stopLoss > pos.entryPrice;
             if (improves) {
               try {
@@ -314,7 +314,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
                   id: `bbe_${now}`,
                   timestamp: now,
                   type: "SLTP_MANAGE",
-                  message: `[Binance] Moved ${pos.side} SL to Breakeven ($${bePrice}) at 1.0R.`,
+                  message: `[Binance] Moved ${pos.side} SL to Breakeven+ ($${bePrice}) at 0.7R.`,
                 });
               } catch {}
             }
@@ -346,8 +346,9 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
           if (origRiskDist <= 0.2) continue;
           const favMove = pos.side === "BUY" ? livePrice - pos.entryPrice : pos.entryPrice - livePrice;
 
-          if (config.autoBreakeven && favMove >= origRiskDist * 1.0) {
-            const bePrice = Number((pos.side === "BUY" ? pos.entryPrice + 0.2 : pos.entryPrice - 0.2).toFixed(2));
+          if (config.autoBreakeven && favMove >= origRiskDist * 0.7) {
+            const beBuffer = Math.max(0.2, origRiskDist * 0.1);
+            const bePrice = Number((pos.side === "BUY" ? pos.entryPrice + beBuffer : pos.entryPrice - beBuffer).toFixed(2));
             const improves = pos.side === "BUY" ? pos.stopLoss < pos.entryPrice : pos.stopLoss > pos.entryPrice;
             if (improves) {
               try {
@@ -363,7 +364,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
                   id: `be_${pos.positionId}_${now}`,
                   timestamp: now,
                   type: "SLTP_MANAGE",
-                  message: `Moved #${pos.positionId} (${pos.side}) SL to Breakeven ($${bePrice}) at 1.0R.`,
+                  message: `Moved #${pos.positionId} (${pos.side}) SL to Breakeven+ ($${bePrice}) at 0.7R.`,
                 });
               } catch {}
             }

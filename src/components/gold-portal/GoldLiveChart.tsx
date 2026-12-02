@@ -41,13 +41,16 @@ import {
 class ChartZonesRenderer implements ISeriesPrimitivePaneRenderer {
   private zones: ChartZone[];
   private series: ISeriesApi<"Candlestick">;
+  private onDraw?: () => void;
 
-  constructor(zones: ChartZone[], series: ISeriesApi<"Candlestick">) {
+  constructor(zones: ChartZone[], series: ISeriesApi<"Candlestick">, onDraw?: () => void) {
     this.zones = zones;
     this.series = series;
+    this.onDraw = onDraw;
   }
 
   draw(target: any) {
+    this.onDraw?.();
     if (!this.zones.length) return;
     target.useMediaCoordinateSpace(({ context, mediaSize }: { context: CanvasRenderingContext2D; mediaSize: { width: number; height: number } }) => {
       context.save();
@@ -82,6 +85,7 @@ class ChartZonesPrimitive implements ISeriesPrimitive<Time> {
   private zones: ChartZone[] = [];
   private series: ISeriesApi<"Candlestick"> | null = null;
   private requestUpdateCb?: () => void;
+  private onDrawCb?: () => void;
 
   attached({ series, requestUpdate }: SeriesAttachedParameter<Time>) {
     this.series = series as ISeriesApi<"Candlestick">;
@@ -93,19 +97,24 @@ class ChartZonesPrimitive implements ISeriesPrimitive<Time> {
     this.requestUpdateCb = undefined;
   }
 
+  setOnDraw(cb?: () => void) {
+    this.onDrawCb = cb;
+  }
+
   setZones(zones: ChartZone[]) {
     this.zones = zones;
     this.requestUpdateCb?.();
   }
 
   paneViews(): readonly ISeriesPrimitivePaneView[] {
-    if (!this.series || !this.zones.length) return [];
+    if (!this.series) return [];
     const series = this.series;
     const zones = this.zones;
+    const onDraw = this.onDrawCb;
     return [
       {
         zOrder: () => "bottom" as const,
-        renderer: () => new ChartZonesRenderer(zones, series),
+        renderer: () => new ChartZonesRenderer(zones, series, onDraw),
       },
     ];
   }
@@ -199,11 +208,59 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
   } | null>(null);
   const zonesPrimitiveRef = useRef<ChartZonesPrimitive>(new ChartZonesPrimitive());
   const drawingsCountRef = useRef(0);
-  const positionsCountRef = useRef(0);
+  const handleElRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const positionsRef = useRef<CTraderPosition[]>(positions);
+  const dragLevelRef = useRef(dragLevel);
+  const showSubPaneRef = useRef(false);
+
   drawingsCountRef.current = drawings.length;
-  positionsCountRef.current = positions.length;
+  positionsRef.current = positions;
+  dragLevelRef.current = dragLevel;
 
   const showSubPane = indicators.rsi.enabled || indicators.macd.enabled || indicators.atr.enabled;
+  showSubPaneRef.current = showSubPane;
+
+  const syncPositionHandles = useCallback(() => {
+    const series = candleSeriesRef.current;
+    if (!series) return;
+    const maxY = showSubPaneRef.current ? 390 : 480;
+    const drag = dragLevelRef.current;
+    for (const pos of positionsRef.current) {
+      const levels: Array<["TP" | "SL", number | undefined]> = [
+        [
+          "TP",
+          drag && drag.pos.positionId === pos.positionId && drag.field === "TP"
+            ? drag.price
+            : pos.takeProfit,
+        ],
+        [
+          "SL",
+          drag && drag.pos.positionId === pos.positionId && drag.field === "SL"
+            ? drag.price
+            : pos.stopLoss,
+        ],
+      ];
+      for (const [field, priceVal] of levels) {
+        const el = handleElRefs.current[`${pos.positionId}_${field}`];
+        if (!el) continue;
+        if (!priceVal) {
+          el.style.display = "none";
+          continue;
+        }
+        const y = series.priceToCoordinate(priceVal);
+        if (y === null || y < 6 || y > maxY) {
+          el.style.display = "none";
+        } else {
+          el.style.display = "flex";
+          el.style.transform = `translate3d(0, ${y - 11}px, 0)`;
+        }
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    syncPositionHandles();
+  }, [positions, dragLevel, showSubPane, syncPositionHandles]);
 
   // Load saved drawings
   useEffect(() => {
@@ -296,7 +353,7 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
     const bbLower = chart.addLineSeries({ color: "rgba(45,212,191,0.55)", lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
 
     chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
-      if (drawingsCountRef.current > 0 || positionsCountRef.current > 0) {
+      if (drawingsCountRef.current > 0) {
         setSvgTick((t) => t + 1);
       }
       if (range && subChartRef.current) {
@@ -309,6 +366,7 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
       }
     });
 
+    zonesPrimitiveRef.current.setOnDraw(syncPositionHandles);
     candleSeries.attachPrimitive(zonesPrimitiveRef.current);
 
     chartRef.current = chart;
@@ -792,8 +850,10 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
 
               const renderHandle = (field: "TP" | "SL", priceVal: number | undefined) => {
                 if (!priceVal || !candleSeriesRef.current) return null;
+                const handleKey = `${pos.positionId}_${field}`;
                 const y = candleSeriesRef.current.priceToCoordinate(priceVal);
-                if (y === null || y < 6 || y > (showSubPane ? 390 : 480)) return null;
+                const maxY = showSubPane ? 390 : 480;
+                const isVisible = y !== null && y >= 6 && y <= maxY;
                 const isDragging = dragLevel?.pos.positionId === pos.positionId && dragLevel.field === field;
                 const isTp = field === "TP";
                 const diffUsd = Number(
@@ -801,9 +861,17 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
                 );
                 return (
                   <div
-                    key={`${pos.positionId}_${field}`}
-                    style={{ top: y - 11 }}
-                    className="absolute left-0 right-16 flex items-center pointer-events-none"
+                    key={handleKey}
+                    ref={(el) => {
+                      handleElRefs.current[handleKey] = el;
+                    }}
+                    style={{
+                      top: 0,
+                      display: isVisible ? "flex" : "none",
+                      transform: isVisible ? `translate3d(0, ${y - 11}px, 0)` : undefined,
+                      willChange: "transform",
+                    }}
+                    className="absolute left-0 right-16 items-center pointer-events-none"
                   >
                     {isDragging && (
                       <div
@@ -816,7 +884,7 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
                       type="button"
                       onPointerDown={startDrag(field, priceVal)}
                       title={`Drag up/down to move ${field} for #${pos.positionId}`}
-                      className={`ml-auto pointer-events-auto cursor-ns-resize px-2 py-0.5 rounded-md text-[10px] font-mono font-bold shadow-lg border flex items-center gap-1 transition ${
+                      className={`ml-auto pointer-events-auto cursor-ns-resize px-2 py-0.5 rounded-md text-[10px] font-mono font-bold shadow-lg border flex items-center gap-1 transition-colors ${
                         isTp
                           ? "bg-emerald-950/90 border-emerald-400/70 text-emerald-200 hover:bg-emerald-900"
                           : "bg-rose-950/90 border-rose-400/70 text-rose-200 hover:bg-rose-900"

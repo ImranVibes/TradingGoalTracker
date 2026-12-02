@@ -520,11 +520,12 @@ export function processLocalDemoTick(
       const origRisk = Math.abs(posFinal.entryPrice - posFinal.origStopLoss);
       const favMove = posFinal.side === "BUY" ? exitRef - posFinal.entryPrice : posFinal.entryPrice - exitRef;
 
-      if (opts.autoBreakeven && origRisk > 0.2 && favMove >= origRisk * 1.0) {
-        const be = Number((posFinal.side === "BUY" ? posFinal.entryPrice + 0.2 : posFinal.entryPrice - 0.2).toFixed(2));
+      if (opts.autoBreakeven && origRisk > 0.2 && favMove >= origRisk * 0.7) {
+        const beBuffer = Math.max(0.2, origRisk * 0.1);
+        const be = Number((posFinal.side === "BUY" ? posFinal.entryPrice + beBuffer : posFinal.entryPrice - beBuffer).toFixed(2));
         if (!posFinal.stopLoss || (posFinal.side === "BUY" ? posFinal.stopLoss < posFinal.entryPrice : posFinal.stopLoss > posFinal.entryPrice)) {
           posFinal.stopLoss = be;
-          events.push(`Moved #${pid} SL to Breakeven ($${be}) at 1.0R`);
+          events.push(`Moved #${pid} SL to Breakeven+ ($${be}) at 0.7R`);
         }
       }
 

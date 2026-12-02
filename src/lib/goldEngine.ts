@@ -500,7 +500,7 @@ export function analyzeGoldSignals(params: {
     config.frequency === "AGGRESSIVE" ? 60 : config.frequency === "BALANCED" ? 70 : 80;
   const filterChop = config.skipDeadChop !== false;
   const adxEff = filterChop ? adx : Math.max(adx, 24);
-  const minVolGate = filterChop ? 1.1 : 0.75;
+  const minVolGate = filterChop ? 1.15 : 0.75;
 
   const htfScore =
     (h1Dir === "BULLISH" ? 1 : h1Dir === "BEARISH" ? -1 : 0) +
@@ -581,6 +581,35 @@ export function analyzeGoldSignals(params: {
   ) => {
     if (!config.enabledStrategies.includes(strategy)) return;
 
+    if (filterChop) {
+      const candleDate = new Date(cLast.time * 1000);
+      const candleHr = candleDate.getUTCHours();
+      const candleMin = candleDate.getUTCMinutes();
+      // 1. Skip dead sideways chop (ADX < 20) & weak volume (< 1.15x)
+      if (adxEff < 20 || volRatio < minVolGate) return;
+      // 2. Skip low-liquidity Rollover (21:00-00:00 UTC)
+      if (candleHr >= 21) return;
+      // 3. Avoid 5m/1m NY Open stop-sweep window (12:00-13:30 UTC) unless high-conviction surge
+      if (
+        (config.timeframe === "5m" || config.timeframe === "1m") &&
+        (candleHr === 12 || (candleHr === 13 && candleMin <= 30)) &&
+        !(volRatio >= 1.5 && adxEff >= 25 && isLiquidityOrOrderflow)
+      ) {
+        return;
+      }
+      // 4. EMA 200 trend alignment (allow counter-trend only for extreme S/R mean-reversion/sweep with 1.3x+ vol)
+      const isCounterEma200 =
+        (side === "BUY" && cLast.close < ema200) ||
+        (side === "SELL" && cLast.close > ema200);
+      if (isCounterEma200) {
+        const validExtremeReversal =
+          (isMeanRevert || strategy === "LIQUIDITY_FVG") &&
+          volRatio >= 1.3 &&
+          ((side === "BUY" && atSupportZone) || (side === "SELL" && atResistanceZone));
+        if (!validExtremeReversal) return;
+      }
+    }
+
     // Orderflow & HTF Confluence Scoring (High-confluence priority!)
     let conf = baseConfidence;
     if (side === "BUY" && buyPressure >= 0.65 && volRatio >= 1.15) conf += 6;
@@ -660,11 +689,11 @@ export function analyzeGoldSignals(params: {
       adaptiveRr = Math.max(config.defaultRrRatio, 2.25);
     }
 
-    const tp1Zone = rawTargets.find((d) => d >= slDistance * 0.9 && d <= slDistance * 1.45);
+    const tp1Zone = rawTargets.find((d) => d >= slDistance * 0.75 && d <= slDistance * 1.35);
     const tp2Zone = rawTargets.find((d) => d >= slDistance * 1.4 && d <= slDistance * 3.8);
     const tp3Zone = rawTargets.find((d) => d >= slDistance * 2.4 && d <= slDistance * 5.0 && (!tp2Zone || d > tp2Zone + atr * 0.5));
 
-    const tp1Dist = Number((tp1Zone ?? slDistance * 1.05).toFixed(2));
+    const tp1Dist = Number((tp1Zone ?? slDistance * 0.85).toFixed(2));
     const tp2Dist = Number((tp2Zone ?? slDistance * adaptiveRr).toFixed(2));
     const tp3Dist = Number(
       (tp3Zone ?? Math.max(tp2Dist * 1.55, slDistance * Math.max(3.0, adaptiveRr * 1.5))).toFixed(2)
@@ -1146,8 +1175,7 @@ export function analyzeGoldSignals(params: {
   const sessAllowed =
     (sessionInfo.session === "ASIAN" && config.allowAsianSession) ||
     (sessionInfo.session === "LONDON" && config.allowLondonSession) ||
-    ((sessionInfo.session === "NEW_YORK" || sessionInfo.session === "NY_OVERLAP") && config.allowNySession) ||
-    sessionInfo.session === "OFF_HOURS";
+    ((sessionInfo.session === "NEW_YORK" || sessionInfo.session === "NY_OVERLAP") && config.allowNySession);
 
   const checks: ConfluenceCheckItem[] = [
     {
@@ -1174,11 +1202,11 @@ export function analyzeGoldSignals(params: {
       id: "adx_chop",
       name: "Trend Strength (Anti-Chop ADX)",
       category: "Regime",
-      passedBuy: adxEff >= 18,
-      passedSell: adxEff >= 18,
+      passedBuy: adxEff >= 20,
+      passedSell: adxEff >= 20,
       currentValue: `ADX ${adx.toFixed(1)} (${conditionLabel})`,
-      requirement: filterChop ? "ADX >= 18 (Skip Dead Chop ON)" : "Bypassed (Skip Dead Chop OFF)",
-      explanation: "Low ADX (<18) means sideways chop where breakouts fail. Turn off Skip Dead Chop to override.",
+      requirement: filterChop ? "ADX >= 20 (Skip Dead Chop ON)" : "Bypassed (Skip Dead Chop OFF)",
+      explanation: "Low ADX (<20) means sideways chop where breakouts fail. Turn off Skip Dead Chop to override.",
     },
     {
       id: "orderflow",

@@ -378,8 +378,9 @@ export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): 
             exitReason = "TP2 Target";
           } else {
             const favMove = bar.close - halfSpread - openPos.entryPrice;
-            if (favMove >= openPos.origRiskDist * 0.85 && !openPos.movedBe) {
-              openPos.stopLoss = Number((openPos.entryPrice + 0.25).toFixed(2));
+            if (favMove >= openPos.origRiskDist * 0.7 && !openPos.movedBe) {
+              const beBuffer = Math.max(0.25, openPos.origRiskDist * 0.1);
+              openPos.stopLoss = Number((openPos.entryPrice + beBuffer).toFixed(2));
               openPos.movedBe = true;
             }
             if (favMove >= openPos.origRiskDist * 1.25) {
@@ -412,8 +413,9 @@ export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): 
             exitReason = "TP2 Target";
           } else {
             const favMove = openPos.entryPrice - (bar.close + halfSpread);
-            if (favMove >= openPos.origRiskDist * 0.85 && !openPos.movedBe) {
-              openPos.stopLoss = Number((openPos.entryPrice - 0.25).toFixed(2));
+            if (favMove >= openPos.origRiskDist * 0.7 && !openPos.movedBe) {
+              const beBuffer = Math.max(0.25, openPos.origRiskDist * 0.1);
+              openPos.stopLoss = Number((openPos.entryPrice - beBuffer).toFixed(2));
               openPos.movedBe = true;
             }
             if (favMove >= openPos.origRiskDist * 1.25) {
@@ -496,7 +498,7 @@ export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): 
           (sig.side === "BUY" ? fillPrice - sig.slDistance : fillPrice + sig.slDistance).toFixed(2)
         );
         const tp1 = Number(
-          (sig.side === "BUY" ? fillPrice + sig.slDistance * 0.9 : fillPrice - sig.slDistance * 0.9).toFixed(2)
+          (sig.side === "BUY" ? fillPrice + sig.slDistance * 0.75 : fillPrice - sig.slDistance * 0.75).toFixed(2)
         );
         const tp2 = Number(
           (sig.side === "BUY" ? fillPrice + sig.slDistance * 1.5 : fillPrice - sig.slDistance * 1.5).toFixed(2)
