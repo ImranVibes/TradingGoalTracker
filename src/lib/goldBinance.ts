@@ -1,0 +1,337 @@
+import crypto from "crypto";
+import { getSettingValue, setSettingValue } from "./db";
+
+export const GOLD_BINANCE_KEY = "gold_binance_config_v1";
+
+export interface StoredGoldBinanceConfig {
+  enabled: boolean;
+  isDemo: boolean;
+  label: string;
+  symbol: string;
+  leverage: number;
+  apiKey: string;
+  encryptedSecret: string;
+}
+
+export interface BinanceGoldPosition {
+  positionId: number;
+  symbol: string;
+  side: "BUY" | "SELL";
+  qty: number;
+  lots: number;
+  entryPrice: number;
+  markPrice: number;
+  unrealizedPnl: number;
+  stopLoss?: number;
+  takeProfit?: number;
+  strategy: string;
+}
+
+export interface BinanceGoldSnapshot {
+  balance: number;
+  equity: number;
+  unrealizedPnl: number;
+  marginUsed: number;
+  freeMargin: number;
+  positions: BinanceGoldPosition[];
+  spot: {
+    bid: number;
+    ask: number;
+    mid: number;
+    spread: number;
+  };
+}
+
+function getEncKey(): Buffer {
+  const raw = process.env.AUTH_SECRET || process.env.DATABASE_URL || "trading-goal-tracker-gold-binance-secret";
+  return crypto.createHash("sha256").update(raw).digest();
+}
+
+export function encryptSecret(plain: string): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", getEncKey(), iv);
+  const enc = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString("hex")}:${tag.toString("hex")}:${enc.toString("hex")}`;
+}
+
+export function decryptSecret(payload: string): string {
+  const parts = payload.split(":");
+  if (parts.length !== 3) return "";
+  const [ivHex, tagHex, encHex] = parts;
+  const decipher = crypto.createDecipheriv("aes-256-gcm", getEncKey(), Buffer.from(ivHex, "hex"));
+  decipher.setAuthTag(Buffer.from(tagHex, "hex"));
+  const dec = Buffer.concat([decipher.update(Buffer.from(encHex, "hex")), decipher.final()]);
+  return dec.toString("utf8");
+}
+
+export async function getGoldBinanceConfig(): Promise<StoredGoldBinanceConfig | null> {
+  return getSettingValue<StoredGoldBinanceConfig>(GOLD_BINANCE_KEY);
+}
+
+export async function saveGoldBinanceConfig(cfg: StoredGoldBinanceConfig | null): Promise<void> {
+  await setSettingValue(GOLD_BINANCE_KEY, cfg);
+}
+
+function getBaseUrl(isDemo: boolean): string {
+  return isDemo ? "https://demo-fapi.binance.com" : "https://fapi.binance.com";
+}
+
+async function signedRequest(
+  cfg: StoredGoldBinanceConfig,
+  method: "GET" | "POST" | "DELETE",
+  path: string,
+  params: Record<string, string | number | boolean> = {}
+) {
+  const secret = decryptSecret(cfg.encryptedSecret);
+  if (!cfg.apiKey || !secret) {
+    throw new Error("Binance API key/secret missing");
+  }
+  const qsParams = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null) qsParams.set(k, String(v));
+  }
+  qsParams.set("recvWindow", "10000");
+  qsParams.set("timestamp", String(Date.now()));
+
+  const query = qsParams.toString();
+  const signature = crypto.createHmac("sha256", secret).update(query).digest("hex");
+  const url = `${getBaseUrl(cfg.isDemo)}${path}?${query}&signature=${signature}`;
+
+  const res = await fetch(url, {
+    method,
+    headers: {
+      "X-MBX-APIKEY": cfg.apiKey,
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    cache: "no-store",
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data?.msg ? `Binance (${data.code}): ${data.msg}` : `Binance HTTP ${res.status}`);
+  }
+  return data;
+}
+
+const symbolMetaCache: Record<string, { stepSize: number; minQty: number; tickSize: number; fetchedAt: number }> = {};
+
+async function getSymbolPrecision(isDemo: boolean, symbol: string) {
+  const key = `${isDemo ? "demo" : "live"}_${symbol}`;
+  const cached = symbolMetaCache[key];
+  if (cached && Date.now() - cached.fetchedAt < 10 * 60 * 1000) return cached;
+
+  try {
+    const res = await fetch(`${getBaseUrl(isDemo)}/fapi/v1/exchangeInfo`, { cache: "no-store" });
+    if (res.ok) {
+      const info = await res.json();
+      const sym = (info.symbols || []).find((s: any) => s.symbol === symbol);
+      if (sym) {
+        const lotFilter = (sym.filters || []).find((f: any) => f.filterType === "LOT_SIZE");
+        const priceFilter = (sym.filters || []).find((f: any) => f.filterType === "PRICE_FILTER");
+        const meta = {
+          stepSize: Number(lotFilter?.stepSize || 0.001),
+          minQty: Number(lotFilter?.minQty || 0.001),
+          tickSize: Number(priceFilter?.tickSize || 0.01),
+          fetchedAt: Date.now(),
+        };
+        symbolMetaCache[key] = meta;
+        return meta;
+      }
+    }
+  } catch {}
+  return { stepSize: 0.001, minQty: 0.001, tickSize: 0.01, fetchedAt: Date.now() };
+}
+
+function roundToStep(val: number, step: number): number {
+  if (step <= 0) return Number(val.toFixed(4));
+  const decimals = Math.max(0, Math.round(-Math.log10(step)));
+  const stepped = Math.floor(val / step) * step;
+  return Number(stepped.toFixed(decimals));
+}
+
+export async function setBinanceGoldLeverage(cfg: StoredGoldBinanceConfig, leverage: number): Promise<void> {
+  await signedRequest(cfg, "POST", "/fapi/v1/leverage", {
+    symbol: cfg.symbol || "XAUUSDT",
+    leverage: Math.max(1, Math.min(125, Math.round(leverage))),
+  });
+}
+
+export async function getBinanceGoldSnapshot(cfg: StoredGoldBinanceConfig): Promise<BinanceGoldSnapshot> {
+  const symbol = cfg.symbol || "XAUUSDT";
+  const [account, posRisk, openOrders, tickerRes] = await Promise.all([
+    signedRequest(cfg, "GET", "/fapi/v2/account"),
+    signedRequest(cfg, "GET", "/fapi/v2/positionRisk", { symbol }),
+    signedRequest(cfg, "GET", "/fapi/v1/openOrders", { symbol }),
+    fetch(`${getBaseUrl(cfg.isDemo)}/fapi/v1/ticker/bookTicker?symbol=${symbol}`, { cache: "no-store" }),
+  ]);
+
+  const ticker = tickerRes.ok ? await tickerRes.json() : { bidPrice: "0", askPrice: "0" };
+  const bid = Number(ticker.bidPrice || 0);
+  const ask = Number(ticker.askPrice || 0);
+  const mid = bid > 0 && ask > 0 ? Number(((bid + ask) / 2).toFixed(2)) : 0;
+  const spread = bid > 0 && ask > 0 ? Number((ask - bid).toFixed(2)) : 0.2;
+
+  const balance = Number(account.totalWalletBalance || 0);
+  const unrealizedPnl = Number(account.totalUnrealizedProfit || 0);
+  const equity = Number(account.totalMarginBalance || balance + unrealizedPnl);
+  const marginUsed = Number(account.totalInitialMargin || 0);
+  const freeMargin = Number(account.availableBalance || Math.max(0, equity - marginUsed));
+
+  const slOrder = (openOrders || []).find((o: any) => o.type === "STOP_MARKET" || o.type === "STOP");
+  const tpOrder = (openOrders || []).find((o: any) => o.type === "TAKE_PROFIT_MARKET" || o.type === "TAKE_PROFIT");
+
+  const positions: BinanceGoldPosition[] = (posRisk || [])
+    .filter((p: any) => Math.abs(Number(p.positionAmt || 0)) > 0)
+    .map((p: any, idx: number) => {
+      const amt = Number(p.positionAmt);
+      const qty = Math.abs(amt);
+      return {
+        positionId: idx + 1,
+        symbol: p.symbol,
+        side: amt > 0 ? "BUY" : "SELL",
+        qty,
+        lots: Number(qty.toFixed(3)),
+        entryPrice: Number(Number(p.entryPrice || 0).toFixed(2)),
+        markPrice: Number(Number(p.markPrice || mid).toFixed(2)),
+        unrealizedPnl: Number(Number(p.unRealizedProfit || 0).toFixed(2)),
+        stopLoss: slOrder ? Number(slOrder.stopPrice) : undefined,
+        takeProfit: tpOrder ? Number(tpOrder.stopPrice) : undefined,
+        strategy: cfg.label || "Binance Futures",
+      };
+    });
+
+  return {
+    balance: Number(balance.toFixed(2)),
+    equity: Number(equity.toFixed(2)),
+    unrealizedPnl: Number(unrealizedPnl.toFixed(2)),
+    marginUsed: Number(marginUsed.toFixed(2)),
+    freeMargin: Number(freeMargin.toFixed(2)),
+    positions,
+    spot: { bid, ask, mid, spread },
+  };
+}
+
+export async function placeBinanceGoldMarketOrder(
+  cfg: StoredGoldBinanceConfig,
+  params: {
+    side: "BUY" | "SELL";
+    qtyOz: number;
+    stopLossPrice?: number;
+    takeProfitPrice?: number;
+  }
+) {
+  const symbol = cfg.symbol || "XAUUSDT";
+  const meta = await getSymbolPrecision(cfg.isDemo, symbol);
+  const quantity = Math.max(meta.minQty, roundToStep(params.qtyOz, meta.stepSize));
+
+  const order = await signedRequest(cfg, "POST", "/fapi/v1/order", {
+    symbol,
+    side: params.side,
+    type: "MARKET",
+    quantity,
+  });
+
+  const closeSide = params.side === "BUY" ? "SELL" : "BUY";
+  if (params.stopLossPrice && params.stopLossPrice > 0) {
+    const sl = roundToStep(params.stopLossPrice, meta.tickSize);
+    await signedRequest(cfg, "POST", "/fapi/v1/order", {
+      symbol,
+      side: closeSide,
+      type: "STOP_MARKET",
+      stopPrice: sl,
+      closePosition: "true",
+      workingType: "MARK_PRICE",
+    }).catch(() => {});
+  }
+
+  if (params.takeProfitPrice && params.takeProfitPrice > 0) {
+    const tp = roundToStep(params.takeProfitPrice, meta.tickSize);
+    await signedRequest(cfg, "POST", "/fapi/v1/order", {
+      symbol,
+      side: closeSide,
+      type: "TAKE_PROFIT_MARKET",
+      stopPrice: tp,
+      closePosition: "true",
+      workingType: "MARK_PRICE",
+    }).catch(() => {});
+  }
+
+  return { order, quantity };
+}
+
+export async function amendBinanceGoldSLTP(
+  cfg: StoredGoldBinanceConfig,
+  posSide: "BUY" | "SELL",
+  stopLossPrice?: number,
+  takeProfitPrice?: number
+) {
+  const symbol = cfg.symbol || "XAUUSDT";
+  const meta = await getSymbolPrecision(cfg.isDemo, symbol);
+  await signedRequest(cfg, "DELETE", "/fapi/v1/allOpenOrders", { symbol }).catch(() => {});
+
+  const closeSide = posSide === "BUY" ? "SELL" : "BUY";
+  if (stopLossPrice && stopLossPrice > 0) {
+    await signedRequest(cfg, "POST", "/fapi/v1/order", {
+      symbol,
+      side: closeSide,
+      type: "STOP_MARKET",
+      stopPrice: roundToStep(stopLossPrice, meta.tickSize),
+      closePosition: "true",
+      workingType: "MARK_PRICE",
+    });
+  }
+  if (takeProfitPrice && takeProfitPrice > 0) {
+    await signedRequest(cfg, "POST", "/fapi/v1/order", {
+      symbol,
+      side: closeSide,
+      type: "TAKE_PROFIT_MARKET",
+      stopPrice: roundToStep(takeProfitPrice, meta.tickSize),
+      closePosition: "true",
+      workingType: "MARK_PRICE",
+    });
+  }
+}
+
+export async function closeBinanceGoldPosition(
+  cfg: StoredGoldBinanceConfig,
+  posSide: "BUY" | "SELL",
+  qtyOz: number,
+  closePct = 100
+) {
+  const symbol = cfg.symbol || "XAUUSDT";
+  const meta = await getSymbolPrecision(cfg.isDemo, symbol);
+  const rawQty = closePct >= 99 ? qtyOz : (qtyOz * closePct) / 100;
+  const quantity = Math.max(meta.minQty, roundToStep(rawQty, meta.stepSize));
+  const closeSide = posSide === "BUY" ? "SELL" : "BUY";
+
+  const order = await signedRequest(cfg, "POST", "/fapi/v1/order", {
+    symbol,
+    side: closeSide,
+    type: "MARKET",
+    quantity,
+    reduceOnly: "true",
+  });
+
+  if (closePct >= 99) {
+    await signedRequest(cfg, "DELETE", "/fapi/v1/allOpenOrders", { symbol }).catch(() => {});
+  }
+  return order;
+}
+
+export async function getBinanceGoldTrades(cfg: StoredGoldBinanceConfig) {
+  const symbol = cfg.symbol || "XAUUSDT";
+  const rows = await signedRequest(cfg, "GET", "/fapi/v1/userTrades", { symbol, limit: 30 });
+  return (rows || [])
+    .slice()
+    .reverse()
+    .map((t: any) => ({
+      dealId: Number(t.id),
+      side: t.side === "BUY" ? "BUY" : "SELL",
+      lots: Number(t.qty),
+      executionPrice: Number(t.price),
+      commission: Number(t.commission || 0),
+      netPnl: Number(t.realizedPnl || 0) - Number(t.commission || 0),
+      isClosing: Math.abs(Number(t.realizedPnl || 0)) > 0,
+      timestamp: Number(t.time),
+    }));
+}

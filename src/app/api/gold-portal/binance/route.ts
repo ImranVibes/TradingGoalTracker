@@ -1,0 +1,187 @@
+import { NextRequest, NextResponse } from "next/server";
+import {
+  amendBinanceGoldSLTP,
+  closeBinanceGoldPosition,
+  encryptSecret,
+  getBinanceGoldSnapshot,
+  getBinanceGoldTrades,
+  getGoldBinanceConfig,
+  placeBinanceGoldMarketOrder,
+  saveGoldBinanceConfig,
+  setBinanceGoldLeverage,
+  StoredGoldBinanceConfig,
+} from "@/lib/goldBinance";
+import { notifyGoldTradeOpened } from "@/lib/goldTelegram";
+
+export const dynamic = "force-dynamic";
+
+function maskKey(k: string): string {
+  if (!k || k.length < 10) return "****";
+  return `${k.slice(0, 6)}...${k.slice(-4)}`;
+}
+
+export async function GET() {
+  try {
+    const cfg = await getGoldBinanceConfig();
+    if (!cfg || !cfg.apiKey) {
+      return NextResponse.json({
+        success: true,
+        connected: false,
+        enabled: false,
+      });
+    }
+
+    let snapshot = null;
+    let trades: any[] = [];
+    let error: string | null = null;
+    try {
+      [snapshot, trades] = await Promise.all([
+        getBinanceGoldSnapshot(cfg),
+        getBinanceGoldTrades(cfg),
+      ]);
+    } catch (err: any) {
+      error = err?.message || "Failed to fetch Binance account";
+    }
+
+    return NextResponse.json({
+      success: true,
+      connected: Boolean(snapshot),
+      enabled: cfg.enabled,
+      isDemo: cfg.isDemo,
+      label: cfg.label,
+      symbol: cfg.symbol,
+      leverage: cfg.leverage,
+      apiKeyPreview: maskKey(cfg.apiKey),
+      snapshot,
+      trades,
+      error,
+    });
+  } catch (err: any) {
+    return NextResponse.json(
+      { success: false, error: err?.message || "Binance status error" },
+      { status: 500 }
+    );
+  }
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const body = await req.json();
+
+    if (body.action === "connect") {
+      const apiKey = String(body.apiKey || "").trim();
+      const apiSecret = String(body.apiSecret || "").trim();
+      if (!apiKey || !apiSecret) {
+        return NextResponse.json(
+          { success: false, error: "API Key and API Secret are required" },
+          { status: 400 }
+        );
+      }
+
+      const candidate: StoredGoldBinanceConfig = {
+        enabled: true,
+        isDemo: Boolean(body.isDemo),
+        label: String(body.label || (body.isDemo ? "Binance Demo" : "Binance Sub-Account")).slice(0, 40),
+        symbol: "XAUUSDT",
+        leverage: Math.max(1, Math.min(125, Number(body.leverage || 50))),
+        apiKey,
+        encryptedSecret: encryptSecret(apiSecret),
+      };
+
+      await setBinanceGoldLeverage(candidate, candidate.leverage).catch(() => {});
+      const snapshot = await getBinanceGoldSnapshot(candidate);
+      await saveGoldBinanceConfig(candidate);
+
+      return NextResponse.json({
+        success: true,
+        connected: true,
+        enabled: true,
+        isDemo: candidate.isDemo,
+        label: candidate.label,
+        leverage: candidate.leverage,
+        apiKeyPreview: maskKey(candidate.apiKey),
+        snapshot,
+      });
+    }
+
+    if (body.action === "disconnect") {
+      await saveGoldBinanceConfig(null);
+      return NextResponse.json({ success: true, connected: false });
+    }
+
+    const cfg = await getGoldBinanceConfig();
+    if (!cfg || !cfg.apiKey) {
+      return NextResponse.json({ success: false, error: "Binance account not connected" }, { status: 400 });
+    }
+
+    if (body.action === "toggle") {
+      cfg.enabled = Boolean(body.enabled);
+      await saveGoldBinanceConfig(cfg);
+      return NextResponse.json({ success: true, enabled: cfg.enabled });
+    }
+
+    if (body.action === "order") {
+      const side = body.side === "SELL" ? "SELL" : "BUY";
+      const snap = await getBinanceGoldSnapshot(cfg);
+      const mid = snap.spot.mid || Number(body.entryPrice || 3600);
+      const slDist = body.slDistance ? Number(body.slDistance) : undefined;
+      const tpDist = body.tpDistance ? Number(body.tpDistance) : undefined;
+      const slPrice = slDist ? (side === "BUY" ? mid - slDist : mid + slDist) : undefined;
+      const tpPrice = tpDist ? (side === "BUY" ? mid + tpDist : mid - tpDist) : undefined;
+
+      // Support either explicit qtyOz or risk-based sizing from equity
+      const qtyOz = body.qtyOz
+        ? Number(body.qtyOz)
+        : Math.max(0.001, Number(((snap.equity * 0.02) / Math.max(1, slDist || 5)).toFixed(3)));
+
+      const { quantity } = await placeBinanceGoldMarketOrder(cfg, {
+        side,
+        qtyOz,
+        stopLossPrice: slPrice,
+        takeProfitPrice: tpPrice,
+      });
+
+      void notifyGoldTradeOpened({
+        accountMode: cfg.isDemo ? "Binance Demo" : `${cfg.label} (LIVE)`,
+        side,
+        lots: quantity,
+        entryPrice: mid,
+        stopLoss: slPrice,
+        takeProfit: tpPrice,
+        strategy: body.strategy || "Manual",
+        balance: snap.balance,
+        equity: snap.equity,
+      });
+
+      return NextResponse.json({ success: true, quantity });
+    }
+
+    if (body.action === "close") {
+      const snap = await getBinanceGoldSnapshot(cfg);
+      const pos = snap.positions[0];
+      if (!pos) return NextResponse.json({ success: false, error: "No open Binance XAUUSDT position" }, { status: 404 });
+      await closeBinanceGoldPosition(cfg, pos.side, pos.qty, Number(body.closePct || 100));
+      return NextResponse.json({ success: true });
+    }
+
+    if (body.action === "amend") {
+      const snap = await getBinanceGoldSnapshot(cfg);
+      const pos = snap.positions[0];
+      if (!pos) return NextResponse.json({ success: false, error: "No open Binance XAUUSDT position" }, { status: 404 });
+      await amendBinanceGoldSLTP(
+        cfg,
+        pos.side,
+        body.stopLoss !== undefined ? Number(body.stopLoss) : pos.stopLoss,
+        body.takeProfit !== undefined ? Number(body.takeProfit) : pos.takeProfit
+      );
+      return NextResponse.json({ success: true });
+    }
+
+    return NextResponse.json({ success: false, error: "Unknown Binance action" }, { status: 400 });
+  } catch (err: any) {
+    return NextResponse.json(
+      { success: false, error: err?.message || "Binance action failed" },
+      { status: 500 }
+    );
+  }
+}

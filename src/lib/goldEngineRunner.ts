@@ -32,6 +32,13 @@ import {
   saveLocalDemoAccount,
 } from "@/lib/goldDemoAccount";
 import { notifyGoldTradeClosed, notifyGoldTradeOpened } from "@/lib/goldTelegram";
+import {
+  amendBinanceGoldSLTP,
+  BinanceGoldSnapshot,
+  getBinanceGoldSnapshot,
+  getGoldBinanceConfig,
+  placeBinanceGoldMarketOrder,
+} from "@/lib/goldBinance";
 
 const htfCache: Record<string, { candles: GoldCandle[]; fetchedAt: number }> = {};
 
@@ -125,9 +132,17 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
 
     const accessToken = await getValidAccessToken();
     const active = await getActiveSelection();
+    const binanceCfg = await getGoldBinanceConfig();
 
     let snapshot = null;
+    let binanceSnap: BinanceGoldSnapshot | null = null;
     let candles: GoldCandle[] = [];
+
+    if (binanceCfg?.enabled && binanceCfg.apiKey) {
+      try {
+        binanceSnap = await getBinanceGoldSnapshot(binanceCfg);
+      } catch {}
+    }
 
     if (accessToken && active) {
       try {
@@ -158,12 +173,13 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       candles = fallbackCandles;
     }
 
-    const livePrice = snapshot?.spot?.mid || candles[candles.length - 1]?.close || 2650;
-    const isCTraderLive = Boolean(accessToken && active && snapshot);
+    const livePrice = binanceSnap?.spot?.mid || snapshot?.spot?.mid || candles[candles.length - 1]?.close || 2650;
+    const isBinanceLive = Boolean(binanceCfg?.enabled && binanceSnap);
+    const isCTraderLive = !isBinanceLive && Boolean(accessToken && active && snapshot);
 
     // Always process Local Demo ticks (SL / TP1 / TP2 / TP3 / Break-Even / Trailing)
     const demoPreMetrics = computeDemoAccountMetrics(localDemo, livePrice);
-    const equity = isCTraderLive ? snapshot!.equity : demoPreMetrics.equity;
+    const equity = isBinanceLive ? binanceSnap!.equity : isCTraderLive ? snapshot!.equity : demoPreMetrics.equity;
 
     const analysis = analyzeGoldSignals({
       candles,
@@ -237,6 +253,48 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         ((session === "NEW_YORK" || session === "NY_OVERLAP") && config.allowNySession) ||
         session === "OFF_HOURS";
 
+      if (isBinanceLive && binanceSnap && binanceCfg) {
+        for (const pos of binanceSnap.positions) {
+          if (!pos.stopLoss || !livePrice) continue;
+          const origRiskDist = Math.abs(pos.entryPrice - pos.stopLoss);
+          if (origRiskDist <= 0.2) continue;
+          const favMove = pos.side === "BUY" ? livePrice - pos.entryPrice : pos.entryPrice - livePrice;
+
+          if (config.autoBreakeven && favMove >= origRiskDist * 1.0) {
+            const bePrice = Number((pos.side === "BUY" ? pos.entryPrice + 0.25 : pos.entryPrice - 0.25).toFixed(2));
+            const improves = pos.side === "BUY" ? pos.stopLoss < pos.entryPrice : pos.stopLoss > pos.entryPrice;
+            if (improves) {
+              try {
+                await amendBinanceGoldSLTP(binanceCfg, pos.side, bePrice, pos.takeProfit);
+                state.auditLog.unshift({
+                  id: `bbe_${now}`,
+                  timestamp: now,
+                  type: "SLTP_MANAGE",
+                  message: `[Binance] Moved ${pos.side} SL to Breakeven ($${bePrice}) at 1.0R.`,
+                });
+              } catch {}
+            }
+          }
+
+          if (config.autoTrailingStop && favMove >= origRiskDist * 1.5) {
+            const trailDist = Math.max(1.2, analysis.overview.atr * 1.3);
+            const targetSl = Number((pos.side === "BUY" ? livePrice - trailDist : livePrice + trailDist).toFixed(2));
+            const improves = pos.side === "BUY" ? targetSl > pos.stopLoss + 0.3 : targetSl < pos.stopLoss - 0.3;
+            if (improves) {
+              try {
+                await amendBinanceGoldSLTP(binanceCfg, pos.side, targetSl, pos.takeProfit);
+                state.auditLog.unshift({
+                  id: `btr_${now}`,
+                  timestamp: now,
+                  type: "SLTP_MANAGE",
+                  message: `[Binance] Trailed ${pos.side} SL tighter to $${targetSl}.`,
+                });
+              } catch {}
+            }
+          }
+        }
+      }
+
       if (isCTraderLive && snapshot) {
         for (const pos of snapshot.positions) {
           if (!pos.stopLoss || !livePrice) continue;
@@ -296,9 +354,17 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       const topSignal = analysis.signals.find((s) => s.status === "ACTIVE");
       if (topSignal && topSignal.id !== state.lastSignalId) {
         const cooldownMs = config.cooldownMinutes * 60 * 1000;
-        const spread = isCTraderLive ? snapshot?.spot?.spread ?? 0.3 : localDemo.settings.spreadUsd;
-        const openCount = isCTraderLive ? snapshot!.positions.length : localDemo.positions.length;
-        const minLotRiskUsd = 0.01 * topSignal.slDistance * 100;
+        const spread = isBinanceLive
+          ? binanceSnap?.spot?.spread ?? 0.25
+          : isCTraderLive
+          ? snapshot?.spot?.spread ?? 0.3
+          : localDemo.settings.spreadUsd;
+        const openCount = isBinanceLive
+          ? binanceSnap!.positions.length
+          : isCTraderLive
+          ? snapshot!.positions.length
+          : localDemo.positions.length;
+        const minLotRiskUsd = isBinanceLive ? 0.001 * topSignal.slDistance : 0.01 * topSignal.slDistance * 100;
         const maxAllowedRiskUsd = equity * (config.riskPerTradePct / 100) * 1.5;
 
         let blockReason: string | null = null;
@@ -311,8 +377,8 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         else if (now - state.lastAutoOrderAt < cooldownMs)
           blockReason = `Cooldown active (${config.cooldownMinutes}m)`;
         else if (config.skipIfMinLotExceedsRisk && minLotRiskUsd > maxAllowedRiskUsd)
-          blockReason = `0.01 lot risk ($${minLotRiskUsd.toFixed(2)}) exceeds max risk cap`;
-        else if (!isCTraderLive) {
+          blockReason = `Min size risk ($${minLotRiskUsd.toFixed(2)}) exceeds max risk cap`;
+        else if (!isCTraderLive && !isBinanceLive) {
           if (demoPreMetrics.dailyPnl <= -(localDemo.balance * (config.maxDailyLossPct / 100))) {
             blockReason = `Daily loss limit (${config.maxDailyLossPct}%) reached`;
           } else if (demoPreMetrics.drawdownPct >= localDemo.settings.maxDrawdownPct) {
@@ -333,6 +399,49 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
             type: "RISK_GUARD",
             message: `Blocked ${topSignal.side} (${topSignal.strategyLabel}): ${blockReason}`,
           });
+        } else if (isBinanceLive && binanceCfg && binanceSnap) {
+          try {
+            const riskUsd = Math.max(0.15, equity * (config.riskPerTradePct / 100));
+            const qtyOz = Math.max(0.001, Number((riskUsd / Math.max(0.5, topSignal.slDistance)).toFixed(3)));
+            const { quantity } = await placeBinanceGoldMarketOrder(binanceCfg, {
+              side: topSignal.side,
+              qtyOz,
+              stopLossPrice: topSignal.stopLoss,
+              takeProfitPrice: topSignal.tp2,
+            });
+            topSignal.status = "EXECUTED";
+            state.lastAutoOrderAt = now;
+            state.lastSignalId = topSignal.id;
+            autoActionMsg = `Auto-executed (${binanceCfg.isDemo ? "Binance Demo" : binanceCfg.label}) ${topSignal.side} ${quantity} oz @ ~$${livePrice.toFixed(2)}`;
+            state.auditLog.unshift({
+              id: `bord_${now}`,
+              timestamp: now,
+              type: "ORDER",
+              message: `${autoActionMsg} (${topSignal.strategyLabel}, ${topSignal.confidence}%)`,
+            });
+            void notifyGoldTradeOpened({
+              accountMode: binanceCfg.isDemo ? "Binance Demo (Auto)" : `${binanceCfg.label} (LIVE Auto)`,
+              side: topSignal.side,
+              lots: quantity,
+              entryPrice: livePrice,
+              stopLoss: topSignal.stopLoss,
+              takeProfit: topSignal.tp2,
+              tp1: topSignal.tp1,
+              tp3: topSignal.tp3,
+              strategy: topSignal.strategyLabel,
+              balance: binanceSnap.balance,
+              equity: binanceSnap.equity,
+              riskUsd,
+              riskPct: config.riskPerTradePct,
+            });
+          } catch (err: any) {
+            state.auditLog.unshift({
+              id: `berr_${now}`,
+              timestamp: now,
+              type: "RISK_GUARD",
+              message: `Binance auto-order failed: ${err?.message || "Unknown error"}`,
+            });
+          }
         } else if (isCTraderLive) {
           try {
             await placeCTraderMarketOrder({
@@ -463,6 +572,13 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         closedTrades: localDemo.closedTrades,
         performance,
         forensics,
+      },
+      binance: {
+        connected: isBinanceLive,
+        enabled: Boolean(binanceCfg?.enabled),
+        isDemo: Boolean(binanceCfg?.isDemo),
+        label: binanceCfg?.label || "Binance Sub-Account",
+        snapshot: binanceSnap,
       },
       telemetry: {
         price: Number(livePrice.toFixed(2)),
