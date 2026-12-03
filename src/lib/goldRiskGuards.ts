@@ -101,3 +101,117 @@ export function detectBinancePartialTpTriggered(params: {
 
   return qtyReduced || tpOrderConsumed;
 }
+
+export interface ConsolidatedBinanceTrade {
+  dealId: number;
+  side: "BUY" | "SELL";
+  lots: number;
+  entryPrice: number;
+  exitPrice: number;
+  executionPrice: number;
+  commission: number;
+  netPnl: number;
+  isClosing: boolean;
+  entryTime: number;
+  timestamp: number;
+}
+
+/**
+ * Consolidates raw Binance Futures userTrades fills (including multi-fill market entries
+ * and partial TP closes) into clean 1-row-per-closed-position records, newest first.
+ */
+export function consolidateBinanceGoldPositions(rawRows: any[]): ConsolidatedBinanceTrade[] {
+  const sorted = [...(rawRows || [])].sort((a, b) => Number(a.time) - Number(b.time));
+  const closed: ConsolidatedBinanceTrade[] = [];
+
+  // Track separate accumulators per positionSide ("LONG", "SHORT", "BOTH") for Hedge Mode safety
+  const active: Record<
+    string,
+    {
+      side: "BUY" | "SELL";
+      openQty: number;
+      entryQty: number;
+      entryNotional: number;
+      exitQty: number;
+      exitNotional: number;
+      realizedPnl: number;
+      totalFee: number;
+      entryTime: number;
+      exitTime: number;
+      lastId: number;
+    }
+  > = {};
+
+  for (const t of sorted) {
+    const qty = Math.abs(Number(t.qty || 0));
+    const price = Number(t.price || 0);
+    const comm = Math.abs(Number(t.commission || 0));
+    const rPnl = Number(t.realizedPnl || 0);
+    const ts = Number(t.time || 0);
+    const rawPosSide = String(t.positionSide || "BOTH").toUpperCase();
+    const isClose = Math.abs(rPnl) > 0;
+    const inferredPosSide: "BUY" | "SELL" = isClose
+      ? t.side === "SELL"
+        ? "BUY"
+        : "SELL"
+      : t.side === "BUY"
+      ? "BUY"
+      : "SELL";
+    const key = rawPosSide === "LONG" || rawPosSide === "SHORT" ? rawPosSide : inferredPosSide;
+
+    if (!active[key]) {
+      active[key] = {
+        side: rawPosSide === "LONG" ? "BUY" : rawPosSide === "SHORT" ? "SELL" : inferredPosSide,
+        openQty: 0,
+        entryQty: 0,
+        entryNotional: 0,
+        exitQty: 0,
+        exitNotional: 0,
+        realizedPnl: 0,
+        totalFee: 0,
+        entryTime: ts,
+        exitTime: ts,
+        lastId: Number(t.id || ts),
+      };
+    }
+
+    const acc = active[key];
+    acc.lastId = Number(t.id || ts);
+    acc.totalFee += comm;
+
+    if (!isClose) {
+      if (acc.openQty <= 0.0005) acc.entryTime = ts;
+      acc.openQty += qty;
+      acc.entryQty += qty;
+      acc.entryNotional += qty * price;
+    } else {
+      acc.openQty = Math.max(0, acc.openQty - qty);
+      acc.exitQty += qty;
+      acc.exitNotional += qty * price;
+      acc.realizedPnl += rPnl;
+      acc.exitTime = ts;
+
+      if (acc.openQty <= 0.0005 && acc.exitQty > 0) {
+        const avgEntry =
+          acc.entryQty > 0 ? Number((acc.entryNotional / acc.entryQty).toFixed(2)) : Number(price.toFixed(2));
+        const avgExit = Number((acc.exitNotional / acc.exitQty).toFixed(2));
+        closed.push({
+          dealId: acc.lastId,
+          side: acc.side,
+          lots: Number(acc.exitQty.toFixed(3)),
+          entryPrice: avgEntry,
+          exitPrice: avgExit,
+          executionPrice: avgExit,
+          commission: Number(acc.totalFee.toFixed(4)),
+          netPnl: Number((acc.realizedPnl - acc.totalFee).toFixed(2)),
+          isClosing: true,
+          entryTime: acc.entryTime,
+          timestamp: acc.exitTime,
+        });
+        delete active[key];
+      }
+    }
+  }
+
+  return closed.reverse();
+}

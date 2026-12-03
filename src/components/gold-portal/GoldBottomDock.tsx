@@ -760,31 +760,47 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
           ) : binanceActive ? (
             binanceTrades.length === 0 ? (
               <div className="text-center py-10 text-xs text-slate-400">
-                No recent XAUUSDT fills found on your Binance Futures account yet.
+                No closed XAUUSDT positions found on your Binance Futures account yet.
               </div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-xs font-mono">
                   <thead>
                     <tr className="text-slate-400 border-b border-slate-800 text-left">
-                      <th className="py-2 pr-3">Time</th>
-                      <th className="py-2 pr-3">Side</th>
+                      <th className="py-2 pr-3">Closed Time</th>
+                      <th className="py-2 pr-3">Position</th>
                       <th className="py-2 pr-3">Qty (oz)</th>
-                      <th className="py-2 pr-3">Fill Price</th>
-                      <th className="py-2 pr-3">Fee</th>
-                      <th className="py-2 text-right">Realized Net PnL</th>
+                      <th className="py-2 pr-3">Entry → Exit</th>
+                      <th className="py-2 pr-3">Total Fees</th>
+                      <th className="py-2 text-right">Final Net PnL</th>
                     </tr>
                   </thead>
                   <tbody>
                     {binanceTrades.slice(0, 30).map((d: any) => (
-                      <tr key={d.dealId} className="border-b border-slate-800/50">
-                        <td className="py-2 pr-3 text-slate-400">{new Date(d.timestamp).toLocaleString()}</td>
-                        <td className={`py-2 pr-3 font-bold ${d.side === "BUY" ? "text-emerald-400" : "text-rose-400"}`}>{d.side}</td>
+                      <tr
+                        key={d.dealId}
+                        onClick={() =>
+                          onReplayTrade?.(
+                            Math.floor((d.entryTime || d.timestamp) / 1000),
+                            `${d.side === "BUY" ? "LONG" : "SHORT"} @ $${Number(d.entryPrice ?? d.executionPrice).toFixed(2)}`
+                          )
+                        }
+                        title="Click to replay this position on chart"
+                        className="border-b border-slate-800/50 hover:bg-slate-900/50 cursor-pointer"
+                      >
+                        <td className="py-2 pr-3 text-slate-400 whitespace-nowrap">
+                          {new Date(d.timestamp).toLocaleString()}
+                        </td>
+                        <td className={`py-2 pr-3 font-bold ${d.side === "BUY" ? "text-emerald-400" : "text-rose-400"}`}>
+                          {d.side === "BUY" ? "LONG" : "SHORT"}
+                        </td>
                         <td className="py-2 pr-3">{Number(d.lots).toFixed(3)}</td>
-                        <td className="py-2 pr-3">${Number(d.executionPrice).toFixed(2)}</td>
+                        <td className="py-2 pr-3 whitespace-nowrap">
+                          ${Number(d.entryPrice ?? d.executionPrice).toFixed(2)} → ${Number(d.exitPrice ?? d.executionPrice).toFixed(2)}
+                        </td>
                         <td className="py-2 pr-3 text-slate-400">${Number(d.commission).toFixed(4)}</td>
-                        <td className={`py-2 text-right font-bold ${d.isClosing ? (d.netPnl >= 0 ? "text-emerald-400" : "text-rose-400") : "text-slate-400"}`}>
-                          {d.isClosing ? `${d.netPnl >= 0 ? "+" : ""}$${Number(d.netPnl).toFixed(2)}` : "ENTRY FILL"}
+                        <td className={`py-2 text-right font-bold ${Number(d.netPnl) >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                          {Number(d.netPnl) >= 0 ? "+" : ""}${Number(d.netPnl).toFixed(2)}
                         </td>
                       </tr>
                     ))}

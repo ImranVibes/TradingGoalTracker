@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { getSettingValue, setSettingValue } from "./db";
+import { consolidateBinanceGoldPositions } from "./goldRiskGuards";
 
 export const GOLD_BINANCE_KEY = "gold_binance_config_v1";
 
@@ -581,18 +582,6 @@ export async function closeBinanceGoldPosition(
 
 export async function getBinanceGoldTrades(cfg: StoredGoldBinanceConfig) {
   const symbol = cfg.symbol || "XAUUSDT";
-  const rows = await signedRequest(cfg, "GET", "/fapi/v1/userTrades", { symbol, limit: 30 });
-  return (rows || [])
-    .slice()
-    .reverse()
-    .map((t: any) => ({
-      dealId: Number(t.id),
-      side: t.side === "BUY" ? "BUY" : "SELL",
-      lots: Number(t.qty),
-      executionPrice: Number(t.price),
-      commission: Number(t.commission || 0),
-      netPnl: Number(t.realizedPnl || 0) - Number(t.commission || 0),
-      isClosing: Math.abs(Number(t.realizedPnl || 0)) > 0,
-      timestamp: Number(t.time),
-    }));
+  const rows = await signedRequest(cfg, "GET", "/fapi/v1/userTrades", { symbol, limit: 100 });
+  return consolidateBinanceGoldPositions(rows || []);
 }
