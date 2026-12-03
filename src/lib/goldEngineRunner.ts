@@ -831,18 +831,21 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
             });
           } catch (err: any) {
             const errMsg = err?.message || "Unknown error";
+            const isGtxUnfilled = errMsg.includes("GTX_UNFILLED");
             state.auditLog.unshift({
               id: `berr_${now}`,
               timestamp: now,
-              type: "RISK_GUARD",
-              message: `Binance auto-order failed: ${errMsg}`,
+              type: isGtxUnfilled ? "INFO" : "RISK_GUARD",
+              message: isGtxUnfilled ? errMsg.replace("GTX_UNFILLED: ", "") : `Binance auto-order failed: ${errMsg}`,
             });
-            void notifyGoldError({
-              accountMode: binanceCfg.isDemo ? "Binance Demo" : binanceCfg.label,
-              action: `Auto-Order ${topSignal.side} XAUUSDT`,
-              error: errMsg,
-              details: `Strategy: ${topSignal.strategyLabel} (${topSignal.confidence}%) | Equity: $${binanceSnap.equity}`,
-            });
+            if (!isGtxUnfilled) {
+              void notifyGoldError({
+                accountMode: binanceCfg.isDemo ? "Binance Demo" : binanceCfg.label,
+                action: `Auto-Order ${topSignal.side} XAUUSDT`,
+                error: errMsg,
+                details: `Strategy: ${topSignal.strategyLabel} (${topSignal.confidence}%) | Equity: $${binanceSnap.equity}`,
+              });
+            }
           }
         } else if (isCTraderLive) {
           try {

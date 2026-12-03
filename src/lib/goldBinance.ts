@@ -513,44 +513,90 @@ export async function placeBinanceGoldMarketOrder(
   let order: any;
   const usePostOnly = params.postOnly !== false && bestBid > 0 && bestAsk > 0;
   if (usePostOnly) {
-    const makerPrice = roundToStep(params.side === "BUY" ? bestBid : bestAsk, meta.tickSize);
-    const limitOrder = await signedRequest(cfg, "POST", "/fapi/v1/order", {
-      symbol,
-      side: params.side,
-      type: "LIMIT",
-      timeInForce: "GTX",
-      price: makerPrice,
-      quantity,
-      ...posSideParam,
-    });
-    let filled = String(limitOrder?.status || "").toUpperCase() === "FILLED";
-    let execQty = Number(limitOrder?.executedQty || 0);
-    for (let attempt = 0; attempt < 5 && !filled; attempt++) {
-      await new Promise((r) => setTimeout(r, 700));
-      const check = await signedRequest(cfg, "GET", "/fapi/v1/order", {
-        symbol,
-        orderId: limitOrder.orderId,
-      }).catch(() => null);
-      if (check) {
-        execQty = Number(check.executedQty || execQty);
-        if (String(check.status || "").toUpperCase() === "FILLED") {
+    let filled = false;
+    let execQty = 0;
+    let lastMakerPrice = roundToStep(params.side === "BUY" ? bestBid : bestAsk, meta.tickSize);
+
+    // Try up to 2 Maker (GTX) quotes so fast-moving Gold entries still fill at Maker fee
+    for (let quotePass = 0; quotePass < 2 && !filled; quotePass++) {
+      if (quotePass > 0) {
+        try {
+          const tRes = await fetch(`${getBaseUrl(cfg.isDemo)}/fapi/v1/ticker/bookTicker?symbol=${symbol}`, { cache: "no-store" });
+          if (tRes.ok) {
+            const tk = await tRes.json();
+            const b = Number(tk.bidPrice || 0);
+            const a = Number(tk.askPrice || 0);
+            if (b > 0 && a > 0) {
+              bestBid = b;
+              bestAsk = a;
+            }
+          }
+        } catch {}
+      }
+
+      const spreadTicks = Math.round((bestAsk - bestBid) / meta.tickSize);
+      const rawMaker =
+        params.side === "BUY"
+          ? spreadTicks >= 2
+            ? bestAsk - meta.tickSize
+            : bestBid
+          : spreadTicks >= 2
+          ? bestBid + meta.tickSize
+          : bestAsk;
+      lastMakerPrice = roundToStep(rawMaker, meta.tickSize);
+
+      let limitOrder: any = null;
+      try {
+        limitOrder = await signedRequest(cfg, "POST", "/fapi/v1/order", {
+          symbol,
+          side: params.side,
+          type: "LIMIT",
+          timeInForce: "GTX",
+          price: lastMakerPrice,
+          quantity,
+          ...posSideParam,
+        });
+      } catch (gtxErr: any) {
+        // -5022: Post Only would immediately match -> retry on next quote pass
+        if (String(gtxErr?.message || "").includes("-5022") && quotePass === 0) {
+          continue;
+        }
+        throw gtxErr;
+      }
+
+      filled = String(limitOrder?.status || "").toUpperCase() === "FILLED";
+      execQty = Number(limitOrder?.executedQty || 0);
+      for (let attempt = 0; attempt < 3 && !filled; attempt++) {
+        await new Promise((r) => setTimeout(r, 700));
+        const check = await signedRequest(cfg, "GET", "/fapi/v1/order", {
+          symbol,
+          orderId: limitOrder.orderId,
+        }).catch(() => null);
+        if (check) {
+          execQty = Number(check.executedQty || execQty);
+          if (String(check.status || "").toUpperCase() === "FILLED") {
+            filled = true;
+            order = check;
+            break;
+          }
+        }
+      }
+
+      if (!filled && limitOrder?.orderId) {
+        await signedRequest(cfg, "DELETE", "/fapi/v1/order", {
+          symbol,
+          orderId: limitOrder.orderId,
+        }).catch(() => {});
+        if (execQty >= meta.minQty) {
+          quantity = Number(execQty.toFixed(3));
+          order = limitOrder;
           filled = true;
-          order = check;
-          break;
         }
       }
     }
+
     if (!filled) {
-      await signedRequest(cfg, "DELETE", "/fapi/v1/order", {
-        symbol,
-        orderId: limitOrder.orderId,
-      }).catch(() => {});
-      if (execQty >= meta.minQty) {
-        quantity = Number(execQty.toFixed(3));
-        order = limitOrder;
-      } else {
-        throw new Error(`Post-Only (GTX) Maker entry @ $${makerPrice} did not fill in 3.5s — cancelled cleanly ($0 fee).`);
-      }
+      throw new Error(`GTX_UNFILLED: Post-Only Maker entry @ $${lastMakerPrice} did not fill — cancelled cleanly ($0 fee).`);
     }
   } else {
     order = await signedRequest(cfg, "POST", "/fapi/v1/order", {
