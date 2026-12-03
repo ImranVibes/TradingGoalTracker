@@ -516,6 +516,7 @@ export async function placeBinanceGoldMarketOrder(
     let filled = false;
     let execQty = 0;
     let lastMakerPrice = roundToStep(params.side === "BUY" ? bestBid : bestAsk, meta.tickSize);
+    let saw5022 = false;
 
     // Try up to 2 Maker (GTX) quotes so fast-moving Gold entries still fill at Maker fee
     for (let quotePass = 0; quotePass < 2 && !filled; quotePass++) {
@@ -535,12 +536,13 @@ export async function placeBinanceGoldMarketOrder(
       }
 
       const spreadTicks = Math.round((bestAsk - bestBid) / meta.tickSize);
+      // If a previous pass hit -5022 (price moved through spread), quote strictly at passive top-of-book
       const rawMaker =
         params.side === "BUY"
-          ? spreadTicks >= 2
+          ? !saw5022 && spreadTicks >= 2
             ? bestAsk - meta.tickSize
             : bestBid
-          : spreadTicks >= 2
+          : !saw5022 && spreadTicks >= 2
           ? bestBid + meta.tickSize
           : bestAsk;
       lastMakerPrice = roundToStep(rawMaker, meta.tickSize);
@@ -557,9 +559,11 @@ export async function placeBinanceGoldMarketOrder(
           ...posSideParam,
         });
       } catch (gtxErr: any) {
-        // -5022: Post Only would immediately match -> retry on next quote pass
-        if (String(gtxErr?.message || "").includes("-5022") && quotePass === 0) {
-          continue;
+        // -5022: Post Only would immediately match -> retry passively on pass 2, or treat as clean GTX_UNFILLED
+        if (String(gtxErr?.message || "").includes("-5022")) {
+          saw5022 = true;
+          if (quotePass === 0) continue;
+          throw new Error(`GTX_UNFILLED: Post-Only Maker entry @ $${lastMakerPrice} rejected (-5022, fast market) — skipped cleanly ($0 fee).`);
         }
         throw gtxErr;
       }
