@@ -225,3 +225,25 @@ export function consolidateBinanceGoldPositions(rawRows: any[]): ConsolidatedBin
 
   return closed.reverse();
 }
+
+/**
+ * Ensures Stop-Loss distance on Isolated-margin leveraged accounts (e.g. 100x)
+ * ALWAYS stays safely inside the liquidation distance (~0.40 / leverage of price),
+ * preventing Binance from liquidating before SL triggers.
+ */
+export function clampSlDistanceInsideLiquidation(params: {
+  entryPrice: number;
+  slDistance: number;
+  leverage: number;
+  marginType?: string;
+}): { slDistance: number; clamped: boolean; maxSafeSlDist: number } {
+  const lev = Math.max(1, params.leverage || 20);
+  const isIsolated = (params.marginType || "ISOLATED").toUpperCase() === "ISOLATED";
+  // Isolated liquidation occurs around ~0.55-0.65 / leverage; keep SL <= 0.40 / leverage
+  const factor = isIsolated ? 0.40 : 0.75;
+  const maxSafeSlDist = Math.max(1.5, Number((params.entryPrice * (factor / lev)).toFixed(2)));
+  if (params.slDistance > maxSafeSlDist) {
+    return { slDistance: maxSafeSlDist, clamped: true, maxSafeSlDist };
+  }
+  return { slDistance: params.slDistance, clamped: false, maxSafeSlDist };
+}

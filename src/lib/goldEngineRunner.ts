@@ -45,6 +45,7 @@ import {
   placeBinanceGoldMarketOrder,
 } from "@/lib/goldBinance";
 import {
+  clampSlDistanceInsideLiquidation,
   detectBinancePartialTpTriggered,
   evaluateDirectionalExposure,
   evaluateLiveCircuitBreaker,
@@ -383,6 +384,32 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         }
         for (const pos of binanceSnap.positions) {
           if (!pos.stopLoss || !livePrice) continue;
+          // Auto-rescue SL if it is worse than (or within $1 of) Isolated Liquidation Price
+          if (pos.liquidationPrice && pos.liquidationPrice > 0) {
+            const liqBuffer = Math.max(1.5, Number((pos.entryPrice * 0.0008).toFixed(2)));
+            const slPastLiq =
+              pos.side === "BUY"
+                ? pos.stopLoss <= pos.liquidationPrice + 0.8
+                : pos.stopLoss >= pos.liquidationPrice - 0.8;
+            if (slPastLiq) {
+              const safeSl = Number(
+                (pos.side === "BUY" ? pos.liquidationPrice + liqBuffer : pos.liquidationPrice - liqBuffer).toFixed(2)
+              );
+              const validVsMarket = pos.side === "BUY" ? safeSl < livePrice - 0.3 : safeSl > livePrice + 0.3;
+              if (validVsMarket) {
+                try {
+                  await amendBinanceGoldSLTP(binanceCfg, pos.side, safeSl, pos.takeProfit);
+                  pos.stopLoss = safeSl;
+                  state.auditLog.unshift({
+                    id: `bliq_${now}`,
+                    timestamp: now,
+                    type: "SLTP_MANAGE",
+                    message: `[Binance] SL ($${pos.stopLoss}) was past Liq ($${pos.liquidationPrice}) -> Tightened SL safely to $${safeSl}.`,
+                  });
+                } catch {}
+              }
+            }
+          }
           const origRiskDist = Math.abs(pos.entryPrice - pos.stopLoss);
           if (origRiskDist <= 0.2) continue;
           const favMove = pos.side === "BUY" ? livePrice - pos.entryPrice : pos.entryPrice - livePrice;
@@ -751,15 +778,25 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
                 : topSignal.confidence >= 75
                 ? 1.0
                 : 0.65) * throttle.sizeMultiplier;
+            const liqClamp = clampSlDistanceInsideLiquidation({
+              entryPrice: livePrice,
+              slDistance: topSignal.slDistance,
+              leverage: binanceCfg.leverage,
+              marginType: binanceCfg.marginType,
+            });
+            const safeSlDist = liqClamp.slDistance;
+            const safeStopLoss = Number(
+              (topSignal.side === "BUY" ? livePrice - safeSlDist : livePrice + safeSlDist).toFixed(2)
+            );
             const riskUsd = Math.max(0.15, equity * (config.riskPerTradePct / 100) * dynMult);
-            const rawOz = Number((riskUsd / Math.max(0.5, topSignal.slDistance)).toFixed(3));
+            const rawOz = Number((riskUsd / Math.max(0.5, safeSlDist)).toFixed(3));
             const qtyOz = Math.max(0.002, Math.min(Math.max(0.002, config.maxLots), rawOz));
             const { quantity } = await placeBinanceGoldMarketOrder(binanceCfg, {
               side: topSignal.side,
               qtyOz,
               midPrice: livePrice,
               maxSpreadUsd: config.maxSpreadUsd,
-              stopLossPrice: topSignal.stopLoss,
+              stopLossPrice: safeStopLoss,
               takeProfitPrice: topSignal.tp2,
               tp1Price: topSignal.tp1,
               tp3Price: topSignal.tp3,

@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  clampSlDistanceInsideLiquidation,
   detectBinancePartialTpTriggered,
   evaluateDirectionalExposure,
   evaluateLiveCircuitBreaker,
@@ -146,5 +147,18 @@ describe("Binance Partial-TP Immediate Breakeven Detector", () => {
       side: "BUY",
     });
     assert.equal(hit, false);
+  });
+});
+
+describe("Liquidation-Safe SL Clamp", () => {
+  it("clamps SL inside isolated liquidation distance at 100x leverage", () => {
+    const res = clampSlDistanceInsideLiquidation({
+      entryPrice: 3691,
+      slDistance: 20.5,
+      leverage: 100,
+      marginType: "ISOLATED",
+    });
+    assert.equal(res.clamped, true);
+    assert.ok(res.slDistance < 16, `expected SL < $16, got $${res.slDistance}`);
   });
 });
