@@ -1395,6 +1395,8 @@ export default function GoldTradingPortalPage() {
               void loadHistoricalCandles(selectedTf, { limit: 5000, jumpDate: iso });
               if (label) showToast("ok", `Jumped chart to ${label}`);
             }}
+            binanceActive={binanceActive}
+            binanceTrades={binanceInfo?.trades || []}
           />
         </div>
 

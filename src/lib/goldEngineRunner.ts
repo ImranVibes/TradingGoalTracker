@@ -40,6 +40,7 @@ import {
   closeBinanceGoldPosition,
   getBinanceDailyRiskStats,
   getBinanceGoldSnapshot,
+  getBinanceGoldTrades,
   getGoldBinanceConfig,
   placeBinanceGoldMarketOrder,
 } from "@/lib/goldBinance";
@@ -896,6 +897,9 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
     const performance = buildStrategyPerformanceSummary(localDemo.closedTrades);
     const forensics = buildLiveTradeForensics(localDemo.closedTrades);
 
+    const binanceTrades =
+      isBinanceLive && binanceCfg ? await getBinanceGoldTrades(binanceCfg).catch(() => []) : [];
+
     return {
       success: true,
       config,
@@ -925,6 +929,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         marginType: binanceCfg?.marginType || "ISOLATED",
         maxMarginRatioPct: binanceCfg?.maxMarginRatioPct ?? 0.3,
         snapshot: binanceSnap,
+        trades: binanceTrades,
       },
       telemetry: {
         price: Number(livePrice.toFixed(2)),

@@ -61,6 +61,8 @@ interface GoldBottomDockProps {
   onRunBacktest: (mode: "combined" | "compare_all" | "compare_suite") => void;
   onUseStrategiesOnly?: (strategyIds: GoldStrategyId[]) => void;
   onReplayTrade?: (timestampSec: number, label?: string) => void;
+  binanceActive?: boolean;
+  binanceTrades?: any[];
 }
 
 export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
@@ -94,6 +96,8 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
   onRunBacktest,
   onUseStrategiesOnly,
   onReplayTrade,
+  binanceActive = false,
+  binanceTrades = [],
 }) => {
   const [expandedSignalId, setExpandedSignalId] = useState<string | null>(null);
   const [signalFilter, setSignalFilter] = useState<"ALL" | "ACTIVE" | "BUY" | "SELL" | "FILTERED">("ALL");
@@ -245,7 +249,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
     return [...activeSignals, ...histOnly].slice(0, 15);
   }, [activeSignals, signalHistory]);
 
-  const historyCount = connected ? deals.length : closedTrades.length;
+  const historyCount = connected ? deals.length : binanceActive ? binanceTrades.length : closedTrades.length;
 
   const tabs: { id: DockTabId; label: string; icon: any }[] = [
     { id: "positions", label: `Open Positions (${positions.length})`, icon: Activity },
@@ -746,6 +750,41 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                         <td className="py-2 pr-3 text-slate-400">${d.commission.toFixed(2)}</td>
                         <td className={`py-2 text-right font-bold ${d.isClosing ? (d.netPnl >= 0 ? "text-emerald-400" : "text-rose-400") : "text-slate-400"}`}>
                           {d.isClosing ? `${d.netPnl >= 0 ? "+" : ""}$${d.netPnl.toFixed(2)}` : "OPEN"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )
+          ) : binanceActive ? (
+            binanceTrades.length === 0 ? (
+              <div className="text-center py-10 text-xs text-slate-400">
+                No recent XAUUSDT fills found on your Binance Futures account yet.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs font-mono">
+                  <thead>
+                    <tr className="text-slate-400 border-b border-slate-800 text-left">
+                      <th className="py-2 pr-3">Time</th>
+                      <th className="py-2 pr-3">Side</th>
+                      <th className="py-2 pr-3">Qty (oz)</th>
+                      <th className="py-2 pr-3">Fill Price</th>
+                      <th className="py-2 pr-3">Fee</th>
+                      <th className="py-2 text-right">Realized Net PnL</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {binanceTrades.slice(0, 30).map((d: any) => (
+                      <tr key={d.dealId} className="border-b border-slate-800/50">
+                        <td className="py-2 pr-3 text-slate-400">{new Date(d.timestamp).toLocaleString()}</td>
+                        <td className={`py-2 pr-3 font-bold ${d.side === "BUY" ? "text-emerald-400" : "text-rose-400"}`}>{d.side}</td>
+                        <td className="py-2 pr-3">{Number(d.lots).toFixed(3)}</td>
+                        <td className="py-2 pr-3">${Number(d.executionPrice).toFixed(2)}</td>
+                        <td className="py-2 pr-3 text-slate-400">${Number(d.commission).toFixed(4)}</td>
+                        <td className={`py-2 text-right font-bold ${d.isClosing ? (d.netPnl >= 0 ? "text-emerald-400" : "text-rose-400") : "text-slate-400"}`}>
+                          {d.isClosing ? `${d.netPnl >= 0 ? "+" : ""}$${Number(d.netPnl).toFixed(2)}` : "ENTRY FILL"}
                         </td>
                       </tr>
                     ))}
