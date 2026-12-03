@@ -84,15 +84,27 @@ describe("Directional Net-Exposure Cap", () => {
     assert.match(res.reason || "", /cluster guard/i);
   });
 
-  it("allows opposite-direction trade cleanly", () => {
-    const res = evaluateDirectionalExposure({
+  it("allows opposite-direction trade when blockOppositeSide is false and blocks when true", () => {
+    const allowed = evaluateDirectionalExposure({
       openPositions: [{ side: "BUY", entryPrice: 2650, lots: 0.01 }],
       newSide: "SELL",
       newPrice: 2651,
       atr: 3,
       maxOpenPositions: 2,
+      blockOppositeSide: false,
     });
-    assert.equal(res.blocked, false);
+    assert.equal(allowed.blocked, false);
+
+    const blocked = evaluateDirectionalExposure({
+      openPositions: [{ side: "BUY", entryPrice: 2650, lots: 0.01 }],
+      newSide: "SELL",
+      newPrice: 2651,
+      atr: 3,
+      maxOpenPositions: 2,
+      blockOppositeSide: true,
+    });
+    assert.equal(blocked.blocked, true);
+    assert.match(blocked.reason || "", /Hedge guard/i);
   });
 });
 

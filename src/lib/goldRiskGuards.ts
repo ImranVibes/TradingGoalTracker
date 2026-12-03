@@ -55,7 +55,17 @@ export function evaluateDirectionalExposure(params: {
   newPrice: number;
   atr: number;
   maxOpenPositions: number;
+  blockOppositeSide?: boolean;
 }): { blocked: boolean; reason?: string } {
+  if (params.blockOppositeSide) {
+    const opposite = params.openPositions.find((p) => p.side !== params.newSide);
+    if (opposite) {
+      return {
+        blocked: true,
+        reason: `Hedge guard: already holding an open ${opposite.side} position (cannot open ${params.newSide} simultaneously)`,
+      };
+    }
+  }
   const sameSide = params.openPositions.filter((p) => p.side === params.newSide);
   const maxSameSide = Math.max(1, Math.min(2, Math.floor(params.maxOpenPositions / 2) || 1));
 

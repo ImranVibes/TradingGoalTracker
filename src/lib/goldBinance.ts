@@ -209,6 +209,70 @@ export async function cancelAllBinanceGoldOrders(cfg: StoredGoldBinanceConfig): 
   ]);
 }
 
+export async function cancelSideBinanceGoldOrders(
+  cfg: StoredGoldBinanceConfig,
+  posSide: "BUY" | "SELL"
+): Promise<void> {
+  const symbol = cfg.symbol || "XAUUSDT";
+  const hedgeMode = await isBinanceHedgeMode(cfg);
+  if (!hedgeMode) {
+    await cancelAllBinanceGoldOrders(cfg);
+    return;
+  }
+  const targetPosSide = posSide === "BUY" ? "LONG" : "SHORT";
+  const [openOrders, algoOrders] = await Promise.all([
+    signedRequest(cfg, "GET", "/fapi/v1/openOrders", { symbol }).catch(() => []),
+    signedRequest(cfg, "GET", "/fapi/v1/openAlgoOrders", { symbol }).catch(() => []),
+  ]);
+  const stdList = Array.isArray(openOrders) ? openOrders : [];
+  for (const o of stdList) {
+    if (String(o.positionSide || "").toUpperCase() === targetPosSide && o.orderId) {
+      await signedRequest(cfg, "DELETE", "/fapi/v1/order", { symbol, orderId: o.orderId }).catch(() => {});
+    }
+  }
+  const algoList = Array.isArray(algoOrders) ? algoOrders : (algoOrders as any)?.orders || [];
+  for (const o of algoList) {
+    if (String(o.positionSide || "").toUpperCase() === targetPosSide && o.algoId) {
+      await signedRequest(cfg, "DELETE", "/fapi/v1/algoOrder", { symbol, algoId: o.algoId }).catch(() => {});
+    }
+  }
+}
+
+async function placeMakerTakeProfitOrder(
+  cfg: StoredGoldBinanceConfig,
+  params: {
+    symbol: string;
+    side: "BUY" | "SELL";
+    price: number;
+    quantity: number;
+    posSideParam: Record<string, string>;
+    reduceOnlyParam: Record<string, string>;
+  }
+) {
+  try {
+    return await signedRequest(cfg, "POST", "/fapi/v1/order", {
+      symbol: params.symbol,
+      side: params.side,
+      type: "LIMIT",
+      timeInForce: "GTX",
+      price: params.price,
+      quantity: params.quantity,
+      ...params.posSideParam,
+      ...params.reduceOnlyParam,
+    });
+  } catch {
+    return await placeConditionalOrder(cfg, {
+      symbol: params.symbol,
+      side: params.side,
+      type: "TAKE_PROFIT_MARKET",
+      stopPrice: params.price,
+      quantity: params.quantity,
+      posSideParam: params.posSideParam,
+      reduceOnlyParam: params.reduceOnlyParam,
+    });
+  }
+}
+
 async function placeConditionalOrder(
   cfg: StoredGoldBinanceConfig,
   params: {
@@ -293,27 +357,40 @@ export async function getBinanceGoldSnapshot(cfg: StoredGoldBinanceConfig): Prom
   const normOrders = [
     ...(Array.isArray(openOrders) ? openOrders : []).map((o: any) => ({
       type: String(o.type || ""),
-      stopPrice: Number(o.stopPrice || 0),
+      side: String(o.side || ""),
+      positionSide: String(o.positionSide || "BOTH").toUpperCase(),
+      stopPrice: Number(o.stopPrice || o.price || 0),
     })),
     ...(Array.isArray(allAlgo) ? allAlgo : []).map((o: any) => ({
       type: String(o.orderType || o.type || ""),
+      side: String(o.side || ""),
+      positionSide: String(o.positionSide || "BOTH").toUpperCase(),
       stopPrice: Number(o.triggerPrice || o.stopPrice || 0),
     })),
   ];
 
-  const slOrder = normOrders.find((o) => o.type === "STOP_MARKET" || o.type === "STOP");
-  const tpOrders = normOrders.filter((o) => o.type === "TAKE_PROFIT_MARKET" || o.type === "TAKE_PROFIT");
-  const tpOrder = tpOrders[0];
+  const tpOrders = normOrders.filter(
+    (o) => o.type === "TAKE_PROFIT_MARKET" || o.type === "TAKE_PROFIT" || o.type === "LIMIT"
+  );
 
   const positions: BinanceGoldPosition[] = (posRisk || [])
     .filter((p: any) => Math.abs(Number(p.positionAmt || 0)) > 0)
     .map((p: any, idx: number) => {
       const amt = Number(p.positionAmt);
       const qty = Math.abs(amt);
+      const side: "BUY" | "SELL" = amt > 0 ? "BUY" : "SELL";
+      const posSideKey = String(p.positionSide || "BOTH").toUpperCase();
+      const closeSide = side === "BUY" ? "SELL" : "BUY";
+      const matchSide = (o: (typeof normOrders)[number]) =>
+        posSideKey === "BOTH" ? o.side === closeSide : o.positionSide === posSideKey || o.positionSide === "BOTH";
+      const slForPos = normOrders.find(
+        (o) => matchSide(o) && (o.type === "STOP_MARKET" || o.type === "STOP")
+      );
+      const tpForPos = tpOrders.find((o) => matchSide(o));
       return {
         positionId: idx + 1,
         symbol: p.symbol,
-        side: amt > 0 ? "BUY" : "SELL",
+        side,
         qty,
         lots: Number(qty.toFixed(3)),
         entryPrice: Number(Number(p.entryPrice || 0).toFixed(2)),
@@ -321,8 +398,8 @@ export async function getBinanceGoldSnapshot(cfg: StoredGoldBinanceConfig): Prom
         liquidationPrice: Number(Number(p.liquidationPrice || 0).toFixed(2)) || undefined,
         marginType: String(p.marginType || cfg.marginType || "ISOLATED").toUpperCase(),
         unrealizedPnl: Number(Number(p.unRealizedProfit || 0).toFixed(2)),
-        stopLoss: slOrder ? Number(slOrder.stopPrice) : undefined,
-        takeProfit: tpOrder ? Number(tpOrder.stopPrice) : undefined,
+        stopLoss: slForPos ? Number(slForPos.stopPrice) : undefined,
+        takeProfit: tpForPos ? Number(tpForPos.stopPrice) : undefined,
         strategy: cfg.label || "Binance Futures",
       };
     });
@@ -386,6 +463,7 @@ export async function placeBinanceGoldMarketOrder(
     usdAmount?: number;
     midPrice?: number;
     maxSpreadUsd?: number;
+    postOnly?: boolean;
     stopLossPrice?: number;
     takeProfitPrice?: number;
     tp1Price?: number;
@@ -398,18 +476,20 @@ export async function placeBinanceGoldMarketOrder(
   const symbol = cfg.symbol || "XAUUSDT";
   const meta = await getSymbolPrecision(cfg.isDemo, symbol);
   let refPrice = params.midPrice || 0;
+  let bestBid = 0;
+  let bestAsk = 0;
   try {
     const tRes = await fetch(`${getBaseUrl(cfg.isDemo)}/fapi/v1/ticker/bookTicker?symbol=${symbol}`, { cache: "no-store" });
     if (tRes.ok) {
       const tk = await tRes.json();
-      const bid = Number(tk.bidPrice || 0);
-      const ask = Number(tk.askPrice || 0);
-      if (bid > 0 && ask > 0) {
-        const liveSpread = Number((ask - bid).toFixed(2));
+      bestBid = Number(tk.bidPrice || 0);
+      bestAsk = Number(tk.askPrice || 0);
+      if (bestBid > 0 && bestAsk > 0) {
+        const liveSpread = Number((bestAsk - bestBid).toFixed(2));
         if (params.maxSpreadUsd && params.maxSpreadUsd > 0 && liveSpread > params.maxSpreadUsd) {
           throw new Error(`Binance live spread ($${liveSpread.toFixed(2)}) exceeds max spread ($${params.maxSpreadUsd.toFixed(2)}).`);
         }
-        if (refPrice <= 0) refPrice = (bid + ask) / 2;
+        if (refPrice <= 0) refPrice = (bestBid + bestAsk) / 2;
       }
     }
   } catch (err: any) {
@@ -430,13 +510,57 @@ export async function placeBinanceGoldMarketOrder(
   const posSideParam: Record<string, string> = hedgeMode ? { positionSide: params.side === "BUY" ? "LONG" : "SHORT" } : {};
   const reduceOnlyParam: Record<string, string> = hedgeMode ? {} : { reduceOnly: "true" };
 
-  const order = await signedRequest(cfg, "POST", "/fapi/v1/order", {
-    symbol,
-    side: params.side,
-    type: "MARKET",
-    quantity,
-    ...posSideParam,
-  });
+  let order: any;
+  const usePostOnly = params.postOnly !== false && bestBid > 0 && bestAsk > 0;
+  if (usePostOnly) {
+    const makerPrice = roundToStep(params.side === "BUY" ? bestBid : bestAsk, meta.tickSize);
+    const limitOrder = await signedRequest(cfg, "POST", "/fapi/v1/order", {
+      symbol,
+      side: params.side,
+      type: "LIMIT",
+      timeInForce: "GTX",
+      price: makerPrice,
+      quantity,
+      ...posSideParam,
+    });
+    let filled = String(limitOrder?.status || "").toUpperCase() === "FILLED";
+    let execQty = Number(limitOrder?.executedQty || 0);
+    for (let attempt = 0; attempt < 5 && !filled; attempt++) {
+      await new Promise((r) => setTimeout(r, 700));
+      const check = await signedRequest(cfg, "GET", "/fapi/v1/order", {
+        symbol,
+        orderId: limitOrder.orderId,
+      }).catch(() => null);
+      if (check) {
+        execQty = Number(check.executedQty || execQty);
+        if (String(check.status || "").toUpperCase() === "FILLED") {
+          filled = true;
+          order = check;
+          break;
+        }
+      }
+    }
+    if (!filled) {
+      await signedRequest(cfg, "DELETE", "/fapi/v1/order", {
+        symbol,
+        orderId: limitOrder.orderId,
+      }).catch(() => {});
+      if (execQty >= meta.minQty) {
+        quantity = Number(execQty.toFixed(3));
+        order = limitOrder;
+      } else {
+        throw new Error(`Post-Only (GTX) Maker entry @ $${makerPrice} did not fill in 3.5s — cancelled cleanly ($0 fee).`);
+      }
+    }
+  } else {
+    order = await signedRequest(cfg, "POST", "/fapi/v1/order", {
+      symbol,
+      side: params.side,
+      type: "MARKET",
+      quantity,
+      ...posSideParam,
+    });
+  }
 
   const closeSide = params.side === "BUY" ? "SELL" : "BUY";
   if (params.stopLossPrice && params.stopLossPrice > 0) {
@@ -474,41 +598,39 @@ export async function placeBinanceGoldMarketOrder(
     q3 * refPrice >= meta.minNotional;
 
   if (canSplitTp && params.tp1Price && params.takeProfitPrice && params.tp3Price) {
-    await placeConditionalOrder(cfg, {
+    await placeMakerTakeProfitOrder(cfg, {
       symbol,
       side: closeSide,
-      type: "TAKE_PROFIT_MARKET",
-      stopPrice: roundToStep(params.tp1Price, meta.tickSize),
+      price: roundToStep(params.tp1Price, meta.tickSize),
       quantity: q1,
       posSideParam,
       reduceOnlyParam,
     });
-    await placeConditionalOrder(cfg, {
+    await placeMakerTakeProfitOrder(cfg, {
       symbol,
       side: closeSide,
-      type: "TAKE_PROFIT_MARKET",
-      stopPrice: roundToStep(params.takeProfitPrice, meta.tickSize),
+      price: roundToStep(params.takeProfitPrice, meta.tickSize),
       quantity: q2,
       posSideParam,
       reduceOnlyParam,
     });
-    await placeConditionalOrder(cfg, {
+    await placeMakerTakeProfitOrder(cfg, {
       symbol,
       side: closeSide,
-      type: "TAKE_PROFIT_MARKET",
-      stopPrice: roundToStep(params.tp3Price, meta.tickSize),
-      closePosition: true,
+      price: roundToStep(params.tp3Price, meta.tickSize),
+      quantity: q3,
       posSideParam,
+      reduceOnlyParam,
     });
   } else if (params.takeProfitPrice && params.takeProfitPrice > 0) {
     const tp = roundToStep(params.takeProfitPrice, meta.tickSize);
-    await placeConditionalOrder(cfg, {
+    await placeMakerTakeProfitOrder(cfg, {
       symbol,
       side: closeSide,
-      type: "TAKE_PROFIT_MARKET",
-      stopPrice: tp,
-      closePosition: true,
+      price: tp,
+      quantity,
       posSideParam,
+      reduceOnlyParam,
     });
   }
 
@@ -525,7 +647,8 @@ export async function amendBinanceGoldSLTP(
   const meta = await getSymbolPrecision(cfg.isDemo, symbol);
   const hedgeMode = await isBinanceHedgeMode(cfg);
   const posSideParam: Record<string, string> = hedgeMode ? { positionSide: posSide === "BUY" ? "LONG" : "SHORT" } : {};
-  await cancelAllBinanceGoldOrders(cfg).catch(() => {});
+  const reduceOnlyParam: Record<string, string> = hedgeMode ? {} : { reduceOnly: "true" };
+  await cancelSideBinanceGoldOrders(cfg, posSide).catch(() => {});
 
   const closeSide = posSide === "BUY" ? "SELL" : "BUY";
   if (stopLossPrice && stopLossPrice > 0) {
@@ -539,14 +662,27 @@ export async function amendBinanceGoldSLTP(
     });
   }
   if (takeProfitPrice && takeProfitPrice > 0) {
-    await placeConditionalOrder(cfg, {
-      symbol,
-      side: closeSide,
-      type: "TAKE_PROFIT_MARKET",
-      stopPrice: roundToStep(takeProfitPrice, meta.tickSize),
-      closePosition: true,
-      posSideParam,
-    });
+    const snap = await getBinanceGoldSnapshot(cfg).catch(() => null);
+    const posQty = snap?.positions.find((p) => p.side === posSide)?.qty;
+    if (posQty && posQty > 0) {
+      await placeMakerTakeProfitOrder(cfg, {
+        symbol,
+        side: closeSide,
+        price: roundToStep(takeProfitPrice, meta.tickSize),
+        quantity: posQty,
+        posSideParam,
+        reduceOnlyParam,
+      });
+    } else {
+      await placeConditionalOrder(cfg, {
+        symbol,
+        side: closeSide,
+        type: "TAKE_PROFIT_MARKET",
+        stopPrice: roundToStep(takeProfitPrice, meta.tickSize),
+        closePosition: true,
+        posSideParam,
+      });
+    }
   }
 }
 

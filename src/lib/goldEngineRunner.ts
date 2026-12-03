@@ -670,6 +670,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
             newPrice: livePrice,
             atr: analysis.overview.atr,
             maxOpenPositions: config.maxOpenPositions,
+            blockOppositeSide: true,
           });
           if (dirCheck.blocked) {
             blockReason = dirCheck.reason || "Directional exposure cap reached";
