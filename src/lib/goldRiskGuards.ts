@@ -56,6 +56,7 @@ export function evaluateDirectionalExposure(params: {
   atr: number;
   maxOpenPositions: number;
   blockOppositeSide?: boolean;
+  isBinanceSinglePositionPerSide?: boolean;
 }): { blocked: boolean; reason?: string } {
   if (params.blockOppositeSide) {
     const opposite = params.openPositions.find((p) => p.side !== params.newSide);
@@ -67,6 +68,12 @@ export function evaluateDirectionalExposure(params: {
     }
   }
   const sameSide = params.openPositions.filter((p) => p.side === params.newSide);
+  if (params.isBinanceSinglePositionPerSide && sameSide.length >= 1) {
+    return {
+      blocked: true,
+      reason: `Binance combines same-side orders into 1 averaged position — waiting for open ${params.newSide} to close first`,
+    };
+  }
   const maxSameSide = Math.max(1, Math.min(2, Math.floor(params.maxOpenPositions / 2) || 1));
 
   if (sameSide.length >= maxSameSide) {

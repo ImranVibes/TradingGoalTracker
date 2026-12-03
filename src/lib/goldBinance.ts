@@ -355,22 +355,36 @@ export async function getBinanceGoldSnapshot(cfg: StoredGoldBinanceConfig): Prom
 
   const allAlgo = Array.isArray(algoOrders) ? algoOrders : (algoOrders as any)?.orders || [];
   const normOrders = [
-    ...(Array.isArray(openOrders) ? openOrders : []).map((o: any) => ({
-      type: String(o.type || ""),
-      side: String(o.side || ""),
-      positionSide: String(o.positionSide || "BOTH").toUpperCase(),
-      stopPrice: Number(o.stopPrice || o.price || 0),
-    })),
-    ...(Array.isArray(allAlgo) ? allAlgo : []).map((o: any) => ({
-      type: String(o.orderType || o.type || ""),
-      side: String(o.side || ""),
-      positionSide: String(o.positionSide || "BOTH").toUpperCase(),
-      stopPrice: Number(o.triggerPrice || o.stopPrice || 0),
-    })),
+    ...(Array.isArray(openOrders) ? openOrders : []).map((o: any) => {
+      const sp = Number(o.stopPrice || 0);
+      const px = Number(o.price || 0);
+      return {
+        type: String(o.type || ""),
+        side: String(o.side || ""),
+        positionSide: String(o.positionSide || "BOTH").toUpperCase(),
+        stopPrice: sp > 0 ? sp : px,
+        reduceOnly: Boolean(o.reduceOnly || o.closePosition),
+      };
+    }),
+    ...(Array.isArray(allAlgo) ? allAlgo : []).map((o: any) => {
+      const tp = Number(o.triggerPrice || 0);
+      const sp = Number(o.stopPrice || 0);
+      const px = Number(o.price || 0);
+      return {
+        type: String(o.orderType || o.type || ""),
+        side: String(o.side || ""),
+        positionSide: String(o.positionSide || "BOTH").toUpperCase(),
+        stopPrice: tp > 0 ? tp : sp > 0 ? sp : px,
+        reduceOnly: Boolean(o.reduceOnly || o.closePosition),
+      };
+    }),
   ];
 
   const tpOrders = normOrders.filter(
-    (o) => o.type === "TAKE_PROFIT_MARKET" || o.type === "TAKE_PROFIT" || o.type === "LIMIT"
+    (o) =>
+      o.type === "TAKE_PROFIT_MARKET" ||
+      o.type === "TAKE_PROFIT" ||
+      (o.type === "LIMIT" && (o.reduceOnly || o.positionSide !== "BOTH"))
   );
 
   const positions: BinanceGoldPosition[] = (posRisk || [])
@@ -382,11 +396,17 @@ export async function getBinanceGoldSnapshot(cfg: StoredGoldBinanceConfig): Prom
       const posSideKey = String(p.positionSide || "BOTH").toUpperCase();
       const closeSide = side === "BUY" ? "SELL" : "BUY";
       const matchSide = (o: (typeof normOrders)[number]) =>
-        posSideKey === "BOTH" ? o.side === closeSide : o.positionSide === posSideKey || o.positionSide === "BOTH";
+        posSideKey === "BOTH"
+          ? o.side === closeSide
+          : (o.positionSide === posSideKey || o.positionSide === "BOTH") && o.side === closeSide;
       const slForPos = normOrders.find(
         (o) => matchSide(o) && (o.type === "STOP_MARKET" || o.type === "STOP")
       );
-      const tpForPos = tpOrders.find((o) => matchSide(o));
+      const matchingTps = tpOrders
+        .filter((o) => matchSide(o) && o.stopPrice > 0)
+        .sort((a, b) => a.stopPrice - b.stopPrice);
+      const tpForPos =
+        matchingTps.length > 0 ? matchingTps[Math.floor(matchingTps.length / 2)] : undefined;
       return {
         positionId: idx + 1,
         symbol: p.symbol,

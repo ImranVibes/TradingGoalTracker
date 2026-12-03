@@ -734,6 +734,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
             atr: analysis.overview.atr,
             maxOpenPositions: config.maxOpenPositions,
             blockOppositeSide: true,
+            isBinanceSinglePositionPerSide: isBinanceLive,
           });
           if (dirCheck.blocked) {
             blockReason = dirCheck.reason || "Directional exposure cap reached";
