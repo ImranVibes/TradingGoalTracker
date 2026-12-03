@@ -1402,6 +1402,7 @@ export default function GoldTradingPortalPage() {
             }}
             binanceActive={binanceActive}
             binanceTrades={binanceInfo?.trades || []}
+            binanceForensics={binanceInfo?.forensics || null}
           />
         </div>
 

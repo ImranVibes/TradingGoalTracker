@@ -332,38 +332,17 @@ export function closeLocalDemoPosition(
   const mfeR = Number((pos.mfeR ?? 0).toFixed(2));
   const maeR = Number((pos.maeR ?? 0).toFixed(2));
   const env = pos.entryEnv;
-  const lossCauses: string[] = [];
-  let forensicDiagnosis = "";
-
-  if (netPnl > 0) {
-    const confStr = env && env.confluences.length > 0 ? `${env.confluences.length} confluences (${env.confluences.slice(0, 3).join(", ")})` : pos.strategy;
-    forensicDiagnosis = env
-      ? `Won (+${rMultiple}R, MFE +${mfeR}R) via ${confStr} in ${env.session} (ADX ${env.adx}, Vol ${env.volRatio}x, OF ${env.orderflowPct}%${env.trendAligned ? ", EMA200-Aligned" : ""}).`
-      : `Won (+${rMultiple}R, MFE +${mfeR}R) on ${pos.strategy} (${exitReason}).`;
-  } else {
-    if (env) {
-      if (!env.trendAligned) lossCauses.push("Counter-Trend vs EMA200");
-      if (env.session === "ASIAN" || env.session === "ROLLOVER") lossCauses.push(`Low-Liq ${env.session} Session`);
-      if (env.adx < 20) lossCauses.push(`Choppy Market (ADX ${env.adx})`);
-      if (env.volRatio < 1.1) lossCauses.push(`Weak Volume (${env.volRatio}x Avg)`);
-      if (env.orderflowPct < 55) lossCauses.push(`Weak Orderflow (${env.orderflowPct}%)`);
-      if (env.htfBias.includes("BEAR") && pos.side === "BUY") lossCauses.push("HTF Bearish Conflict");
-      if (env.htfBias.includes("BULL") && pos.side === "SELL") lossCauses.push("HTF Bullish Conflict");
-    }
-    if (mfeR >= 0.5) lossCauses.push(`Reversed After +${mfeR}R MFE (No BE/Partial Secured)`);
-    if (pos.newsState && pos.newsState !== "Clear") lossCauses.push(`News Volatility (${pos.newsState})`);
-
-    const confCount = env?.confluences?.length ?? 0;
-    const confPrefix =
-      confCount >= 2
-        ? `Lost despite ${confCount} confluences (${env!.confluences.join(", ")}): `
-        : `Lost (${rMultiple}R, MFE +${mfeR}R, MAE -${maeR}R): `;
-
-    forensicDiagnosis =
-      lossCauses.length > 0
-        ? `${confPrefix}${lossCauses.join("; ")}.`
-        : `${confPrefix}Stop-Hunt / Whipsaw reversal (${env ? `${env.session}, ADX ${env.adx}, Vol ${env.volRatio}x, OF ${env.orderflowPct}%` : exitReason}).`;
-  }
+  const { forensicDiagnosis, lossCauses } = diagnoseTradeForensics({
+    side: pos.side,
+    netPnl,
+    rMultiple,
+    mfeR,
+    maeR,
+    strategy: pos.strategy,
+    exitReason,
+    newsState: pos.newsState,
+    entryEnv: env,
+  });
 
   const trade: LocalDemoClosedTrade = {
     tradeId: state.nextId++,
@@ -697,5 +676,117 @@ export function buildLiveTradeForensics(trades: LocalDemoClosedTrade[]) {
     winAvgOf: avg(wins, (t) => t.entryEnv!.orderflowPct),
     lossAvgOf: avg(losses, (t) => t.entryEnv!.orderflowPct),
     topLossCauses,
+  };
+}
+
+export function diagnoseTradeForensics(params: {
+  side: "BUY" | "SELL";
+  netPnl: number;
+  rMultiple: number;
+  mfeR: number;
+  maeR: number;
+  strategy: string;
+  exitReason: string;
+  newsState?: string;
+  entryEnv?: TradeForensicEntryEnv;
+}): { forensicDiagnosis: string; lossCauses: string[] } {
+  const { side, netPnl, rMultiple, mfeR, maeR, strategy, exitReason, newsState, entryEnv: env } = params;
+  const lossCauses: string[] = [];
+  let forensicDiagnosis = "";
+
+  if (netPnl > 0) {
+    const confStr =
+      env && env.confluences.length > 0
+        ? `${env.confluences.length} confluences (${env.confluences.slice(0, 3).join(", ")})`
+        : strategy;
+    forensicDiagnosis = env
+      ? `Won (+${rMultiple}R, MFE +${mfeR}R) via ${confStr} in ${env.session} (ADX ${env.adx}, Vol ${env.volRatio}x, OF ${env.orderflowPct}%${env.trendAligned ? ", EMA200-Aligned" : ""}).`
+      : `Won (+${rMultiple}R, MFE +${mfeR}R) on ${strategy} (${exitReason}).`;
+  } else {
+    if (env) {
+      if (!env.trendAligned) lossCauses.push("Counter-Trend vs EMA200");
+      if (env.session === "ASIAN" || env.session === "ROLLOVER") lossCauses.push(`Low-Liq ${env.session} Session`);
+      if (env.adx < 20) lossCauses.push(`Choppy Market (ADX ${env.adx})`);
+      if (env.volRatio < 1.1) lossCauses.push(`Weak Volume (${env.volRatio}x Avg)`);
+      if (env.orderflowPct < 55) lossCauses.push(`Weak Orderflow (${env.orderflowPct}%)`);
+      if (env.htfBias.includes("BEAR") && side === "BUY") lossCauses.push("HTF Bearish Conflict");
+      if (env.htfBias.includes("BULL") && side === "SELL") lossCauses.push("HTF Bullish Conflict");
+    }
+    if (mfeR >= 0.5) lossCauses.push(`Reversed After +${mfeR}R MFE (No BE/Partial Secured)`);
+    if (newsState && newsState !== "Clear") lossCauses.push(`News Volatility (${newsState})`);
+
+    const confCount = env?.confluences?.length ?? 0;
+    const confPrefix =
+      confCount >= 2
+        ? `Lost despite ${confCount} confluences (${env!.confluences.join(", ")}): `
+        : `Lost (${rMultiple}R, MFE +${mfeR}R, MAE -${maeR}R): `;
+
+    forensicDiagnosis =
+      lossCauses.length > 0
+        ? `${confPrefix}${lossCauses.join("; ")}.`
+        : `${confPrefix}Stop-Hunt / Whipsaw reversal (${env ? `${env.session}, ADX ${env.adx}, Vol ${env.volRatio}x, OF ${env.orderflowPct}%` : exitReason}).`;
+  }
+
+  return { forensicDiagnosis, lossCauses };
+}
+
+export function diagnoseFallbackLiveTrade(params: {
+  side: "BUY" | "SELL";
+  lots: number;
+  entryPrice: number;
+  exitPrice: number;
+  commission: number;
+  netPnl: number;
+  entryTime: number;
+  exitTime: number;
+}): { exitReason: string; forensicDiagnosis: string; lossCauses: string[] } {
+  const { side, lots, entryPrice, exitPrice, commission, netPnl, entryTime, exitTime } = params;
+  const priceMove = side === "BUY" ? exitPrice - entryPrice : entryPrice - exitPrice;
+  const grossUsd = priceMove * lots;
+  const holdMins = Math.max(0, Math.round((exitTime - entryTime) / 60_000));
+  const holdLabel = holdMins < 60 ? `${holdMins}m` : `${(holdMins / 60).toFixed(1)}h`;
+  const lossCauses: string[] = [];
+
+  if (netPnl > 0) {
+    const exitReason = priceMove >= 4 ? "Take Profit / Trend Capture" : "Closed in Profit";
+    return {
+      exitReason,
+      forensicDiagnosis: `Won (+$${netPnl.toFixed(2)}, +$${priceMove.toFixed(2)}/oz over ${holdLabel}, Fee $${commission.toFixed(3)}).`,
+      lossCauses,
+    };
+  }
+
+  if (grossUsd > 0 && netPnl <= 0) {
+    lossCauses.push("Fee Drag Exceeded Gross Profit");
+    return {
+      exitReason: "Fee Drag Loss",
+      forensicDiagnosis: `Fee Drag Loss: Gross +$${grossUsd.toFixed(2)} (+$${priceMove.toFixed(2)}/oz) eaten by $${commission.toFixed(3)} fees.`,
+      lossCauses,
+    };
+  }
+
+  if (Math.abs(priceMove) < 0.6) {
+    lossCauses.push("Breakeven / Chop Scratch");
+    return {
+      exitReason: "Breakeven Scratch",
+      forensicDiagnosis: `Chop / Scratch: Price moved ${priceMove >= 0 ? "+" : ""}$${priceMove.toFixed(2)}/oz over ${holdLabel}; $${commission.toFixed(3)} fees tipped it negative.`,
+      lossCauses,
+    };
+  }
+
+  if (holdMins <= 3) {
+    lossCauses.push("Fast Wick-Out (<=3m)");
+    return {
+      exitReason: "Fast Wick-Out / SL",
+      forensicDiagnosis: `Fast Wick-Out (${holdLabel}): Stopped out -$${Math.abs(priceMove).toFixed(2)}/oz against ${side} (Fee $${commission.toFixed(3)}).`,
+      lossCauses,
+    };
+  }
+
+  lossCauses.push("Stopped Out / Reversal");
+  return {
+    exitReason: "Stop Loss / Reversal",
+    forensicDiagnosis: `Stopped Out / Reversal: Moved -$${Math.abs(priceMove).toFixed(2)}/oz against ${side} over ${holdLabel} (Fee $${commission.toFixed(3)}).`,
+    lossCauses,
   };
 }

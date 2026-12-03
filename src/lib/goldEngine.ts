@@ -6,6 +6,7 @@ export { getEffectiveStrategiesForTimeframe };
 import { getWeekdayBiasConfidenceDelta, type WeekdayStat } from "./goldSeasonality";
 import { computePreviousDayVolumeProfile, detectVolumeProfileSetup } from "./goldVolumeProfile";
 import type { StoppedOutContext } from "./goldSmartAlgo";
+import type { TradeForensicEntryEnv } from "./goldDemoAccount";
 export type { GoldStrategyId };
 
 export type BotExecutionMode = "OFF" | "SEMI_AUTO" | "FULL_AUTO";
@@ -88,6 +89,23 @@ export interface GoldAuditEntry {
   message: string;
 }
 
+export interface LiveTradeJournalEntry {
+  id: string;
+  side: "BUY" | "SELL";
+  entryTime: number;
+  entryPrice: number;
+  lots: number;
+  strategy: string;
+  entryReason: string;
+  origSl?: number;
+  origTp?: number;
+  marketCondition: string;
+  newsState: string;
+  entryEnv?: TradeForensicEntryEnv;
+  mfeR?: number;
+  maeR?: number;
+}
+
 export interface GoldEngineState {
   lastAutoOrderAt: number;
   lastSignalId?: string;
@@ -107,8 +125,13 @@ export interface GoldEngineState {
     stopLoss?: number;
     takeProfit?: number;
     strategy: string;
+    entryTime?: number;
+    mfeR?: number;
+    maeR?: number;
   }>;
   liveStrategyTrades?: Array<{ strategy?: string; netPnl: number }>;
+  liveTradeJournal?: LiveTradeJournalEntry[];
+  liveTradeNotes?: Record<string, string>;
 }
 
 export interface MtfOverview {

@@ -28,6 +28,8 @@ import {
   buildStrategyPerformanceSummary,
   closeLocalDemoPosition,
   computeDemoAccountMetrics,
+  diagnoseFallbackLiveTrade,
+  diagnoseTradeForensics,
   getLocalDemoAccount,
   openLocalDemoMarketOrder,
   processLocalDemoTick,
@@ -330,28 +332,62 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         (session === "LONDON" && config.allowLondonSession) ||
         ((session === "NEW_YORK" || session === "NY_OVERLAP") && config.allowNySession);
 
-      // Track live Binance & cTrader position closes (for Wicked-Out Re-Entry & Rolling Auto-Throttle)
+      // Track live Binance & cTrader position closes & MFE/MAE (for Forensics, Wicked-Out Re-Entry & Rolling Auto-Throttle)
       if (isBinanceLive || isCTraderLive) {
+        const prevLiveList = state.lastLivePositions || [];
+        const journal = state.liveTradeJournal || [];
         const curLiveList =
           isBinanceLive && binanceSnap
-            ? binanceSnap.positions.map((p) => ({
-                id: `bn_${p.symbol}_${p.side}`,
-                side: p.side,
-                entryPrice: p.entryPrice,
-                stopLoss: p.stopLoss,
-                takeProfit: p.takeProfit,
-                strategy: state.signals.find((s) => s.status === "EXECUTED" && s.side === p.side)?.strategyLabel || p.strategy,
-              }))
-            : (snapshot?.positions || []).map((p) => ({
-                id: `ct_${p.positionId}`,
-                side: p.side,
-                entryPrice: p.entryPrice,
-                stopLoss: p.stopLoss,
-                takeProfit: p.takeProfit,
-                strategy: state.signals.find((s) => s.status === "EXECUTED" && s.side === p.side)?.strategyLabel || "cTrader",
-              }));
+            ? binanceSnap.positions.map((p) => {
+                const id = `bn_${p.symbol}_${p.side}`;
+                const prev = prevLiveList.find((x) => x.id === id);
+                const jEntry = journal.find(
+                  (j) => j.side === p.side && Math.abs(j.entryPrice - p.entryPrice) <= 3.5 && now - j.entryTime < 24 * 3600_000
+                );
+                const slRef = p.stopLoss || prev?.stopLoss || jEntry?.origSl;
+                const slDist = slRef ? Math.abs(p.entryPrice - slRef) : 0;
+                const rNow =
+                  slDist > 0.1
+                    ? (p.side === "BUY" ? livePrice - p.entryPrice : p.entryPrice - livePrice) / slDist
+                    : 0;
+                const mfeR = Number(Math.max(prev?.mfeR ?? jEntry?.mfeR ?? 0, rNow, 0).toFixed(2));
+                const maeR = Number(Math.max(prev?.maeR ?? jEntry?.maeR ?? 0, -rNow, 0).toFixed(2));
+                if (jEntry) {
+                  jEntry.mfeR = mfeR;
+                  jEntry.maeR = maeR;
+                  if (p.stopLoss && !jEntry.origSl) jEntry.origSl = p.stopLoss;
+                }
+                return {
+                  id,
+                  side: p.side,
+                  entryPrice: p.entryPrice,
+                  stopLoss: p.stopLoss,
+                  takeProfit: p.takeProfit,
+                  strategy:
+                    jEntry?.strategy ||
+                    state.signals.find((s) => s.status === "EXECUTED" && s.side === p.side)?.strategyLabel ||
+                    p.strategy,
+                  entryTime: prev?.entryTime || jEntry?.entryTime || now,
+                  mfeR,
+                  maeR,
+                };
+              })
+            : (snapshot?.positions || []).map((p) => {
+                const id = `ct_${p.positionId}`;
+                const prev = prevLiveList.find((x) => x.id === id);
+                return {
+                  id,
+                  side: p.side,
+                  entryPrice: p.entryPrice,
+                  stopLoss: p.stopLoss,
+                  takeProfit: p.takeProfit,
+                  strategy: state.signals.find((s) => s.status === "EXECUTED" && s.side === p.side)?.strategyLabel || "cTrader",
+                  entryTime: prev?.entryTime || now,
+                  mfeR: prev?.mfeR ?? 0,
+                  maeR: prev?.maeR ?? 0,
+                };
+              });
 
-        const prevLiveList = state.lastLivePositions || [];
         const curIds = new Set(curLiveList.map((p) => p.id));
         for (const prevPos of prevLiveList) {
           if (!curIds.has(prevPos.id)) {
@@ -807,6 +843,31 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
             topSignal.status = "EXECUTED";
             state.lastAutoOrderAt = now;
             state.lastSignalId = topSignal.id;
+            const liveEntryEnv = buildEntryForensicEnv({
+              candles,
+              overview: analysis.overview,
+              side: topSignal.side,
+              confidence: topSignal.confidence,
+              reason: topSignal.reason,
+            });
+            const liveJournal = state.liveTradeJournal || [];
+            liveJournal.unshift({
+              id: `bnj_${now}`,
+              side: topSignal.side,
+              entryTime: now,
+              entryPrice: livePrice,
+              lots: quantity,
+              strategy: topSignal.strategyLabel,
+              entryReason: topSignal.reason,
+              origSl: safeStopLoss,
+              origTp: topSignal.tp2,
+              marketCondition: analysis.overview.conditionLabel,
+              newsState: newsLockout.isLocked ? "Restricted" : "Clear",
+              entryEnv: liveEntryEnv,
+              mfeR: 0,
+              maeR: 0,
+            });
+            state.liveTradeJournal = liveJournal.slice(0, 100);
             autoActionMsg = `Auto-executed (${binanceCfg.isDemo ? "Binance Demo" : binanceCfg.label}) ${topSignal.side} ${quantity} oz @ ~$${livePrice.toFixed(2)}`;
             state.auditLog.unshift({
               id: `bord_${now}`,
@@ -981,8 +1042,88 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
     const performance = buildStrategyPerformanceSummary(localDemo.closedTrades);
     const forensics = buildLiveTradeForensics(localDemo.closedTrades);
 
-    const binanceTrades =
+    const rawBinanceTrades =
       isBinanceLive && binanceCfg ? await getBinanceGoldTrades(binanceCfg).catch(() => []) : [];
+    const journalList = state.liveTradeJournal || [];
+    const liveNotesMap = state.liveTradeNotes || {};
+    const binanceTrades = rawBinanceTrades.map((bt) => {
+      const matched = journalList.find(
+        (j) =>
+          j.side === bt.side &&
+          Math.abs(j.entryTime - bt.entryTime) <= 10 * 60_000 &&
+          Math.abs(j.entryPrice - bt.entryPrice) <= 8
+      ) || journalList.find(
+        (j) => j.side === bt.side && Math.abs(j.entryTime - bt.entryTime) <= 20 * 60_000
+      );
+
+      if (matched) {
+        const origRiskDist = matched.origSl ? Math.max(0.05, Math.abs(bt.entryPrice - matched.origSl)) : 0;
+        const origRiskUsd = origRiskDist > 0 ? origRiskDist * bt.lots : 0;
+        const rMultiple = origRiskUsd > 0 ? Number((bt.netPnl / origRiskUsd).toFixed(2)) : 0;
+        const mfeR = Number((matched.mfeR ?? 0).toFixed(2));
+        const maeR = Number((matched.maeR ?? 0).toFixed(2));
+        let exitReason = bt.netPnl > 0 ? "Take Profit / Closed in Profit" : "Stop Loss / Reversal";
+        if (matched.origSl && Math.abs(bt.exitPrice - matched.origSl) <= 1.2 && bt.netPnl <= 0) {
+          exitReason = "Stop Loss Hit";
+        } else if (matched.origTp && Math.abs(bt.exitPrice - matched.origTp) <= 1.5 && bt.netPnl > 0) {
+          exitReason = "Take Profit Hit";
+        }
+        const { forensicDiagnosis, lossCauses } = diagnoseTradeForensics({
+          side: bt.side,
+          netPnl: bt.netPnl,
+          rMultiple,
+          mfeR,
+          maeR,
+          strategy: matched.strategy,
+          exitReason,
+          newsState: matched.newsState,
+          entryEnv: matched.entryEnv,
+        });
+        return {
+          ...bt,
+          strategy: matched.strategy,
+          entryReason: matched.entryReason,
+          exitReason,
+          origSl: matched.origSl,
+          origTp: matched.origTp,
+          marketCondition: matched.marketCondition,
+          newsState: matched.newsState,
+          rMultiple,
+          mfeR,
+          maeR,
+          entryEnv: matched.entryEnv,
+          forensicDiagnosis,
+          lossCauses,
+          userNotes: liveNotesMap[String(bt.dealId)] ?? "",
+        };
+      }
+
+      const fallback = diagnoseFallbackLiveTrade({
+        side: bt.side,
+        lots: bt.lots,
+        entryPrice: bt.entryPrice,
+        exitPrice: bt.exitPrice,
+        commission: bt.commission,
+        netPnl: bt.netPnl,
+        entryTime: bt.entryTime,
+        exitTime: bt.timestamp,
+      });
+      return {
+        ...bt,
+        strategy: "Binance Live",
+        entryReason: "Executed on Binance Futures",
+        exitReason: fallback.exitReason,
+        marketCondition: "Live Market",
+        newsState: "N/A",
+        rMultiple: 0,
+        mfeR: 0,
+        maeR: 0,
+        forensicDiagnosis: fallback.forensicDiagnosis,
+        lossCauses: fallback.lossCauses,
+        userNotes: liveNotesMap[String(bt.dealId)] ?? "",
+      };
+    });
+    const binanceForensics = buildLiveTradeForensics(binanceTrades as any);
 
     return {
       success: true,
@@ -1014,6 +1155,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         maxMarginRatioPct: binanceCfg?.maxMarginRatioPct ?? 0.3,
         snapshot: binanceSnap,
         trades: binanceTrades,
+        forensics: binanceForensics,
       },
       telemetry: {
         price: Number(livePrice.toFixed(2)),

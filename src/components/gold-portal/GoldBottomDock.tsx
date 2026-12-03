@@ -63,6 +63,7 @@ interface GoldBottomDockProps {
   onReplayTrade?: (timestampSec: number, label?: string) => void;
   binanceActive?: boolean;
   binanceTrades?: any[];
+  binanceForensics?: any;
 }
 
 export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
@@ -98,6 +99,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
   onReplayTrade,
   binanceActive = false,
   binanceTrades = [],
+  binanceForensics = null,
 }) => {
   const [expandedSignalId, setExpandedSignalId] = useState<string | null>(null);
   const [signalFilter, setSignalFilter] = useState<"ALL" | "ACTIVE" | "BUY" | "SELL" | "FILTERED">("ALL");
@@ -127,6 +129,22 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
       });
       if (res.ok) {
         setSavedNotesMap((prev) => ({ ...prev, [tradeId]: noteDraft }));
+      }
+    } finally {
+      setSavingNoteId(null);
+    }
+  };
+
+  const saveLiveTradeNote = async (dealId: number) => {
+    setSavingNoteId(dealId);
+    try {
+      const res = await fetch("/api/gold-portal/binance", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "update_live_note", dealId, userNotes: noteDraft }),
+      });
+      if (res.ok) {
+        setSavedNotesMap((prev) => ({ ...prev, [dealId]: noteDraft }));
       }
     } finally {
       setSavingNoteId(null);
@@ -763,49 +781,170 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                 No closed XAUUSDT positions found on your Binance Futures account yet.
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs font-mono">
-                  <thead>
-                    <tr className="text-slate-400 border-b border-slate-800 text-left">
-                      <th className="py-2 pr-3">Closed Time</th>
-                      <th className="py-2 pr-3">Position</th>
-                      <th className="py-2 pr-3">Qty (oz)</th>
-                      <th className="py-2 pr-3">Entry → Exit</th>
-                      <th className="py-2 pr-3">Total Fees</th>
-                      <th className="py-2 text-right">Final Net PnL</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {binanceTrades.slice(0, 30).map((d: any) => (
-                      <tr
-                        key={d.dealId}
-                        onClick={() =>
-                          onReplayTrade?.(
-                            Math.floor((d.entryTime || d.timestamp) / 1000),
-                            `${d.side === "BUY" ? "LONG" : "SHORT"} @ $${Number(d.entryPrice ?? d.executionPrice).toFixed(2)}`
-                          )
-                        }
-                        title="Click to replay this position on chart"
-                        className="border-b border-slate-800/50 hover:bg-slate-900/50 cursor-pointer"
-                      >
-                        <td className="py-2 pr-3 text-slate-400 whitespace-nowrap">
-                          {new Date(d.timestamp).toLocaleString()}
-                        </td>
-                        <td className={`py-2 pr-3 font-bold ${d.side === "BUY" ? "text-emerald-400" : "text-rose-400"}`}>
-                          {d.side === "BUY" ? "LONG" : "SHORT"}
-                        </td>
-                        <td className="py-2 pr-3">{Number(d.lots).toFixed(3)}</td>
-                        <td className="py-2 pr-3 whitespace-nowrap">
-                          ${Number(d.entryPrice ?? d.executionPrice).toFixed(2)} → ${Number(d.exitPrice ?? d.executionPrice).toFixed(2)}
-                        </td>
-                        <td className="py-2 pr-3 text-slate-400">${Number(d.commission).toFixed(4)}</td>
-                        <td className={`py-2 text-right font-bold ${Number(d.netPnl) >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
-                          {Number(d.netPnl) >= 0 ? "+" : ""}${Number(d.netPnl).toFixed(2)}
-                        </td>
+              <div className="space-y-3">
+                {binanceForensics && binanceForensics.recordedCount > 0 && (
+                  <div className="p-3 rounded-xl bg-slate-900/70 border border-amber-500/25 space-y-2 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold uppercase tracking-wider text-amber-300 text-[11px]">
+                        Recorded Live Trade Forensics ({binanceForensics.recordedCount} trades)
+                      </span>
+                      <div className="flex flex-wrap gap-3 font-mono text-[11px] text-slate-300">
+                        <span>ADX: <b className="text-emerald-300">{binanceForensics.winAvgAdx}</b> W vs <b className="text-rose-300">{binanceForensics.lossAvgAdx}</b> L</span>
+                        <span>Vol: <b className="text-emerald-300">{binanceForensics.winAvgVol}x</b> W vs <b className="text-rose-300">{binanceForensics.lossAvgVol}x</b> L</span>
+                        <span>OF: <b className="text-emerald-300">{binanceForensics.winAvgOf}%</b> W vs <b className="text-rose-300">{binanceForensics.lossAvgOf}%</b> L</span>
+                      </div>
+                    </div>
+                    {binanceForensics.topLossCauses?.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {binanceForensics.topLossCauses.slice(0, 5).map((c: { cause: string; count: number; totalLoss: number }) => (
+                          <span key={c.cause} className="px-2 py-0.5 rounded bg-rose-950/40 border border-rose-500/25 text-rose-200 font-mono text-[10px]">
+                            {c.cause}: {c.count} (${c.totalLoss})
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="text-slate-400 border-b border-slate-800 text-left">
+                        <th className="py-2 pr-3">Closed Time</th>
+                        <th className="py-2 pr-3">Position</th>
+                        <th className="py-2 pr-3">Qty (oz)</th>
+                        <th className="py-2 pr-3">Strategy</th>
+                        <th className="py-2 pr-3">Entry → Exit</th>
+                        <th className="py-2 pr-3">Why Won / Lost (Click for Dossier)</th>
+                        <th className="py-2 pr-3">Fees</th>
+                        <th className="py-2 text-right">Final Net PnL</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="font-mono">
+                      {binanceTrades.slice(0, 30).map((d: any) => {
+                        const isOpen = expandedTradeId === d.dealId;
+                        const env = d.entryEnv;
+                        const curNote = savedNotesMap[d.dealId] ?? d.userNotes ?? "";
+                        return (
+                          <React.Fragment key={d.dealId}>
+                            <tr
+                              onClick={() => {
+                                setExpandedTradeId(isOpen ? null : d.dealId);
+                                setNoteDraft(curNote);
+                              }}
+                              title="Click to inspect trade dossier"
+                              className="border-b border-slate-800/50 hover:bg-slate-900/50 cursor-pointer"
+                            >
+                              <td className="py-2 pr-3 text-slate-400 whitespace-nowrap">
+                                {new Date(d.timestamp).toLocaleString()}
+                              </td>
+                              <td className={`py-2 pr-3 font-bold ${d.side === "BUY" ? "text-emerald-400" : "text-rose-400"}`}>
+                                {d.side === "BUY" ? "LONG" : "SHORT"}
+                              </td>
+                              <td className="py-2 pr-3">{Number(d.lots).toFixed(3)}</td>
+                              <td className="py-2 pr-3 font-sans text-slate-200 whitespace-nowrap">
+                                {d.strategy || "Binance Live"}
+                              </td>
+                              <td className="py-2 pr-3 whitespace-nowrap">
+                                ${Number(d.entryPrice ?? d.executionPrice).toFixed(2)} → ${Number(d.exitPrice ?? d.executionPrice).toFixed(2)}
+                              </td>
+                              <td
+                                className="py-2 pr-3 font-sans text-slate-300 max-w-xs truncate"
+                                title={d.forensicDiagnosis || d.exitReason}
+                              >
+                                {d.forensicDiagnosis || d.exitReason || "Closed on Binance"}
+                              </td>
+                              <td className="py-2 pr-3 text-slate-400">${Number(d.commission).toFixed(4)}</td>
+                              <td className={`py-2 text-right font-bold whitespace-nowrap ${Number(d.netPnl) >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                                {Number(d.netPnl) >= 0 ? "+" : ""}${Number(d.netPnl).toFixed(2)}
+                              </td>
+                            </tr>
+                            {isOpen && (
+                              <tr className="bg-slate-950/80 border-b border-slate-800">
+                                <td colSpan={8} className="p-3 font-sans text-xs space-y-2.5">
+                                  <div className="p-2.5 rounded-lg bg-slate-900/90 border border-slate-800 text-slate-200 flex flex-wrap items-center justify-between gap-2">
+                                    <div>
+                                      <span className="font-semibold text-amber-300">Forensic Diagnosis: </span>
+                                      {d.forensicDiagnosis || `${d.exitReason || "Closed"} — ${d.entryReason || "Binance Live"}`}
+                                    </div>
+                                    {onReplayTrade && (d.entryTime || d.timestamp) && (
+                                      <button
+                                        type="button"
+                                        onClick={(ev) => {
+                                          ev.stopPropagation();
+                                          const tsSec = Math.floor((d.entryTime || d.timestamp) / 1000);
+                                          onReplayTrade(tsSec, `${d.side === "BUY" ? "LONG" : "SHORT"} @ $${Number(d.entryPrice ?? d.executionPrice).toFixed(2)}`);
+                                        }}
+                                        className="px-2.5 py-1 rounded-md bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300 text-[11px] font-semibold"
+                                      >
+                                        Replay on Chart
+                                      </button>
+                                    )}
+                                  </div>
+                                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px]">
+                                    <div className="p-2 rounded bg-slate-900/60 border border-slate-800/80">
+                                      <div className="text-slate-400">Excursion</div>
+                                      <div className="text-white mt-0.5">
+                                        R: <b>{d.rMultiple ?? 0}R</b> • MFE: <b className="text-emerald-300">+{d.mfeR ?? 0}R</b> • MAE: <b className="text-rose-300">-{d.maeR ?? 0}R</b>
+                                      </div>
+                                    </div>
+                                    <div className="p-2 rounded bg-slate-900/60 border border-slate-800/80">
+                                      <div className="text-slate-400">Session &amp; Regime</div>
+                                      <div className="text-white mt-0.5">{env ? `${env.session} • ${env.marketCondition}` : d.marketCondition || "Live Market"}</div>
+                                    </div>
+                                    <div className="p-2 rounded bg-slate-900/60 border border-slate-800/80">
+                                      <div className="text-slate-400">Momentum &amp; Flow</div>
+                                      <div className="text-white mt-0.5">
+                                        {env ? `ADX ${env.adx} • RSI ${env.rsi} • Vol ${env.volRatio}x • OF ${env.orderflowPct}%` : "Pre-Journal Trade"}
+                                      </div>
+                                    </div>
+                                    <div className="p-2 rounded bg-slate-900/60 border border-slate-800/80">
+                                      <div className="text-slate-400">HTF &amp; Exit</div>
+                                      <div className="text-white mt-0.5">
+                                        {env ? `${env.htfBias} • ${env.trendAligned ? "EMA200 OK" : "Counter-EMA200"}` : d.exitReason || "Closed"}
+                                      </div>
+                                    </div>
+                                  </div>
+                                  {env?.confluences && env.confluences.length > 0 && (
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="text-[11px] text-slate-400">Entry Confluences ({env.confidence}%):</span>
+                                      {env.confluences.map((cf: string) => (
+                                        <span key={cf} className="px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-[10px] font-mono">
+                                          {cf}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+                                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                                    <input
+                                      type="text"
+                                      value={noteDraft}
+                                      onChange={(e) => setNoteDraft(e.target.value)}
+                                      onClick={(ev) => ev.stopPropagation()}
+                                      placeholder="Add your own post-trade observation (e.g. entered into news wick)..."
+                                      className="flex-1 min-w-[220px] bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={(ev) => {
+                                        ev.stopPropagation();
+                                        void saveLiveTradeNote(d.dealId);
+                                      }}
+                                      disabled={savingNoteId === d.dealId}
+                                      className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 text-xs font-semibold transition"
+                                    >
+                                      {savingNoteId === d.dealId ? "Saving..." : "Save Note"}
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )
           ) : (

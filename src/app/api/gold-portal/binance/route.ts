@@ -14,6 +14,7 @@ import {
   StoredGoldBinanceConfig,
 } from "@/lib/goldBinance";
 import { notifyGoldError, notifyGoldTradeOpened, sendGoldTelegramMessage } from "@/lib/goldTelegram";
+import { getGoldEngineState, saveGoldEngineState } from "@/lib/goldEngine";
 
 export const dynamic = "force-dynamic";
 
@@ -219,6 +220,27 @@ export async function POST(req: NextRequest) {
         takeProfitPrice: tpPrice,
       });
 
+      const engineState = await getGoldEngineState();
+      const now = Date.now();
+      const journal = engineState.liveTradeJournal || [];
+      journal.unshift({
+        id: `bnm_${now}`,
+        side,
+        entryTime: now,
+        entryPrice: mid,
+        lots: quantity,
+        strategy: body.strategy || "Manual Ticket",
+        entryReason: body.reason || "Manual Binance Order",
+        origSl: slPrice,
+        origTp: tpPrice,
+        marketCondition: "Live Market",
+        newsState: "N/A",
+        mfeR: 0,
+        maeR: 0,
+      });
+      engineState.liveTradeJournal = journal.slice(0, 100);
+      await saveGoldEngineState(engineState);
+
       void notifyGoldTradeOpened({
         accountMode: cfg.isDemo ? "Binance Demo" : `${cfg.label} (LIVE)`,
         side,
@@ -232,6 +254,18 @@ export async function POST(req: NextRequest) {
       });
 
       return NextResponse.json({ success: true, quantity });
+    }
+
+    if (body.action === "update_live_note") {
+      const dealId = String(body.dealId || "").trim();
+      if (!dealId) {
+        return NextResponse.json({ success: false, error: "dealId is required" }, { status: 400 });
+      }
+      const engineState = await getGoldEngineState();
+      engineState.liveTradeNotes = engineState.liveTradeNotes || {};
+      engineState.liveTradeNotes[dealId] = String(body.userNotes || "").slice(0, 1000);
+      await saveGoldEngineState(engineState);
+      return NextResponse.json({ success: true });
     }
 
     if (body.action === "close") {
