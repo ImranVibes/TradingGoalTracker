@@ -22,6 +22,7 @@ export interface BacktestParams {
   commissionPerLot: number;
   slippageUsd: number;
   candleLimit: number;
+  configOverrides?: Partial<GoldPortalConfig>;
 }
 
 export interface BacktestMetrics {
@@ -304,11 +305,13 @@ export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): 
 
   const cfg: GoldPortalConfig = {
     ...DEFAULT_GOLD_CONFIG,
+    ...(params.configOverrides || {}),
     timeframe: params.timeframe,
     frequency: params.frequency,
     enabledStrategies: params.strategies,
+    strategiesByTimeframe: undefined,
     riskPerTradePct: params.riskPct,
-    maxLots: 2.0,
+    maxLots: params.configOverrides?.maxLots ?? 2.0,
   };
 
   let equity = params.startingBalance;

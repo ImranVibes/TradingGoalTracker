@@ -5,6 +5,7 @@ import { getEffectiveStrategiesForTimeframe } from "./goldConstants";
 export { getEffectiveStrategiesForTimeframe };
 import { getWeekdayBiasConfidenceDelta, type WeekdayStat } from "./goldSeasonality";
 import { computePreviousDayVolumeProfile, detectVolumeProfileSetup } from "./goldVolumeProfile";
+import type { StoppedOutContext } from "./goldSmartAlgo";
 export type { GoldStrategyId };
 
 export type BotExecutionMode = "OFF" | "SEMI_AUTO" | "FULL_AUTO";
@@ -92,6 +93,22 @@ export interface GoldEngineState {
   lastSignalId?: string;
   signals: GoldSignal[];
   auditLog: GoldAuditEntry[];
+  binancePartialTracker?: {
+    side: "BUY" | "SELL";
+    entryPrice: number;
+    qty: number;
+    tpOrdersCount: number;
+  } | null;
+  lastStoppedOutContext?: StoppedOutContext | null;
+  lastLivePositions?: Array<{
+    id: string;
+    side: "BUY" | "SELL";
+    entryPrice: number;
+    stopLoss?: number;
+    takeProfit?: number;
+    strategy: string;
+  }>;
+  liveStrategyTrades?: Array<{ strategy?: string; netPnl: number }>;
 }
 
 export interface MtfOverview {
@@ -371,11 +388,11 @@ export function detectMarketCondition(candles: GoldCandle[], atr: number, adx: n
   return { condition: "SIDEWAYS", label: "Sideways / Range" };
 }
 
-export function getCurrentTradingSession(): {
+export function getCurrentTradingSession(refTimeSec?: number): {
   session: "ASIAN" | "LONDON" | "NY_OVERLAP" | "NEW_YORK" | "OFF_HOURS";
   label: string;
 } {
-  const now = new Date();
+  const now = refTimeSec ? new Date(refTimeSec * 1000) : new Date();
   const dow = now.getUTCDay();
   const hourUtc = now.getUTCHours();
   if (dow === 6 || (dow === 0 && hourUtc < 23) || (dow === 5 && hourUtc >= 21)) {
@@ -427,7 +444,8 @@ export function analyzeGoldSignals(params: {
   overview: MtfOverview;
 } {
   const { candles, config, equity } = params;
-  const sessionInfo = getCurrentTradingSession();
+  const refSec = candles.length >= 2 ? candles[candles.length - 2].time : candles[candles.length - 1]?.time;
+  const sessionInfo = getCurrentTradingSession(refSec);
 
   // Compute HTF directions
   const h1Dir = params.h1Candles && params.h1Candles.length >= 25 ? inferTrendDirection(params.h1Candles) : "NEUTRAL";

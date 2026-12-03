@@ -779,8 +779,13 @@ export default function GoldTradingPortalPage() {
     prevPositionsRef.current = currentMap;
   }, [positions, triggerOrderVoice]);
   const totalUnrealized = positions.reduce((s, p) => s + p.unrealizedPnl, 0);
-  const estRiskUsd = Number((orderLots * slDistance * 100).toFixed(2));
-  const estRewardUsd = Number((orderLots * tpDistance * 100).toFixed(2));
+  const effectiveOz = binanceActive
+    ? bnSizeUnit === "USD" && liveBid > 0
+      ? bnUsdAmount / liveBid
+      : orderLots
+    : orderLots * 100;
+  const estRiskUsd = Number((effectiveOz * slDistance).toFixed(2));
+  const estRewardUsd = Number((effectiveOz * tpDistance).toFixed(2));
 
   return (
     <div className="min-h-screen bg-[#070b13] text-slate-100 flex flex-col">
@@ -1704,6 +1709,7 @@ export default function GoldTradingPortalPage() {
                       <div key={f.k}>
                         <label className="block text-[10px] text-slate-400 mb-0.5">{f.label}</label>
                         <input
+                          key={`${f.k}_${localDemo.settings[f.k]}`}
                           type="number"
                           step="0.05"
                           defaultValue={localDemo.settings[f.k]}

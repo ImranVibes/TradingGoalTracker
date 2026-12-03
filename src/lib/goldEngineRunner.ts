@@ -55,17 +55,9 @@ import {
   computeRollingStrategyThrottle,
   detectOppositeFlowEarlyExit,
   detectWickedOutReentry,
-  type StoppedOutContext,
 } from "@/lib/goldSmartAlgo";
 
 const htfCache: Record<string, { candles: GoldCandle[]; fetchedAt: number }> = {};
-let binancePartialTracker: {
-  side: "BUY" | "SELL";
-  entryPrice: number;
-  qty: number;
-  tpOrdersCount: number;
-} | null = null;
-let lastStoppedOutContext: StoppedOutContext | null = null;
 
 async function getCachedHtfCandles(tf: "1h" | "4h" | "1d", ttlMs: number): Promise<GoldCandle[]> {
   const entry = htfCache[tf];
@@ -280,7 +272,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       const mAfter = computeDemoAccountMetrics(localDemo, livePrice);
       for (const ct of localDemo.closedTrades.slice(0, newlyClosedCount)) {
         if (ct.netPnl < 0 && String(ct.exitReason || "").toLowerCase().includes("stop loss")) {
-          lastStoppedOutContext = {
+          state.lastStoppedOutContext = {
             side: ct.side,
             stopLoss: ct.exitPrice,
             entryPrice: ct.entryPrice,
@@ -337,9 +329,57 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         (session === "LONDON" && config.allowLondonSession) ||
         ((session === "NEW_YORK" || session === "NY_OVERLAP") && config.allowNySession);
 
+      // Track live Binance & cTrader position closes (for Wicked-Out Re-Entry & Rolling Auto-Throttle)
+      if (isBinanceLive || isCTraderLive) {
+        const curLiveList =
+          isBinanceLive && binanceSnap
+            ? binanceSnap.positions.map((p) => ({
+                id: `bn_${p.symbol}_${p.side}`,
+                side: p.side,
+                entryPrice: p.entryPrice,
+                stopLoss: p.stopLoss,
+                takeProfit: p.takeProfit,
+                strategy: state.signals.find((s) => s.status === "EXECUTED" && s.side === p.side)?.strategyLabel || p.strategy,
+              }))
+            : (snapshot?.positions || []).map((p) => ({
+                id: `ct_${p.positionId}`,
+                side: p.side,
+                entryPrice: p.entryPrice,
+                stopLoss: p.stopLoss,
+                takeProfit: p.takeProfit,
+                strategy: state.signals.find((s) => s.status === "EXECUTED" && s.side === p.side)?.strategyLabel || "cTrader",
+              }));
+
+        const prevLiveList = state.lastLivePositions || [];
+        const curIds = new Set(curLiveList.map((p) => p.id));
+        for (const prevPos of prevLiveList) {
+          if (!curIds.has(prevPos.id)) {
+            const estPnl = prevPos.side === "BUY" ? livePrice - prevPos.entryPrice : prevPos.entryPrice - livePrice;
+            const liveTrades = state.liveStrategyTrades || [];
+            liveTrades.unshift({ strategy: prevPos.strategy, netPnl: estPnl });
+            state.liveStrategyTrades = liveTrades.slice(0, 60);
+
+            if (estPnl < 0 && prevPos.stopLoss) {
+              const slDist = Math.max(1.0, Math.abs(prevPos.entryPrice - prevPos.stopLoss));
+              state.lastStoppedOutContext = {
+                side: prevPos.side,
+                stopLoss: prevPos.stopLoss,
+                entryPrice: prevPos.entryPrice,
+                slDistance: slDist,
+                tpDistance: Math.max(2.0, slDist * 2.0),
+                strategyLabel: prevPos.strategy,
+                stoppedAtMs: now,
+                reentered: false,
+              };
+            }
+          }
+        }
+        state.lastLivePositions = curLiveList;
+      }
+
       if (isBinanceLive && binanceSnap && binanceCfg) {
         if (binanceSnap.positions.length === 0) {
-          binancePartialTracker = null;
+          state.binancePartialTracker = null;
         }
         for (const pos of binanceSnap.positions) {
           if (!pos.stopLoss || !livePrice) continue;
@@ -347,14 +387,15 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
           if (origRiskDist <= 0.2) continue;
           const favMove = pos.side === "BUY" ? livePrice - pos.entryPrice : pos.entryPrice - livePrice;
 
+          const tracker = state.binancePartialTracker;
           const partialHit =
-            binancePartialTracker &&
-            binancePartialTracker.side === pos.side &&
-            Math.abs(binancePartialTracker.entryPrice - pos.entryPrice) < 0.5 &&
+            tracker &&
+            tracker.side === pos.side &&
+            Math.abs(tracker.entryPrice - pos.entryPrice) < 0.5 &&
             detectBinancePartialTpTriggered({
-              prevQty: binancePartialTracker.qty,
+              prevQty: tracker.qty,
               currentQty: pos.lots,
-              prevTpOrdersCount: binancePartialTracker.tpOrdersCount,
+              prevTpOrdersCount: tracker.tpOrdersCount,
               currentTpOrdersCount: binanceSnap.tpOrdersCount,
               entryPrice: pos.entryPrice,
               currentStopLoss: pos.stopLoss,
@@ -380,11 +421,11 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
             }
           }
 
-          binancePartialTracker = {
+          state.binancePartialTracker = {
             side: pos.side,
             entryPrice: pos.entryPrice,
-            qty: Math.max(binancePartialTracker?.qty ?? 0, pos.lots),
-            tpOrdersCount: Math.max(binancePartialTracker?.tpOrdersCount ?? 0, binanceSnap.tpOrdersCount),
+            qty: Math.max(tracker?.qty ?? 0, pos.lots),
+            tpOrdersCount: Math.max(tracker?.tpOrdersCount ?? 0, binanceSnap.tpOrdersCount),
           };
 
           const progTrail = config.progressiveTrailingEnabled !== false;
@@ -529,15 +570,16 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       // Smart Wicked-Out Re-Entry if SL was swept and next candle strongly reclaimed
       let isWickReentrySignal = false;
       let topSignal = combinedSignals.find((s) => s.status === "ACTIVE");
-      if (!topSignal && config.smartWickReentryEnabled !== false && lastStoppedOutContext) {
+      const stoppedCtx = state.lastStoppedOutContext ?? null;
+      if (!topSignal && config.smartWickReentryEnabled !== false && stoppedCtx) {
         const wickCheck = detectWickedOutReentry({
-          stopped: lastStoppedOutContext,
+          stopped: stoppedCtx,
           candles,
           nowMs: now,
         });
         if (wickCheck.shouldReenter) {
-          const sSide = lastStoppedOutContext.side;
-          const slDist = Math.max(1.3, Math.min(analysis.overview.atr * 2.0, lastStoppedOutContext.slDistance));
+          const sSide = stoppedCtx.side;
+          const slDist = Math.max(1.3, Math.min(analysis.overview.atr * 2.0, stoppedCtx.slDistance));
           const tp1Dist = Number((slDist * 0.85).toFixed(2));
           const tp2Dist = Number((slDist * 2.0).toFixed(2));
           const tp3Dist = Number((slDist * 3.0).toFixed(2));
@@ -545,7 +587,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
           topSignal = {
             id: `wick_reentry_${sSide}_${now}`,
             strategy: "LIQUIDITY_FVG",
-            strategyLabel: lastStoppedOutContext.strategyLabel,
+            strategyLabel: stoppedCtx.strategyLabel,
             side: sSide,
             timeframe,
             confidence: 82,
@@ -567,7 +609,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
             timestamp: now,
             status: "ACTIVE",
           };
-          lastStoppedOutContext.reentered = true;
+          stoppedCtx.reentered = true;
         }
       }
       if (topSignal && topSignal.id !== state.lastSignalId) {
@@ -675,13 +717,13 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
           }
         }
 
-        // Rolling Performance Auto-Throttle check
+        // Rolling Performance Auto-Throttle check (uses live trade history in Live Mode, demo history in Demo)
         const throttle =
           config.rollingAutoThrottleEnabled !== false
             ? computeRollingStrategyThrottle({
                 strategyLabel: topSignal.strategyLabel,
                 strategyId: topSignal.strategy,
-                closedTrades: localDemo.closedTrades,
+                closedTrades: isBinanceLive || isCTraderLive ? state.liveStrategyTrades || [] : localDemo.closedTrades,
               })
             : { sizeMultiplier: 1.0, paused: false, recentWinRate: 50, sampleCount: 0, statusLabel: "Off" };
 
@@ -709,7 +751,8 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
                 ? 1.0
                 : 0.65) * throttle.sizeMultiplier;
             const riskUsd = Math.max(0.15, equity * (config.riskPerTradePct / 100) * dynMult);
-            const qtyOz = Math.max(0.002, Number((riskUsd / Math.max(0.5, topSignal.slDistance)).toFixed(3)));
+            const rawOz = Number((riskUsd / Math.max(0.5, topSignal.slDistance)).toFixed(3));
+            const qtyOz = Math.max(0.002, Math.min(Math.max(0.002, config.maxLots), rawOz));
             const { quantity } = await placeBinanceGoldMarketOrder(binanceCfg, {
               side: topSignal.side,
               qtyOz,
@@ -792,7 +835,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
             void notifyGoldTradeOpened({
               accountMode: active!.isLive ? "cTrader LIVE (Auto)" : "cTrader Demo (Auto)",
               side: topSignal.side,
-              lots: topSignal.suggestedLots,
+              lots: cTraderLots,
               entryPrice: topSignal.entryPrice,
               stopLoss: topSignal.stopLoss,
               takeProfit: topSignal.tp2,
@@ -801,7 +844,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
               strategy: topSignal.strategyLabel,
               balance: snapshot!.balance,
               equity: snapshot!.equity,
-              riskUsd: topSignal.estimatedRiskUsd,
+              riskUsd: Number((cTraderLots * topSignal.slDistance * 100).toFixed(2)),
               riskPct: config.riskPerTradePct,
             });
           } catch (err: any) {
@@ -856,7 +899,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
           topSignal.status = "EXECUTED";
           state.lastAutoOrderAt = now;
           state.lastSignalId = topSignal.id;
-          autoActionMsg = `Auto-executed (Local Demo) ${topSignal.side} ${topSignal.suggestedLots} lots @ ~$${livePrice.toFixed(2)}`;
+          autoActionMsg = `Auto-executed (Local Demo) ${topSignal.side} ${adjLots} lots @ ~$${livePrice.toFixed(2)}`;
           state.auditLog.unshift({
             id: `ord_${now}`,
             timestamp: now,
@@ -867,7 +910,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
           void notifyGoldTradeOpened({
             accountMode: "Local Demo (Auto)",
             side: topSignal.side,
-            lots: topSignal.suggestedLots,
+            lots: adjLots,
             entryPrice: livePrice,
             stopLoss: topSignal.stopLoss,
             takeProfit: topSignal.tp2,
@@ -876,7 +919,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
             strategy: topSignal.strategyLabel,
             balance: mOpen.balance,
             equity: mOpen.equity,
-            riskUsd: topSignal.estimatedRiskUsd,
+            riskUsd: Number((adjLots * topSignal.slDistance * 100).toFixed(2)),
             riskPct: config.riskPerTradePct,
           });
         }

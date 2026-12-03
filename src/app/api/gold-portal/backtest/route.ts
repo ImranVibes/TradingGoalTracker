@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { fetchPaginatedGoldCandles } from "@/lib/goldData";
 import { ALL_GOLD_STRATEGIES, GoldStrategyId } from "@/lib/goldConstants";
 import { runGoldBacktest } from "@/lib/goldBacktester";
-import type { SignalFrequencyMode } from "@/lib/goldEngine";
+import { getGoldPortalConfig, type SignalFrequencyMode } from "@/lib/goldEngine";
 
 export const dynamic = "force-dynamic";
 
@@ -23,6 +23,15 @@ export async function POST(req: NextRequest) {
       Array.isArray(body.strategies) && body.strategies.length > 0
         ? body.strategies
         : ["LIQUIDITY_FVG", "SESSION_TRADING", "ASIAN_LONDON_BREAKOUT", "EMA_CROSS_200"];
+
+    const savedCfg = await getGoldPortalConfig();
+    const configOverrides = {
+      skipDeadChop: savedCfg.skipDeadChop,
+      dayOfWeekBiasEnabled: savedCfg.dayOfWeekBiasEnabled,
+      atrSlMultiplier: savedCfg.atrSlMultiplier,
+      defaultRrRatio: savedCfg.defaultRrRatio,
+      maxLots: savedCfg.maxLots,
+    };
 
     const data = await fetchPaginatedGoldCandles({
       timeframe,
@@ -52,6 +61,7 @@ export async function POST(req: NextRequest) {
             commissionPerLot,
             slippageUsd,
             candleLimit: barCount,
+            configOverrides,
           });
           return {
             id: st.id,
@@ -90,6 +100,7 @@ export async function POST(req: NextRequest) {
           commissionPerLot,
           slippageUsd,
           candleLimit: limit,
+          configOverrides,
         });
         return {
           id: st.id,
@@ -121,6 +132,7 @@ export async function POST(req: NextRequest) {
       commissionPerLot,
       slippageUsd,
       candleLimit: limit,
+      configOverrides,
     });
 
     return NextResponse.json({
