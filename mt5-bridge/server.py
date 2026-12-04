@@ -183,18 +183,18 @@ def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)
                 [
                     "su", "-s", "/bin/bash", "abc", "-c",
                     'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" '
-                    'wine "C:\\Program Files\\MetaTrader 5\\terminal64.exe" /config:C:\\mt5_autologin.ini'
+                    'wine "C:\\Program Files\\MetaTrader 5\\terminal64.exe" /config:C:/mt5_autologin.ini'
                 ],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-            time.sleep(6.0)
+            time.sleep(8.0)
 
         mt5 = get_mt5(reconnect=True)
         mt5_path = r"C:\Program Files\MetaTrader 5\terminal64.exe"
-        ok = mt5.initialize(path=mt5_path)
+        ok = mt5.initialize()
         if not ok:
-            ok = mt5.initialize()
+            ok = mt5.initialize(path=mt5_path)
         if not ok:
             err = mt5.last_error()
             raise HTTPException(status_code=503, detail=f"MT5 initialize failed: {err}")
