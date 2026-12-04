@@ -159,7 +159,7 @@ def debug_info():
     ps_out = subprocess.getoutput("ps aux | grep -i -E 'terminal64|wine|python|rpyc' | head -n 25")
     ls_out = subprocess.getoutput("ls -la '/config/.wine/drive_c/Program Files/MetaTrader 5' 2>&1")
     winpy_log = subprocess.getoutput("tail -n 20 /tmp/winpy64.log 2>&1")
-    mt5_logs = subprocess.getoutput("tail -n 30 '/config/.wine/drive_c/Program Files/MetaTrader 5/Logs/'*.log 2>&1")
+    mt5_logs = subprocess.getoutput("tail -n 30 /config/.wine/drive_c/users/abc/AppData/Roaming/MetaQuotes/Terminal/*/logs/*.log '/config/.wine/drive_c/Program Files/MetaTrader 5/Logs/'*.log 2>&1")
     return {"ps": ps_out, "ls": ls_out, "winpy64_log": winpy_log, "mt5_logs": mt5_logs}
 
 
