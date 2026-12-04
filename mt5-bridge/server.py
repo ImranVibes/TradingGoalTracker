@@ -147,6 +147,22 @@ def health():
     }
 
 
+@app.get("/debug")
+def debug_info():
+    import subprocess
+    ps_out = subprocess.getoutput("ps aux | grep -i -E 'terminal64|wine|python' | head -n 20")
+    mt5_log = ""
+    if os.path.exists("/tmp/mt5.log"):
+        with open("/tmp/mt5.log", "r", errors="ignore") as f:
+            mt5_log = f.read()[-2000:]
+    return {
+        "mt5_path": resolve_mt5_path(),
+        "exists": os.path.exists("/root/.wine/drive_c/Program Files/MetaTrader 5/terminal64.exe"),
+        "ps": ps_out,
+        "mt5_log": mt5_log,
+    }
+
+
 @app.post("/connect")
 def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)

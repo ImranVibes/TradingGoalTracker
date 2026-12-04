@@ -3,7 +3,7 @@ set -e
 
 export WINEDLLOVERRIDES="mscoree,mshtml="
 rm -f /tmp/.X99-lock
-Xvfb :99 -screen 0 1024x768x16 -ac &
+Xvfb :99 -screen 0 1024x768x24 -ac &
 sleep 2
 
 find_mt5_exe() {
@@ -28,7 +28,7 @@ find_mt5_exe() {
 
   if [ -n "$MT5_EXE" ]; then
     echo "[mt5-bridge] Launching $MT5_EXE..."
-    wine "$MT5_EXE" &
+    wine "$MT5_EXE" > /tmp/mt5.log 2>&1 &
   else
     echo "[mt5-bridge] ERROR: terminal64.exe not found after installer."
   fi
