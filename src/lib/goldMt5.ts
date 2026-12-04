@@ -130,7 +130,7 @@ export async function connectMt5Account(cfg: StoredGoldMt5Config, plainPassword?
       server: cfg.server,
       symbol: cfg.symbol || undefined,
     },
-    40000
+    60000
   );
 }
 

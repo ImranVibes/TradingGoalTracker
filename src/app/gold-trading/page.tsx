@@ -3121,8 +3121,8 @@ export default function GoldTradingPortalPage() {
               <div className="text-[11px] text-slate-400 font-semibold">Quick-Fill Broker Server</div>
               <div className="flex flex-wrap gap-1.5">
                 {[
-                  { label: "FP Markets Demo", server: "FPMarkets-Demo" },
-                  { label: "FP Markets Live", server: "FPMarkets-Live" },
+                  { label: "FP Markets Demo", server: "FPMarketsLtd-Demo2" },
+                  { label: "FP Markets Live", server: "FPMarketsLtd-Live" },
                   { label: "Fusion Markets Demo", server: "FusionMarkets-Demo" },
                   { label: "Fusion Markets Live", server: "FusionMarkets-Live" },
                 ].map((preset) => (

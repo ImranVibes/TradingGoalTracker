@@ -5,15 +5,19 @@ rm -f /tmp/.X99-lock
 Xvfb :99 -screen 0 1024x768x16 -ac &
 sleep 2
 
-MT5_DIR="/root/.wine/drive_c/Program Files/MetaTrader 5"
-MT5_EXE="${MT5_DIR}/terminal64.exe"
+find_mt5_exe() {
+  find "/root/.wine/drive_c/Program Files" -maxdepth 3 -iname "terminal64.exe" 2>/dev/null | head -n 1
+}
 
-if [ ! -f "$MT5_EXE" ]; then
-  echo "[mt5-bridge] Installing MetaTrader 5 terminal..."
+MT5_EXE=$(find_mt5_exe)
+
+if [ -z "$MT5_EXE" ]; then
+  echo "[mt5-bridge] Installing FP Markets MetaTrader 5 terminal..."
   wine /app/mt5setup.exe /auto &
   for i in $(seq 1 90); do
-    if [ -f "$MT5_EXE" ]; then
-      echo "[mt5-bridge] MT5 installed successfully."
+    MT5_EXE=$(find_mt5_exe)
+    if [ -n "$MT5_EXE" ]; then
+      echo "[mt5-bridge] MT5 installed successfully at: $MT5_EXE"
       break
     fi
     sleep 2
@@ -21,8 +25,9 @@ if [ ! -f "$MT5_EXE" ]; then
   sleep 5
 fi
 
-if [ -f "$MT5_EXE" ]; then
-  echo "[mt5-bridge] Starting terminal64.exe..."
+if [ -n "$MT5_EXE" ]; then
+  echo "[mt5-bridge] Starting $MT5_EXE..."
+  export MT5_TERMINAL_EXE="$MT5_EXE"
   wine "$MT5_EXE" /portable &
   sleep 6
 else

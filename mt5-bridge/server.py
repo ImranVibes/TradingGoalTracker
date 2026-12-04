@@ -10,7 +10,23 @@ from pydantic import BaseModel
 app = FastAPI(title="MT5 Headless Bridge", version="1.0.0")
 
 BRIDGE_TOKEN = os.environ.get("MT5_BRIDGE_TOKEN", "").strip()
-MT5_PATH = r"C:\Program Files\MetaTrader 5\terminal64.exe"
+
+
+def resolve_mt5_path() -> str:
+    env_path = os.environ.get("MT5_TERMINAL_EXE", "").strip()
+    if env_path and os.path.exists(env_path):
+        # Convert Linux /root/.wine/drive_c/... to Windows C:\...
+        if env_path.startswith("/root/.wine/drive_c/"):
+            return "C:\\" + env_path[len("/root/.wine/drive_c/"):].replace("/", "\\")
+        return env_path
+    for folder in ["FP Markets MetaTrader 5", "MetaTrader 5", "Fusion Markets MetaTrader 5"]:
+        candidate = f"/root/.wine/drive_c/Program Files/{folder}/terminal64.exe"
+        if os.path.exists(candidate):
+            return f"C:\\Program Files\\{folder}\\terminal64.exe"
+    return r"C:\Program Files\MetaTrader 5\terminal64.exe"
+
+
+MT5_PATH = resolve_mt5_path()
 
 STATE = {
     "login": None,
@@ -137,14 +153,15 @@ def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)
     check_auth(authorization)
     mt5.shutdown()
     ok = mt5.initialize(
-        path=MT5_PATH,
+        path=resolve_mt5_path(),
         login=int(req.login),
         password=req.password,
         server=req.server,
-        timeout=35000,
+        timeout=45000,
     )
     if not ok:
         err = mt5.last_error()
+        print(f"[mt5-bridge] /connect failed for login={req.login} server={req.server}: {err}", flush=True)
         raise HTTPException(status_code=400, detail=f"MT5 login failed: {err}")
 
     acc = mt5.account_info()
