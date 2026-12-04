@@ -1,0 +1,419 @@
+//+------------------------------------------------------------------+
+//|                                                     BridgeEA.mq5 |
+//|                        Headless Gold Portal MT5 Execution Bridge |
+//+------------------------------------------------------------------+
+#property copyright "TradingGoalTracker"
+#property version   "1.00"
+
+string g_goldSymbol = "";
+ulong  g_lastSnapMs = 0;
+
+string EscapeJson(string s)
+{
+   StringReplace(s, "\\", "\\\\");
+   StringReplace(s, "\"", "\\\"");
+   StringReplace(s, "\r", " ");
+   StringReplace(s, "\n", " ");
+   return s;
+}
+
+string ResolveGoldSymbol(string preferred = "")
+{
+   if(preferred != "")
+   {
+      if(SymbolSelect(preferred, true))
+         return preferred;
+   }
+   if(g_goldSymbol != "" && SymbolSelect(g_goldSymbol, true))
+      return g_goldSymbol;
+
+   string candidates[] = {"XAUUSD", "XAUUSD.r", "XAUUSD.raw", "XAUUSDm", "XAUUSD+", "XAUUSDpro", "GOLD", "XAU/USD"};
+   for(int i = 0; i < ArraySize(candidates); i++)
+   {
+      if(SymbolSelect(candidates[i], true))
+      {
+         g_goldSymbol = candidates[i];
+         return g_goldSymbol;
+      }
+   }
+
+   int total = SymbolsTotal(false);
+   for(int i = 0; i < total; i++)
+   {
+      string name = SymbolName(i, false);
+      string up = name;
+      StringToUpper(up);
+      if(StringFind(up, "XAUUSD") >= 0 || up == "GOLD")
+      {
+         SymbolSelect(name, true);
+         g_goldSymbol = name;
+         return g_goldSymbol;
+      }
+   }
+   return Symbol();
+}
+
+ENUM_ORDER_TYPE_FILLING PickFillingMode(string sym)
+{
+   long mode = SymbolInfoInteger(sym, SYMBOL_FILLING_MODE);
+   if((mode & SYMBOL_FILLING_FOK) == SYMBOL_FILLING_FOK)
+      return ORDER_FILLING_FOK;
+   if((mode & SYMBOL_FILLING_IOC) == SYMBOL_FILLING_IOC)
+      return ORDER_FILLING_IOC;
+   return ORDER_FILLING_RETURN;
+}
+
+void WriteTextFileAtomic(string finalName, string tmpName, string content)
+{
+   int h = FileOpen(tmpName, FILE_WRITE | FILE_TXT | FILE_COMMON | FILE_ANSI);
+   if(h != INVALID_HANDLE)
+   {
+      FileWriteString(h, content);
+      FileClose(h);
+      FileMove(tmpName, FILE_COMMON, finalName, FILE_REWRITE | FILE_COMMON);
+   }
+}
+
+void WriteSnapshot()
+{
+   long login = AccountInfoInteger(ACCOUNT_LOGIN);
+   bool conn = (bool)TerminalInfoInteger(TERMINAL_CONNECTED);
+   string server = AccountInfoString(ACCOUNT_SERVER);
+   string company = AccountInfoString(ACCOUNT_COMPANY);
+   string currency = AccountInfoString(ACCOUNT_CURRENCY);
+   double balance = AccountInfoDouble(ACCOUNT_BALANCE);
+   double equity = AccountInfoDouble(ACCOUNT_EQUITY);
+   double profit = AccountInfoDouble(ACCOUNT_PROFIT);
+   double margin = AccountInfoDouble(ACCOUNT_MARGIN);
+   double marginFree = AccountInfoDouble(ACCOUNT_MARGIN_FREE);
+   double marginLevel = AccountInfoDouble(ACCOUNT_MARGIN_LEVEL);
+   long leverage = AccountInfoInteger(ACCOUNT_LEVERAGE);
+   bool tradeAllowed = (bool)AccountInfoInteger(ACCOUNT_TRADE_ALLOWED);
+
+   string sym = ResolveGoldSymbol("");
+   int digits = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
+   if(digits <= 0) digits = 2;
+   double bid = SymbolInfoDouble(sym, SYMBOL_BID);
+   double ask = SymbolInfoDouble(sym, SYMBOL_ASK);
+   double mid = (bid > 0 && ask > 0) ? (bid + ask) / 2.0 : 0.0;
+   double spread = (bid > 0 && ask > 0) ? MathMax(0.0, ask - bid) : 0.2;
+
+   string posJson = "[";
+   bool first = true;
+   int totalPos = PositionsTotal();
+   for(int i = 0; i < totalPos; i++)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0) continue;
+      string psym = PositionGetString(POSITION_SYMBOL);
+      if(sym != "" && psym != sym) continue;
+
+      long ptype = PositionGetInteger(POSITION_TYPE);
+      string side = (ptype == POSITION_TYPE_BUY) ? "BUY" : "SELL";
+      double vol = PositionGetDouble(POSITION_VOLUME);
+      double openPx = PositionGetDouble(POSITION_PRICE_OPEN);
+      double curPx = PositionGetDouble(POSITION_PRICE_CURRENT);
+      double sl = PositionGetDouble(POSITION_SL);
+      double tp = PositionGetDouble(POSITION_TP);
+      double pprofit = PositionGetDouble(POSITION_PROFIT);
+      double pswap = PositionGetDouble(POSITION_SWAP);
+      long openTimeMs = PositionGetInteger(POSITION_TIME_MSC);
+      if(openTimeMs <= 0) openTimeMs = PositionGetInteger(POSITION_TIME) * 1000;
+      string comment = PositionGetString(POSITION_COMMENT);
+      if(comment == "") comment = "MT5";
+
+      if(!first) posJson += ",";
+      first = false;
+
+      string slStr = (sl > 0) ? DoubleToString(sl, digits) : "null";
+      string tpStr = (tp > 0) ? DoubleToString(tp, digits) : "null";
+      posJson += StringFormat(
+         "{\"positionId\":%I64u,\"symbol\":\"%s\",\"side\":\"%s\",\"lots\":%.2f,"
+         "\"entryPrice\":%s,\"currentPrice\":%s,\"stopLoss\":%s,\"takeProfit\":%s,"
+         "\"unrealizedPnl\":%.2f,\"swap\":%.2f,\"openTime\":%I64d,\"strategy\":\"%s\"}",
+         ticket, EscapeJson(psym), side, vol,
+         DoubleToString(openPx, digits), DoubleToString(curPx, digits), slStr, tpStr,
+         pprofit + pswap, pswap, openTimeMs, EscapeJson(comment)
+      );
+   }
+   posJson += "]";
+
+   string json = StringFormat(
+      "{\"connected\":%s,\"login\":%I64d,\"server\":\"%s\",\"company\":\"%s\",\"currency\":\"%s\","
+      "\"balance\":%.2f,\"equity\":%.2f,\"unrealizedPnl\":%.2f,\"marginUsed\":%.2f,\"freeMargin\":%.2f,"
+      "\"marginLevel\":%.2f,\"leverage\":%I64d,\"tradeAllowed\":%s,\"symbol\":\"%s\","
+      "\"spot\":{\"bid\":%s,\"ask\":%s,\"mid\":%s,\"spread\":%s},\"positions\":%s,\"ts\":%I64d}",
+      conn ? "true" : "false", login, EscapeJson(server), EscapeJson(company), EscapeJson(currency),
+      balance, equity, profit, margin, marginFree,
+      marginLevel, leverage, tradeAllowed ? "true" : "false", EscapeJson(sym),
+      DoubleToString(bid, digits), DoubleToString(ask, digits), DoubleToString(mid, digits), DoubleToString(spread, digits),
+      posJson, (long)TimeLocal()
+   );
+
+   WriteTextFileAtomic("bridge\\snapshot.json", "bridge\\snapshot.tmp", json);
+}
+
+void HandleOrder(string id, string sym, string side, double lots, double sl, double tp, long magic, string comment)
+{
+   string rsym = ResolveGoldSymbol(sym);
+   int digits = (int)SymbolInfoInteger(rsym, SYMBOL_DIGITS);
+   if(digits <= 0) digits = 2;
+
+   double volStep = SymbolInfoDouble(rsym, SYMBOL_VOLUME_STEP);
+   double volMin = SymbolInfoDouble(rsym, SYMBOL_VOLUME_MIN);
+   double volMax = SymbolInfoDouble(rsym, SYMBOL_VOLUME_MAX);
+   if(volStep <= 0) volStep = 0.01;
+   if(volMin <= 0) volMin = 0.01;
+   if(volMax <= 0) volMax = 100.0;
+   double adjLots = MathMax(volMin, MathMin(volMax, NormalizeDouble(MathRound(lots / volStep) * volStep, 2)));
+
+   bool isBuy = (side == "BUY");
+   double px = isBuy ? SymbolInfoDouble(rsym, SYMBOL_ASK) : SymbolInfoDouble(rsym, SYMBOL_BID);
+
+   MqlTradeRequest req;
+   MqlTradeResult  res;
+   ZeroMemory(req);
+   ZeroMemory(res);
+
+   req.action = TRADE_ACTION_DEAL;
+   req.symbol = rsym;
+   req.volume = adjLots;
+   req.type = isBuy ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+   req.price = NormalizeDouble(px, digits);
+   req.deviation = 30;
+   req.magic = (ulong)magic;
+   req.comment = StringSubstr((comment == "" ? "GoldPortal" : comment), 0, 31);
+   req.type_time = ORDER_TIME_GTC;
+   req.type_filling = PickFillingMode(rsym);
+   if(sl > 0) req.sl = NormalizeDouble(sl, digits);
+   if(tp > 0) req.tp = NormalizeDouble(tp, digits);
+
+   bool ok = OrderSend(req, res);
+   string out = "";
+   if(!ok || (res.retcode != TRADE_RETCODE_DONE && res.retcode != TRADE_RETCODE_PLACED))
+   {
+      out = StringFormat("{\"success\":false,\"code\":%u,\"error\":\"%s\"}", res.retcode, EscapeJson(res.comment));
+   }
+   else
+   {
+      double fillPx = (res.price > 0) ? res.price : px;
+      out = StringFormat("{\"success\":true,\"ticket\":%I64u,\"deal\":%I64u,\"lots\":%.2f,\"price\":%s,\"symbol\":\"%s\"}",
+                         res.order, res.deal, adjLots, DoubleToString(fillPx, digits), EscapeJson(rsym));
+   }
+   WriteTextFileAtomic("bridge\\res_" + id + ".json", "bridge\\res_" + id + ".tmp", out);
+}
+
+void HandleAmend(string id, ulong ticket, double sl, double tp)
+{
+   if(!PositionSelectByTicket(ticket))
+   {
+      WriteTextFileAtomic("bridge\\res_" + id + ".json", "bridge\\res_" + id + ".tmp",
+                          "{\"success\":false,\"code\":404,\"error\":\"Position not found\"}");
+      return;
+   }
+   string psym = PositionGetString(POSITION_SYMBOL);
+   int digits = (int)SymbolInfoInteger(psym, SYMBOL_DIGITS);
+   if(digits <= 0) digits = 2;
+
+   double curSl = PositionGetDouble(POSITION_SL);
+   double curTp = PositionGetDouble(POSITION_TP);
+   double newSl = (sl > 0) ? NormalizeDouble(sl, digits) : curSl;
+   double newTp = (tp > 0) ? NormalizeDouble(tp, digits) : curTp;
+
+   MqlTradeRequest req;
+   MqlTradeResult  res;
+   ZeroMemory(req);
+   ZeroMemory(res);
+
+   req.action = TRADE_ACTION_SLTP;
+   req.symbol = psym;
+   req.position = ticket;
+   req.sl = newSl;
+   req.tp = newTp;
+
+   bool ok = OrderSend(req, res);
+   string out = "";
+   if(!ok || res.retcode != TRADE_RETCODE_DONE)
+      out = StringFormat("{\"success\":false,\"code\":%u,\"error\":\"%s\"}", res.retcode, EscapeJson(res.comment));
+   else
+      out = StringFormat("{\"success\":true,\"ticket\":%I64u,\"sl\":%s,\"tp\":%s}",
+                         ticket, DoubleToString(newSl, digits), DoubleToString(newTp, digits));
+   WriteTextFileAtomic("bridge\\res_" + id + ".json", "bridge\\res_" + id + ".tmp", out);
+}
+
+void HandleClose(string id, ulong ticket, int pct)
+{
+   if(!PositionSelectByTicket(ticket))
+   {
+      WriteTextFileAtomic("bridge\\res_" + id + ".json", "bridge\\res_" + id + ".tmp",
+                          "{\"success\":false,\"code\":404,\"error\":\"Position not found\"}");
+      return;
+   }
+   string psym = PositionGetString(POSITION_SYMBOL);
+   int digits = (int)SymbolInfoInteger(psym, SYMBOL_DIGITS);
+   if(digits <= 0) digits = 2;
+   double posVol = PositionGetDouble(POSITION_VOLUME);
+   double volStep = SymbolInfoDouble(psym, SYMBOL_VOLUME_STEP);
+   double volMin = SymbolInfoDouble(psym, SYMBOL_VOLUME_MIN);
+   if(volStep <= 0) volStep = 0.01;
+   if(volMin <= 0) volMin = 0.01;
+
+   double closeVol = (pct >= 99) ? posVol : MathMax(volMin, NormalizeDouble(MathRound((posVol * pct / 100.0) / volStep) * volStep, 2));
+   closeVol = MathMin(posVol, closeVol);
+
+   long ptype = PositionGetInteger(POSITION_TYPE);
+   bool isBuyPos = (ptype == POSITION_TYPE_BUY);
+   double px = isBuyPos ? SymbolInfoDouble(psym, SYMBOL_BID) : SymbolInfoDouble(psym, SYMBOL_ASK);
+
+   MqlTradeRequest req;
+   MqlTradeResult  res;
+   ZeroMemory(req);
+   ZeroMemory(res);
+
+   req.action = TRADE_ACTION_DEAL;
+   req.symbol = psym;
+   req.volume = closeVol;
+   req.type = isBuyPos ? ORDER_TYPE_SELL : ORDER_TYPE_BUY;
+   req.position = ticket;
+   req.price = NormalizeDouble(px, digits);
+   req.deviation = 30;
+   req.magic = (ulong)PositionGetInteger(POSITION_MAGIC);
+   req.comment = "GoldPortal Close";
+   req.type_time = ORDER_TIME_GTC;
+   req.type_filling = PickFillingMode(psym);
+
+   bool ok = OrderSend(req, res);
+   string out = "";
+   if(!ok || (res.retcode != TRADE_RETCODE_DONE && res.retcode != TRADE_RETCODE_PLACED))
+      out = StringFormat("{\"success\":false,\"code\":%u,\"error\":\"%s\"}", res.retcode, EscapeJson(res.comment));
+   else
+      out = StringFormat("{\"success\":true,\"ticket\":%I64u,\"closedLots\":%.2f}", ticket, closeVol);
+   WriteTextFileAtomic("bridge\\res_" + id + ".json", "bridge\\res_" + id + ".tmp", out);
+}
+
+void HandleHistory(string id, int days)
+{
+   if(days < 1) days = 1;
+   if(days > 90) days = 90;
+   datetime toTime = TimeCurrent() + 7200;
+   datetime fromTime = toTime - days * 86400;
+   HistorySelect(fromTime, toTime);
+
+   string dealsJson = "[";
+   bool first = true;
+   int total = HistoryDealsTotal();
+   for(int i = 0; i < total; i++)
+   {
+      ulong dealTicket = HistoryDealGetTicket(i);
+      if(dealTicket == 0) continue;
+      long posId = HistoryDealGetInteger(dealTicket, DEAL_POSITION_ID);
+      if(posId <= 0) continue;
+
+      if(!first) dealsJson += ",";
+      first = false;
+
+      string sym = HistoryDealGetString(dealTicket, DEAL_SYMBOL);
+      long entry = HistoryDealGetInteger(dealTicket, DEAL_ENTRY);
+      long dtype = HistoryDealGetInteger(dealTicket, DEAL_TYPE);
+      double vol = HistoryDealGetDouble(dealTicket, DEAL_VOLUME);
+      double px = HistoryDealGetDouble(dealTicket, DEAL_PRICE);
+      double profit = HistoryDealGetDouble(dealTicket, DEAL_PROFIT);
+      double comm = HistoryDealGetDouble(dealTicket, DEAL_COMMISSION);
+      double swap = HistoryDealGetDouble(dealTicket, DEAL_SWAP);
+      long tmMs = HistoryDealGetInteger(dealTicket, DEAL_TIME_MSC);
+      if(tmMs <= 0) tmMs = HistoryDealGetInteger(dealTicket, DEAL_TIME) * 1000;
+      string comment = HistoryDealGetString(dealTicket, DEAL_COMMENT);
+
+      dealsJson += StringFormat(
+         "{\"ticket\":%I64u,\"positionId\":%I64d,\"symbol\":\"%s\",\"entry\":%I64d,\"type\":%I64d,"
+         "\"volume\":%.2f,\"price\":%.5f,\"profit\":%.2f,\"commission\":%.4f,\"swap\":%.2f,\"timeMs\":%I64d,\"comment\":\"%s\"}",
+         dealTicket, posId, EscapeJson(sym), entry, dtype, vol, px, profit, comm, swap, tmMs, EscapeJson(comment)
+      );
+   }
+   dealsJson += "]";
+   WriteTextFileAtomic("bridge\\res_" + id + ".json", "bridge\\res_" + id + ".tmp", "{\"success\":true,\"deals\":" + dealsJson + "}");
+}
+
+void ProcessCommand()
+{
+   if(!FileIsExist("bridge\\cmd.txt", FILE_COMMON))
+      return;
+
+   int h = FileOpen("bridge\\cmd.txt", FILE_READ | FILE_TXT | FILE_COMMON | FILE_ANSI);
+   if(h == INVALID_HANDLE)
+      return;
+
+   string id = "", action = "", sym = "", side = "BUY", comment = "";
+   double lots = 0.01, sl = 0.0, tp = 0.0;
+   long magic = 77001;
+   ulong ticket = 0;
+   int pct = 100, days = 14;
+
+   while(!FileIsEnding(h))
+   {
+      string line = FileReadString(h);
+      int eq = StringFind(line, "=");
+      if(eq <= 0) continue;
+      string k = StringSubstr(line, 0, eq);
+      string v = StringSubstr(line, eq + 1);
+      if(k == "id") id = v;
+      else if(k == "action") action = v;
+      else if(k == "symbol") sym = v;
+      else if(k == "side") side = v;
+      else if(k == "lots") lots = StringToDouble(v);
+      else if(k == "sl") sl = StringToDouble(v);
+      else if(k == "tp") tp = StringToDouble(v);
+      else if(k == "magic") magic = StringToInteger(v);
+      else if(k == "comment") comment = v;
+      else if(k == "ticket") ticket = (ulong)StringToInteger(v);
+      else if(k == "pct") pct = (int)StringToInteger(v);
+      else if(k == "days") days = (int)StringToInteger(v);
+   }
+   FileClose(h);
+   FileDelete("bridge\\cmd.txt", FILE_COMMON);
+
+   if(id == "") return;
+   if(action == "order") HandleOrder(id, sym, side, lots, sl, tp, magic, comment);
+   else if(action == "amend") HandleAmend(id, ticket, sl, tp);
+   else if(action == "close") HandleClose(id, ticket, pct);
+   else if(action == "history") HandleHistory(id, days);
+   WriteSnapshot();
+}
+
+int OnInit()
+{
+   FolderCreate("bridge", FILE_COMMON);
+   ResolveGoldSymbol("");
+   EventSetMillisecondTimer(50);
+   WriteSnapshot();
+   Print("BridgeEA initialized for Gold Portal");
+   return(INIT_SUCCEEDED);
+}
+
+void OnDeinit(const int reason)
+{
+   EventKillTimer();
+}
+
+void OnTick()
+{
+   ProcessCommand();
+   ulong nowMs = GetTickCount64();
+   if(nowMs - g_lastSnapMs >= 100)
+   {
+      g_lastSnapMs = nowMs;
+      WriteSnapshot();
+   }
+}
+
+void OnTimer()
+{
+   ProcessCommand();
+   ulong nowMs = GetTickCount64();
+   if(nowMs - g_lastSnapMs >= 200)
+   {
+      g_lastSnapMs = nowMs;
+      WriteSnapshot();
+   }
+}
+//+------------------------------------------------------------------+
