@@ -277,8 +277,10 @@ def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)
         except Exception:
             pass
 
+    subprocess.run(["pkill", "-TERM", "-u", "abc", "-f", "terminal64.exe"], check=False)
+    time.sleep(2.5)
     subprocess.run(["pkill", "-9", "-u", "abc", "-f", "terminal64.exe"], check=False)
-    time.sleep(1.5)
+    time.sleep(1.0)
 
     win_term = os.path.join(term_dir, "terminal64.exe").replace("/config/.wine/drive_c", "C:").replace("/", "\\")
     subprocess.Popen(
@@ -291,7 +293,7 @@ def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)
         stderr=subprocess.DEVNULL,
     )
 
-    deadline = time.time() + 50.0
+    deadline = time.time() + 75.0
     last_snap = None
     while time.time() < deadline:
         s = read_snapshot(max_age_sec=10.0)
