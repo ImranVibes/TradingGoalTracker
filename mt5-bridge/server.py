@@ -293,7 +293,7 @@ def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)
         stderr=subprocess.DEVNULL,
     )
 
-    deadline = time.time() + 75.0
+    deadline = time.time() + 50.0
     last_snap = None
     while time.time() < deadline:
         s = read_snapshot(max_age_sec=10.0)
@@ -319,7 +319,17 @@ def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)
         time.sleep(0.5)
 
     detail = f"MT5 login timed out (last snapshot: login={last_snap.get('login') if last_snap else None}, connected={last_snap.get('connected') if last_snap else None})"
-    raise HTTPException(status_code=503, detail=detail)
+    # Flush MT5 logs cleanly via WM_CLOSE (taskkill without /F) to see exact Network error
+    subprocess.run(
+        ["su", "-s", "/bin/bash", "abc", "-c", 'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all wine taskkill /IM terminal64.exe'],
+        check=False,
+    )
+    time.sleep(2.0)
+    log_tail = subprocess.getoutput(
+        "python3 -c \"import glob; files=sorted(glob.glob('/config/.wine/drive_c/Program Files/FP Markets MetaTrader 5/logs/*.log')); "
+        "print(open(files[-1],'rb').read().decode('utf-16-le', errors='ignore')[-1500:] if files else '')\" 2>&1"
+    )
+    raise HTTPException(status_code=503, detail=f"{detail} | log={log_tail}")
 
 
 @app.get("/snapshot")
