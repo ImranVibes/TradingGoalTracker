@@ -44,8 +44,8 @@ RUN wine python -m pip install --no-cache-dir --upgrade pip && \
     wine python -m pip install --no-cache-dir "numpy==1.26.4" MetaTrader5 fastapi uvicorn pydantic && \
     wineserver -w
 
-# Download official FP Markets MetaTrader 5 installer (includes FPMarketsLtd-Demo2 & Live servers)
-RUN wget -q https://download.mql5.com/cdn/web/first.prudential.markets/mt5/fpmarkets5setup.exe -O /app/mt5setup.exe
+# Download official MetaTrader 5 installer (supports /auto silent install + broker server discovery)
+RUN wget -q https://download.mql5.com/cdn/web/metaquotes.software.corp/mt5/mt5setup.exe -O /app/mt5setup.exe
 
 COPY server.py /app/server.py
 COPY entrypoint.sh /app/entrypoint.sh
