@@ -47,6 +47,15 @@ import {
   placeBinanceGoldMarketOrder,
 } from "@/lib/goldBinance";
 import {
+  amendMt5GoldSLTP,
+  closeMt5GoldPosition,
+  getGoldMt5Config,
+  getMt5GoldSnapshot,
+  getMt5GoldTrades,
+  Mt5GoldSnapshot,
+  placeMt5GoldMarketOrder,
+} from "@/lib/goldMt5";
+import {
   clampSlDistanceInsideLiquidation,
   detectBinancePartialTpTriggered,
   evaluateDirectionalExposure,
@@ -158,12 +167,26 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
     const accessToken = await getValidAccessToken();
     const active = await getActiveSelection();
     const binanceCfg = await getGoldBinanceConfig();
+    const mt5Cfg = await getGoldMt5Config();
 
     let snapshot = null;
     let binanceSnap: BinanceGoldSnapshot | null = null;
+    let mt5Snap: Mt5GoldSnapshot | null = null;
     let candles: GoldCandle[] = [];
 
-    if (binanceCfg?.enabled && binanceCfg.apiKey) {
+    if (mt5Cfg?.enabled && mt5Cfg.login && mt5Cfg.server) {
+      try {
+        mt5Snap = await getMt5GoldSnapshot(mt5Cfg);
+      } catch (err: any) {
+        void notifyGoldError({
+          accountMode: mt5Cfg.isDemo ? `${mt5Cfg.label} (MT5 Demo)` : mt5Cfg.label,
+          action: "Account Sync (MT5)",
+          error: err?.message || "Failed to fetch MT5 snapshot",
+        });
+      }
+    }
+
+    if (!mt5Snap && binanceCfg?.enabled && binanceCfg.apiKey) {
       try {
         binanceSnap = await getBinanceGoldSnapshot(binanceCfg);
       } catch (err: any) {
@@ -205,13 +228,20 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       candles = fallbackCandles;
     }
 
-    const livePrice = binanceSnap?.spot?.mid || snapshot?.spot?.mid || candles[candles.length - 1]?.close || 2650;
-    const isBinanceLive = Boolean(binanceCfg?.enabled && binanceSnap);
-    const isCTraderLive = !isBinanceLive && Boolean(accessToken && active && snapshot);
+    const livePrice = mt5Snap?.spot?.mid || binanceSnap?.spot?.mid || snapshot?.spot?.mid || candles[candles.length - 1]?.close || 2650;
+    const isMt5Live = Boolean(mt5Cfg?.enabled && mt5Snap);
+    const isBinanceLive = !isMt5Live && Boolean(binanceCfg?.enabled && binanceSnap);
+    const isCTraderLive = !isMt5Live && !isBinanceLive && Boolean(accessToken && active && snapshot);
 
     // Always process Local Demo ticks (SL / TP1 / TP2 / TP3 / Break-Even / Trailing)
     const demoPreMetrics = computeDemoAccountMetrics(localDemo, livePrice);
-    const equity = isBinanceLive ? binanceSnap!.equity : isCTraderLive ? snapshot!.equity : demoPreMetrics.equity;
+    const equity = isMt5Live
+      ? mt5Snap!.equity
+      : isBinanceLive
+      ? binanceSnap!.equity
+      : isCTraderLive
+      ? snapshot!.equity
+      : demoPreMetrics.equity;
 
     const analysis = analyzeGoldSignals({
       candles,
@@ -332,12 +362,47 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         (session === "LONDON" && config.allowLondonSession) ||
         ((session === "NEW_YORK" || session === "NY_OVERLAP") && config.allowNySession);
 
-      // Track live Binance & cTrader position closes & MFE/MAE (for Forensics, Wicked-Out Re-Entry & Rolling Auto-Throttle)
-      if (isBinanceLive || isCTraderLive) {
+      // Track live MT5, Binance & cTrader position closes & MFE/MAE (for Forensics, Wicked-Out Re-Entry & Rolling Auto-Throttle)
+      if (isMt5Live || isBinanceLive || isCTraderLive) {
         const prevLiveList = state.lastLivePositions || [];
         const journal = state.liveTradeJournal || [];
         const curLiveList =
-          isBinanceLive && binanceSnap
+          isMt5Live && mt5Snap
+            ? mt5Snap.positions.map((p) => {
+                const id = `mt5_${p.positionId}`;
+                const prev = prevLiveList.find((x) => x.id === id);
+                const jEntry = journal.find(
+                  (j) => j.side === p.side && Math.abs(j.entryPrice - p.entryPrice) <= 3.5 && now - j.entryTime < 24 * 3600_000
+                );
+                const slRef = p.stopLoss || prev?.stopLoss || jEntry?.origSl;
+                const slDist = slRef ? Math.abs(p.entryPrice - slRef) : 0;
+                const rNow =
+                  slDist > 0.1
+                    ? (p.side === "BUY" ? livePrice - p.entryPrice : p.entryPrice - livePrice) / slDist
+                    : 0;
+                const mfeR = Number(Math.max(prev?.mfeR ?? jEntry?.mfeR ?? 0, rNow, 0).toFixed(2));
+                const maeR = Number(Math.max(prev?.maeR ?? jEntry?.maeR ?? 0, -rNow, 0).toFixed(2));
+                if (jEntry) {
+                  jEntry.mfeR = mfeR;
+                  jEntry.maeR = maeR;
+                  if (p.stopLoss && !jEntry.origSl) jEntry.origSl = p.stopLoss;
+                }
+                return {
+                  id,
+                  side: p.side,
+                  entryPrice: p.entryPrice,
+                  stopLoss: p.stopLoss,
+                  takeProfit: p.takeProfit,
+                  strategy:
+                    jEntry?.strategy ||
+                    state.signals.find((s) => s.status === "EXECUTED" && s.side === p.side)?.strategyLabel ||
+                    p.strategy,
+                  entryTime: prev?.entryTime || jEntry?.entryTime || now,
+                  mfeR,
+                  maeR,
+                };
+              })
+            : isBinanceLive && binanceSnap
             ? binanceSnap.positions.map((p) => {
                 const id = `bn_${p.symbol}_${p.side}`;
                 const prev = prevLiveList.find((x) => x.id === id);
@@ -630,6 +695,66 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         }
       }
 
+      // MT5 Position Management: Break-Even, Progressive Trailing Stop & Opposite-Flow Early Exit
+      if (isMt5Live && mt5Snap && mt5Cfg) {
+        for (const pos of mt5Snap.positions) {
+          if (!pos.stopLoss || !livePrice) continue;
+          const jEntry = (state.liveTradeJournal || []).find(
+            (j) => j.side === pos.side && Math.abs(j.entryPrice - pos.entryPrice) <= 3.5 && now - j.entryTime < 24 * 3600_000
+          );
+          const origSlDist = jEntry?.origSl ? Math.abs(pos.entryPrice - jEntry.origSl) : Math.abs(pos.entryPrice - pos.stopLoss);
+          const curR =
+            origSlDist > 0.2
+              ? (pos.side === "BUY" ? livePrice - pos.entryPrice : pos.entryPrice - livePrice) / origSlDist
+              : 0;
+
+          if (config.oppositeFlowEarlyExitEnabled !== false && curR <= -0.15) {
+            const early = detectOppositeFlowEarlyExit({ side: pos.side, candles, unrealizedR: curR });
+            if (early.shouldExit) {
+              try {
+                await closeMt5GoldPosition(mt5Cfg, pos.positionId, 100);
+                state.auditLog.unshift({
+                  id: `mt5oe_${pos.positionId}_${now}`,
+                  timestamp: now,
+                  type: "SLTP_MANAGE",
+                  message: `[MT5] ${early.reason} (#${pos.positionId})`,
+                });
+                continue;
+              } catch {}
+            }
+          }
+
+          let nextSl: number | undefined;
+          const slIsLoss = pos.side === "BUY" ? pos.stopLoss < pos.entryPrice : pos.stopLoss > pos.entryPrice;
+          if (config.autoBreakeven && curR >= 1.0 && slIsLoss) {
+            const beSl = Number((pos.side === "BUY" ? pos.entryPrice + 0.15 : pos.entryPrice - 0.15).toFixed(2));
+            nextSl = beSl;
+          } else if (config.autoTrailingStop && curR >= 1.5) {
+            const trailDist = computeProgressiveTrailDistance(
+              curR,
+              analysis.overview.atr,
+              config.progressiveTrailingEnabled !== false
+            );
+            const candidateSl = Number((pos.side === "BUY" ? livePrice - trailDist : livePrice + trailDist).toFixed(2));
+            if (pos.side === "BUY" ? candidateSl > pos.stopLoss + 0.25 : candidateSl < pos.stopLoss - 0.25) {
+              nextSl = candidateSl;
+            }
+          }
+
+          if (nextSl !== undefined) {
+            try {
+              await amendMt5GoldSLTP(mt5Cfg, pos.positionId, nextSl, pos.takeProfit);
+              state.auditLog.unshift({
+                id: `mt5sl_${pos.positionId}_${now}`,
+                timestamp: now,
+                type: "SLTP_MANAGE",
+                message: `[MT5] Moved SL -> $${nextSl} (#${pos.positionId}, ${curR.toFixed(2)}R)`,
+              });
+            } catch {}
+          }
+        }
+      }
+
       // Smart Wicked-Out Re-Entry if SL was swept and next candle strongly reclaimed
       let isWickReentrySignal = false;
       let topSignal = combinedSignals.find((s) => s.status === "ACTIVE");
@@ -677,12 +802,16 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       }
       if (topSignal && topSignal.id !== state.lastSignalId) {
         const cooldownMs = config.cooldownMinutes * 60 * 1000;
-        const spread = isBinanceLive
+        const spread = isMt5Live
+          ? mt5Snap?.spot?.spread ?? 0.25
+          : isBinanceLive
           ? binanceSnap?.spot?.spread ?? 0.25
           : isCTraderLive
           ? snapshot?.spot?.spread ?? 0.3
           : localDemo.settings.spreadUsd;
-        const openCount = isBinanceLive
+        const openCount = isMt5Live
+          ? mt5Snap!.positions.length
+          : isBinanceLive
           ? binanceSnap!.positions.length
           : isCTraderLive
           ? snapshot!.positions.length
@@ -722,7 +851,9 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         ) {
           blockReason = `Binance spread ($${binanceSnap.spot.spread.toFixed(2)}) > max ($${config.maxSpreadUsd.toFixed(2)})`;
         } else {
-          const openList = isBinanceLive && binanceSnap
+          const openList = isMt5Live && mt5Snap
+            ? mt5Snap.positions
+            : isBinanceLive && binanceSnap
             ? binanceSnap.positions
             : isCTraderLive && snapshot
             ? snapshot.positions
@@ -741,7 +872,22 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
           }
         }
 
-        if (!blockReason && isBinanceLive && binanceSnap && binanceCfg) {
+        if (!blockReason && isMt5Live && mt5Snap && mt5Cfg) {
+          const marginUsagePct = mt5Snap.equity > 0 ? (mt5Snap.marginUsed / mt5Snap.equity) * 100 : 0;
+          if ((mt5Cfg.maxMarginUsagePct ?? 35) > 0 && marginUsagePct >= (mt5Cfg.maxMarginUsagePct ?? 35)) {
+            blockReason = `MT5 Margin usage (${marginUsagePct.toFixed(1)}%) >= cap (${mt5Cfg.maxMarginUsagePct ?? 35}%)`;
+          } else {
+            const cb = evaluateLiveCircuitBreaker({
+              equity: mt5Snap.equity,
+              balance: mt5Snap.balance,
+              dailyPnl: mt5Snap.unrealizedPnl,
+              consecutiveLosses: 0,
+              maxDailyLossPct: config.maxDailyLossPct,
+              maxDrawdownPct: localDemo.settings.maxDrawdownPct,
+            });
+            if (cb.blocked) blockReason = cb.reason || "MT5 circuit breaker triggered";
+          }
+        } else if (!blockReason && isBinanceLive && binanceSnap && binanceCfg) {
           if (
             (binanceCfg.maxMarginRatioPct ?? 0.3) > 0 &&
             binanceSnap.marginRatioPct >= (binanceCfg.maxMarginRatioPct ?? 0.3)
@@ -770,7 +916,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
             maxDrawdownPct: localDemo.settings.maxDrawdownPct,
           });
           if (cb.blocked) blockReason = cb.reason || "cTrader circuit breaker triggered";
-        } else if (!blockReason && !isCTraderLive && !isBinanceLive) {
+        } else if (!blockReason && !isMt5Live && !isCTraderLive && !isBinanceLive) {
           if (demoPreMetrics.dailyPnl <= -(localDemo.balance * (config.maxDailyLossPct / 100))) {
             blockReason = `Daily loss limit (${config.maxDailyLossPct}%) reached`;
           } else if (demoPreMetrics.drawdownPct >= localDemo.settings.maxDrawdownPct) {
@@ -788,7 +934,8 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
             ? computeRollingStrategyThrottle({
                 strategyLabel: topSignal.strategyLabel,
                 strategyId: topSignal.strategy,
-                closedTrades: isBinanceLive || isCTraderLive ? state.liveStrategyTrades || [] : localDemo.closedTrades,
+                closedTrades:
+                  isMt5Live || isBinanceLive || isCTraderLive ? state.liveStrategyTrades || [] : localDemo.closedTrades,
               })
             : { sizeMultiplier: 1.0, paused: false, recentWinRate: 50, sampleCount: 0, statusLabel: "Off" };
 
@@ -805,6 +952,92 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
             type: "RISK_GUARD",
             message: `Blocked ${topSignal.side} (${topSignal.strategyLabel}): ${blockReason}`,
           });
+        } else if (isMt5Live && mt5Cfg && mt5Snap) {
+          try {
+            const dynMult =
+              (config.dynamicSizingEnabled === false
+                ? 1.0
+                : topSignal.confidence >= 85
+                ? 1.4
+                : topSignal.confidence >= 75
+                ? 1.0
+                : 0.65) * throttle.sizeMultiplier;
+            const mt5Lots = Math.max(
+              0.01,
+              Math.min(config.maxLots, Number((topSignal.suggestedLots * dynMult).toFixed(2)))
+            );
+            const execRes = await placeMt5GoldMarketOrder(mt5Cfg, {
+              side: topSignal.side,
+              lots: mt5Lots,
+              stopLossPrice: topSignal.stopLoss,
+              takeProfitPrice: topSignal.tp2,
+              comment: `Auto:${topSignal.strategy}`,
+            });
+            topSignal.status = "EXECUTED";
+            state.lastAutoOrderAt = now;
+            state.lastSignalId = topSignal.id;
+            const liveEntryEnv = buildEntryForensicEnv({
+              candles,
+              overview: analysis.overview,
+              side: topSignal.side,
+              confidence: topSignal.confidence,
+              reason: topSignal.reason,
+            });
+            const liveJournal = state.liveTradeJournal || [];
+            liveJournal.unshift({
+              id: `mt5j_${now}`,
+              side: topSignal.side,
+              entryTime: now,
+              entryPrice: execRes.price || livePrice,
+              lots: execRes.lots,
+              strategy: topSignal.strategyLabel,
+              entryReason: topSignal.reason,
+              origSl: topSignal.stopLoss,
+              origTp: topSignal.tp2,
+              marketCondition: analysis.overview.conditionLabel,
+              newsState: newsLockout.isLocked ? "Restricted" : "Clear",
+              entryEnv: liveEntryEnv,
+              mfeR: 0,
+              maeR: 0,
+            });
+            state.liveTradeJournal = liveJournal.slice(0, 100);
+            autoActionMsg = `Auto-executed (${mt5Cfg.label}) ${topSignal.side} ${execRes.lots} lots @ $${execRes.price || livePrice}`;
+            state.auditLog.unshift({
+              id: `mord_${now}`,
+              timestamp: now,
+              type: "ORDER",
+              message: `${autoActionMsg} (${topSignal.strategyLabel}, ${topSignal.confidence}%)`,
+            });
+            void notifyGoldTradeOpened({
+              accountMode: mt5Cfg.isDemo ? `${mt5Cfg.label} (MT5 Demo)` : `${mt5Cfg.label} (MT5 LIVE)`,
+              side: topSignal.side,
+              lots: execRes.lots,
+              entryPrice: execRes.price || livePrice,
+              stopLoss: topSignal.stopLoss,
+              takeProfit: topSignal.tp2,
+              tp1: topSignal.tp1,
+              tp3: topSignal.tp3,
+              strategy: topSignal.strategyLabel,
+              balance: mt5Snap.balance,
+              equity: mt5Snap.equity,
+              riskUsd: Number((execRes.lots * topSignal.slDistance * 100).toFixed(2)),
+              riskPct: config.riskPerTradePct,
+            });
+          } catch (err: any) {
+            const errMsg = err?.message || "Unknown error";
+            state.auditLog.unshift({
+              id: `merr_${now}`,
+              timestamp: now,
+              type: "RISK_GUARD",
+              message: `MT5 auto-order failed: ${errMsg}`,
+            });
+            void notifyGoldError({
+              accountMode: mt5Cfg.isDemo ? `${mt5Cfg.label} (MT5 Demo)` : mt5Cfg.label,
+              action: `Auto-Order ${topSignal.side} ${mt5Snap.symbol}`,
+              error: errMsg,
+              details: `Strategy: ${topSignal.strategyLabel} (${topSignal.confidence}%) | Equity: $${mt5Snap.equity}`,
+            });
+          }
         } else if (isBinanceLive && binanceCfg && binanceSnap) {
           try {
             const dynMult =
@@ -1045,86 +1278,96 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
 
     const rawBinanceTrades =
       isBinanceLive && binanceCfg ? await getBinanceGoldTrades(binanceCfg).catch(() => []) : [];
+    const rawMt5Trades =
+      isMt5Live && mt5Cfg ? await getMt5GoldTrades(mt5Cfg).catch(() => []) : [];
     const journalList = state.liveTradeJournal || [];
     const liveNotesMap = state.liveTradeNotes || {};
-    const binanceTrades = rawBinanceTrades.map((bt) => {
-      const matched = journalList.find(
-        (j) =>
-          j.side === bt.side &&
-          Math.abs(j.entryTime - bt.entryTime) <= 10 * 60_000 &&
-          Math.abs(j.entryPrice - bt.entryPrice) <= 8
-      ) || journalList.find(
-        (j) => j.side === bt.side && Math.abs(j.entryTime - bt.entryTime) <= 20 * 60_000
-      );
 
-      if (matched) {
-        const origRiskDist = matched.origSl ? Math.max(0.05, Math.abs(bt.entryPrice - matched.origSl)) : 0;
-        const origRiskUsd = origRiskDist > 0 ? origRiskDist * bt.lots : 0;
-        const rMultiple = origRiskUsd > 0 ? Number((bt.netPnl / origRiskUsd).toFixed(2)) : 0;
-        const mfeR = Number((matched.mfeR ?? 0).toFixed(2));
-        const maeR = Number((matched.maeR ?? 0).toFixed(2));
-        let exitReason = bt.netPnl > 0 ? "Take Profit / Closed in Profit" : "Stop Loss / Reversal";
-        if (matched.origSl && Math.abs(bt.exitPrice - matched.origSl) <= 1.2 && bt.netPnl <= 0) {
-          exitReason = "Stop Loss Hit";
-        } else if (matched.origTp && Math.abs(bt.exitPrice - matched.origTp) <= 1.5 && bt.netPnl > 0) {
-          exitReason = "Take Profit Hit";
+    const enrichLiveTrades = (rawTrades: any[], fallbackLabel: string, fallbackReason: string) =>
+      rawTrades.map((bt) => {
+        const matched =
+          journalList.find(
+            (j) =>
+              j.side === bt.side &&
+              Math.abs(j.entryTime - bt.entryTime) <= 10 * 60_000 &&
+              Math.abs(j.entryPrice - bt.entryPrice) <= 8
+          ) ||
+          journalList.find(
+            (j) => j.side === bt.side && Math.abs(j.entryTime - bt.entryTime) <= 20 * 60_000
+          );
+
+        if (matched) {
+          const origRiskDist = matched.origSl ? Math.max(0.05, Math.abs(bt.entryPrice - matched.origSl)) : 0;
+          const origRiskUsd = origRiskDist > 0 ? origRiskDist * bt.lots : 0;
+          const rMultiple = origRiskUsd > 0 ? Number((bt.netPnl / origRiskUsd).toFixed(2)) : 0;
+          const mfeR = Number((matched.mfeR ?? 0).toFixed(2));
+          const maeR = Number((matched.maeR ?? 0).toFixed(2));
+          let exitReason = bt.netPnl > 0 ? "Take Profit / Closed in Profit" : "Stop Loss / Reversal";
+          if (matched.origSl && Math.abs(bt.exitPrice - matched.origSl) <= 1.2 && bt.netPnl <= 0) {
+            exitReason = "Stop Loss Hit";
+          } else if (matched.origTp && Math.abs(bt.exitPrice - matched.origTp) <= 1.5 && bt.netPnl > 0) {
+            exitReason = "Take Profit Hit";
+          }
+          const { forensicDiagnosis, lossCauses } = diagnoseTradeForensics({
+            side: bt.side,
+            netPnl: bt.netPnl,
+            rMultiple,
+            mfeR,
+            maeR,
+            strategy: matched.strategy,
+            exitReason,
+            newsState: matched.newsState,
+            entryEnv: matched.entryEnv,
+          });
+          return {
+            ...bt,
+            strategy: matched.strategy,
+            entryReason: matched.entryReason,
+            exitReason,
+            origSl: matched.origSl,
+            origTp: matched.origTp,
+            marketCondition: matched.marketCondition,
+            newsState: matched.newsState,
+            rMultiple,
+            mfeR,
+            maeR,
+            entryEnv: matched.entryEnv,
+            forensicDiagnosis,
+            lossCauses,
+            userNotes: liveNotesMap[String(bt.dealId)] ?? "",
+          };
         }
-        const { forensicDiagnosis, lossCauses } = diagnoseTradeForensics({
+
+        const fallback = diagnoseFallbackLiveTrade({
           side: bt.side,
+          lots: bt.lots,
+          entryPrice: bt.entryPrice,
+          exitPrice: bt.exitPrice,
+          commission: bt.commission,
           netPnl: bt.netPnl,
-          rMultiple,
-          mfeR,
-          maeR,
-          strategy: matched.strategy,
-          exitReason,
-          newsState: matched.newsState,
-          entryEnv: matched.entryEnv,
+          entryTime: bt.entryTime,
+          exitTime: bt.timestamp,
         });
         return {
           ...bt,
-          strategy: matched.strategy,
-          entryReason: matched.entryReason,
-          exitReason,
-          origSl: matched.origSl,
-          origTp: matched.origTp,
-          marketCondition: matched.marketCondition,
-          newsState: matched.newsState,
-          rMultiple,
-          mfeR,
-          maeR,
-          entryEnv: matched.entryEnv,
-          forensicDiagnosis,
-          lossCauses,
+          strategy: fallbackLabel,
+          entryReason: fallbackReason,
+          exitReason: fallback.exitReason,
+          marketCondition: "Live Market",
+          newsState: "N/A",
+          rMultiple: 0,
+          mfeR: 0,
+          maeR: 0,
+          forensicDiagnosis: fallback.forensicDiagnosis,
+          lossCauses: fallback.lossCauses,
           userNotes: liveNotesMap[String(bt.dealId)] ?? "",
         };
-      }
-
-      const fallback = diagnoseFallbackLiveTrade({
-        side: bt.side,
-        lots: bt.lots,
-        entryPrice: bt.entryPrice,
-        exitPrice: bt.exitPrice,
-        commission: bt.commission,
-        netPnl: bt.netPnl,
-        entryTime: bt.entryTime,
-        exitTime: bt.timestamp,
       });
-      return {
-        ...bt,
-        strategy: "Binance Live",
-        entryReason: "Executed on Binance Futures",
-        exitReason: fallback.exitReason,
-        marketCondition: "Live Market",
-        newsState: "N/A",
-        rMultiple: 0,
-        mfeR: 0,
-        maeR: 0,
-        forensicDiagnosis: fallback.forensicDiagnosis,
-        lossCauses: fallback.lossCauses,
-        userNotes: liveNotesMap[String(bt.dealId)] ?? "",
-      };
-    });
+
+    const binanceTrades = enrichLiveTrades(rawBinanceTrades, "Binance Live", "Executed on Binance Futures");
     const binanceForensics = buildLiveTradeForensics(binanceTrades as any);
+    const mt5Trades = enrichLiveTrades(rawMt5Trades, mt5Cfg?.label || "MT5", "Executed on MetaTrader 5");
+    const mt5Forensics = buildLiveTradeForensics(mt5Trades as any);
 
     return {
       success: true,
@@ -1157,6 +1400,20 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         snapshot: binanceSnap,
         trades: binanceTrades,
         forensics: binanceForensics,
+      },
+      mt5: {
+        connected: isMt5Live,
+        hasCredentials: Boolean(mt5Cfg?.login),
+        enabled: Boolean(mt5Cfg?.enabled),
+        isDemo: Boolean(mt5Cfg?.isDemo),
+        label: mt5Cfg?.label || "MT5",
+        login: mt5Cfg?.login || "",
+        server: mt5Cfg?.server || "",
+        symbol: mt5Snap?.symbol || mt5Cfg?.symbol || "XAUUSD",
+        leverage: mt5Snap?.leverage ?? 100,
+        snapshot: mt5Snap,
+        trades: mt5Trades,
+        forensics: mt5Forensics,
       },
       telemetry: {
         price: Number(livePrice.toFixed(2)),

@@ -64,6 +64,9 @@ interface GoldBottomDockProps {
   binanceActive?: boolean;
   binanceTrades?: any[];
   binanceForensics?: any;
+  mt5Active?: boolean;
+  mt5Trades?: any[];
+  mt5Forensics?: any;
 }
 
 export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
@@ -100,6 +103,9 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
   binanceActive = false,
   binanceTrades = [],
   binanceForensics = null,
+  mt5Active = false,
+  mt5Trades = [],
+  mt5Forensics = null,
 }) => {
   const [expandedSignalId, setExpandedSignalId] = useState<string | null>(null);
   const [signalFilter, setSignalFilter] = useState<"ALL" | "ACTIVE" | "BUY" | "SELL" | "FILTERED">("ALL");
@@ -138,7 +144,8 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
   const saveLiveTradeNote = async (dealId: number) => {
     setSavingNoteId(dealId);
     try {
-      const res = await fetch("/api/gold-portal/binance", {
+      const endpoint = mt5Active ? "/api/gold-portal/mt5" : "/api/gold-portal/binance";
+      const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "update_live_note", dealId, userNotes: noteDraft }),
@@ -267,7 +274,10 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
     return [...activeSignals, ...histOnly].slice(0, 15);
   }, [activeSignals, signalHistory]);
 
-  const historyCount = connected ? deals.length : binanceActive ? binanceTrades.length : closedTrades.length;
+  const liveBridgeActive = mt5Active || binanceActive;
+  const liveBridgeTrades = mt5Active ? mt5Trades : binanceTrades;
+  const liveBridgeForensics = mt5Active ? mt5Forensics : binanceForensics;
+  const historyCount = connected ? deals.length : liveBridgeActive ? liveBridgeTrades.length : closedTrades.length;
 
   const tabs: { id: DockTabId; label: string; icon: any }[] = [
     { id: "positions", label: `Open Positions (${positions.length})`, icon: Activity },
@@ -775,28 +785,30 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                 </table>
               </div>
             )
-          ) : binanceActive ? (
-            binanceTrades.length === 0 ? (
+          ) : liveBridgeActive ? (
+            liveBridgeTrades.length === 0 ? (
               <div className="text-center py-10 text-xs text-slate-400">
-                No closed XAUUSDT positions found on your Binance Futures account yet.
+                {mt5Active
+                  ? "No closed Gold positions found on your MetaTrader 5 account yet."
+                  : "No closed XAUUSDT positions found on your Binance Futures account yet."}
               </div>
             ) : (
               <div className="space-y-3">
-                {binanceForensics && binanceForensics.recordedCount > 0 && (
+                {liveBridgeForensics && liveBridgeForensics.recordedCount > 0 && (
                   <div className="p-3 rounded-xl bg-slate-900/70 border border-amber-500/25 space-y-2 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-bold uppercase tracking-wider text-amber-300 text-[11px]">
-                        Recorded Live Trade Forensics ({binanceForensics.recordedCount} trades)
+                        Recorded Live Trade Forensics ({liveBridgeForensics.recordedCount} trades)
                       </span>
                       <div className="flex flex-wrap gap-3 font-mono text-[11px] text-slate-300">
-                        <span>ADX: <b className="text-emerald-300">{binanceForensics.winAvgAdx}</b> W vs <b className="text-rose-300">{binanceForensics.lossAvgAdx}</b> L</span>
-                        <span>Vol: <b className="text-emerald-300">{binanceForensics.winAvgVol}x</b> W vs <b className="text-rose-300">{binanceForensics.lossAvgVol}x</b> L</span>
-                        <span>OF: <b className="text-emerald-300">{binanceForensics.winAvgOf}%</b> W vs <b className="text-rose-300">{binanceForensics.lossAvgOf}%</b> L</span>
+                        <span>ADX: <b className="text-emerald-300">{liveBridgeForensics.winAvgAdx}</b> W vs <b className="text-rose-300">{liveBridgeForensics.lossAvgAdx}</b> L</span>
+                        <span>Vol: <b className="text-emerald-300">{liveBridgeForensics.winAvgVol}x</b> W vs <b className="text-rose-300">{liveBridgeForensics.lossAvgVol}x</b> L</span>
+                        <span>OF: <b className="text-emerald-300">{liveBridgeForensics.winAvgOf}%</b> W vs <b className="text-rose-300">{liveBridgeForensics.lossAvgOf}%</b> L</span>
                       </div>
                     </div>
-                    {binanceForensics.topLossCauses?.length > 0 && (
+                    {liveBridgeForensics.topLossCauses?.length > 0 && (
                       <div className="flex flex-wrap gap-1.5">
-                        {binanceForensics.topLossCauses.slice(0, 5).map((c: { cause: string; count: number; totalLoss: number }) => (
+                        {liveBridgeForensics.topLossCauses.slice(0, 5).map((c: { cause: string; count: number; totalLoss: number }) => (
                           <span key={c.cause} className="px-2 py-0.5 rounded bg-rose-950/40 border border-rose-500/25 text-rose-200 font-mono text-[10px]">
                             {c.cause}: {c.count} (${c.totalLoss})
                           </span>
@@ -812,7 +824,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                       <tr className="text-slate-400 border-b border-slate-800 text-left">
                         <th className="py-2 pr-3">Closed Time</th>
                         <th className="py-2 pr-3">Position</th>
-                        <th className="py-2 pr-3">Qty (oz)</th>
+                        <th className="py-2 pr-3">{mt5Active ? "Lots" : "Qty (oz)"}</th>
                         <th className="py-2 pr-3">Strategy</th>
                         <th className="py-2 pr-3">Entry → Exit</th>
                         <th className="py-2 pr-3">Why Won / Lost (Click for Dossier)</th>
@@ -821,7 +833,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                       </tr>
                     </thead>
                     <tbody className="font-mono">
-                      {binanceTrades.slice(0, 30).map((d: any) => {
+                      {liveBridgeTrades.slice(0, 30).map((d: any) => {
                         const isOpen = expandedTradeId === d.dealId;
                         const env = d.entryEnv;
                         const curNote = savedNotesMap[d.dealId] ?? d.userNotes ?? "";

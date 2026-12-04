@@ -123,6 +123,18 @@ export default function GoldTradingPortalPage() {
   const [bnModalFeedback, setBnModalFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const showBinanceModalRef = useRef(false);
   showBinanceModalRef.current = showBinanceModal;
+
+  const [mt5Info, setMt5Info] = useState<any>(null);
+  const [showMt5Modal, setShowMt5Modal] = useState(false);
+  const [mt5Login, setMt5Login] = useState("");
+  const [mt5Password, setMt5Password] = useState("");
+  const [mt5Server, setMt5Server] = useState("FPMarkets-Demo");
+  const [mt5Symbol, setMt5Symbol] = useState("");
+  const [mt5Label, setMt5Label] = useState("FP Markets Demo");
+  const [mt5BridgeUrl, setMt5BridgeUrl] = useState("");
+  const [mt5BridgeToken, setMt5BridgeToken] = useState("");
+  const [mt5ModalFeedback, setMt5ModalFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [mt5Busy, setMt5Busy] = useState(false);
   const [bnModalTab, setBnModalTab] = useState<"account" | "connect">("account");
   const [bnSizeUnit, setBnSizeUnit] = useState<"XAU" | "USD">("XAU");
   const [bnUsdAmount, setBnUsdAmount] = useState(100);
@@ -309,6 +321,7 @@ export default function GoldTradingPortalPage() {
         if (e.overview) setOverview(e.overview);
         if (e.news) setNewsState(e.news);
         if (e.localDemo) setLocalDemo(e.localDemo);
+        if (e.mt5) setMt5Info(e.mt5);
         if (e.binance) {
           setBinanceInfo(e.binance);
           if (!showBinanceModalRef.current) {
@@ -522,6 +535,30 @@ export default function GoldTradingPortalPage() {
         } else {
           showToast("err", data.error || "Order rejected");
         }
+      } else if (mt5Info?.connected && mt5Info?.enabled) {
+        const res = await fetch("/api/gold-portal/mt5", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "order",
+            side,
+            lots,
+            slDistance: slDist,
+            tpDistance: tpDist,
+            strategy: comment.startsWith("Sig:") ? comment.replace("Sig:", "") : "Manual",
+            entryPrice: liveBid,
+          }),
+        });
+        const data = await res.json();
+        if (data.success) {
+          const msg = `${side} ${data.lots} lots ${mt5Info.symbol || "XAUUSD"} filled on ${mt5Info.label}!`;
+          showToast("ok", msg);
+          triggerOrderVoice("placed", side, `manual_open_${side}`);
+          triggerBrowserNotification("MT5 Order Filled", msg);
+          refreshPortal(selectedTf);
+        } else {
+          showToast("err", data.error || "MT5 order failed");
+        }
       } else if (binanceInfo?.connected && binanceInfo?.enabled) {
         const res = await fetch("/api/gold-portal/binance", {
           method: "POST",
@@ -622,6 +659,20 @@ export default function GoldTradingPortalPage() {
         } else {
           showToast("err", data.error || "Failed to close position");
         }
+      } else if (mt5Info?.connected && mt5Info?.enabled) {
+        const res = await fetch("/api/gold-portal/mt5", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "close", positionId: pos.positionId, closePct }),
+        });
+        const data = await res.json();
+        if (data.success) {
+          showToast("ok", `Closed ${closePct}% of MT5 #${pos.positionId}`);
+          triggerOrderVoice("closed", pos.side, `closed_${pos.positionId}`);
+          refreshPortal(selectedTf);
+        } else {
+          showToast("err", data.error || "Failed to close MT5 position");
+        }
       } else if (binanceInfo?.connected && binanceInfo?.enabled) {
         const res = await fetch("/api/gold-portal/binance", {
           method: "POST",
@@ -659,7 +710,9 @@ export default function GoldTradingPortalPage() {
   };
 
   const amendPosition = async (pos: CTraderPosition, newSl?: number, newTp?: number) => {
-    const url = binanceActive
+    const url = mt5Active
+      ? "/api/gold-portal/mt5"
+      : binanceActive
       ? "/api/gold-portal/binance"
       : connected
       ? "/api/ctrader/order"
@@ -720,37 +773,54 @@ export default function GoldTradingPortalPage() {
     setOrderLots(lots);
   };
 
-  const binanceActive = Boolean(binanceInfo?.connected && binanceInfo?.enabled && binanceInfo?.snapshot);
-  const liveBid = binanceActive
+  const mt5Active = Boolean(mt5Info?.connected && mt5Info?.enabled && mt5Info?.snapshot);
+  const binanceActive = !mt5Active && Boolean(binanceInfo?.connected && binanceInfo?.enabled && binanceInfo?.snapshot);
+  const liveBid = mt5Active
+    ? mt5Info.snapshot.spot.bid || telemetry?.price || 0
+    : binanceActive
     ? binanceInfo.snapshot.spot.bid || telemetry?.price || 0
     : snapshot?.spot?.bid || localDemo?.metrics?.bid || telemetry?.price || 0;
-  const liveAsk = binanceActive
+  const liveAsk = mt5Active
+    ? mt5Info.snapshot.spot.ask || telemetry?.price || 0
+    : binanceActive
     ? binanceInfo.snapshot.spot.ask || telemetry?.price || 0
     : snapshot?.spot?.ask || localDemo?.metrics?.ask || telemetry?.price || 0;
-  const liveSpread = binanceActive
+  const liveSpread = mt5Active
+    ? mt5Info.snapshot.spot.spread ?? 0.25
+    : binanceActive
     ? binanceInfo.snapshot.spot.spread ?? 0.2
     : snapshot?.spot?.spread ?? localDemo?.metrics?.spread ?? 0.25;
-  const equity = binanceActive
+  const equity = mt5Active
+    ? mt5Info.snapshot.equity ?? 0
+    : binanceActive
     ? binanceInfo.snapshot.equity ?? 0
     : connected
     ? snapshot?.equity ?? 0
     : localDemo?.metrics?.equity ?? 10000;
-  const balanceVal = binanceActive
+  const balanceVal = mt5Active
+    ? mt5Info.snapshot.balance ?? 0
+    : binanceActive
     ? binanceInfo.snapshot.balance ?? 0
     : connected
     ? snapshot?.balance ?? 0
     : localDemo?.metrics?.balance ?? 10000;
-  const freeMarginVal = binanceActive
+  const freeMarginVal = mt5Active
+    ? mt5Info.snapshot.freeMargin ?? 0
+    : binanceActive
     ? binanceInfo.snapshot.freeMargin ?? 0
     : connected
     ? snapshot?.freeMargin ?? 0
     : localDemo?.metrics?.freeMargin ?? 10000;
-  const leverageVal = binanceActive
+  const leverageVal = mt5Active
+    ? mt5Info?.leverage ?? 100
+    : binanceActive
     ? binanceInfo?.leverage ?? 50
     : connected
     ? snapshot?.leverage ?? 500
     : localDemo?.metrics?.leverage ?? 100;
-  const positions: CTraderPosition[] = binanceActive
+  const positions: CTraderPosition[] = mt5Active
+    ? mt5Info.snapshot.positions || []
+    : binanceActive
     ? binanceInfo.snapshot.positions || []
     : connected
     ? snapshot?.positions || []
@@ -959,6 +1029,49 @@ export default function GoldTradingPortalPage() {
                 ⚙
               </button>
             )}
+            <button
+              onClick={async () => {
+                if (mt5Info?.hasCredentials || mt5Info?.connected) {
+                  if (!mt5Info.enabled) {
+                    await fetch("/api/gold-portal/mt5", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ action: "toggle", enabled: true }),
+                    });
+                    showToast("ok", `Switched to ${mt5Info.label || "MT5"}`);
+                    refreshPortal(selectedTf);
+                  } else {
+                    setShowMt5Modal(true);
+                  }
+                } else {
+                  setShowMt5Modal(true);
+                }
+              }}
+              className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition ${
+                mt5Active
+                  ? "bg-indigo-500 text-white"
+                  : "text-indigo-300 hover:text-indigo-200"
+              }`}
+              title="Connect MetaTrader 5 (FP Markets / Fusion Markets)"
+            >
+              <Activity className="w-3 h-3" />
+              <span>
+                {mt5Active
+                  ? `MT5: $${mt5Info.snapshot.balance.toFixed(2)}`
+                  : mt5Info?.hasCredentials
+                  ? "MT5 (Paused)"
+                  : "Connect MT5"}
+              </span>
+            </button>
+            {(mt5Info?.connected || mt5Info?.hasCredentials) && (
+              <button
+                onClick={() => setShowMt5Modal(true)}
+                className="px-2 py-1 rounded-md text-[10px] font-mono text-slate-300 hover:text-white hover:bg-slate-800"
+                title="Open MT5 Settings & Controls"
+              >
+                ⚙
+              </button>
+            )}
           </div>
 
           {config && (
@@ -1100,7 +1213,11 @@ export default function GoldTradingPortalPage() {
           </div>
           <div
             className={`text-sm font-mono font-bold mt-1 ${
-              binanceActive
+              mt5Active
+                ? mt5Info?.isDemo
+                  ? "text-indigo-300"
+                  : "text-emerald-400"
+                : binanceActive
                 ? binanceInfo?.isDemo
                   ? "text-sky-300"
                   : "text-emerald-400"
@@ -1109,7 +1226,11 @@ export default function GoldTradingPortalPage() {
                 : "text-amber-300"
             }`}
           >
-            {binanceActive
+            {mt5Active
+              ? mt5Info?.isDemo
+                ? "MT5 DEMO"
+                : "MT5 LIVE"
+              : binanceActive
               ? binanceInfo?.isDemo
                 ? "BINANCE DEMO"
                 : "BINANCE LIVE"
@@ -1403,6 +1524,9 @@ export default function GoldTradingPortalPage() {
             binanceActive={binanceActive}
             binanceTrades={binanceInfo?.trades || []}
             binanceForensics={binanceInfo?.forensics || null}
+            mt5Active={mt5Active}
+            mt5Trades={mt5Info?.trades || []}
+            mt5Forensics={mt5Info?.forensics || null}
           />
         </div>
 
@@ -1457,6 +1581,21 @@ export default function GoldTradingPortalPage() {
                   </a>
                 </div>
               )}
+              {mt5Active && (
+                <div className="p-2.5 rounded-xl bg-indigo-500/10 border border-indigo-500/30 text-[11px] text-indigo-200 flex items-center justify-between gap-2">
+                  <span>
+                    Trading <strong>{mt5Info?.label || "MT5"}</strong> ({mt5Info?.symbol || "XAUUSD"})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowMt5Modal(true)}
+                    className="px-2 py-1 rounded bg-indigo-500 text-white font-bold text-[10px] shrink-0"
+                  >
+                    Controls
+                  </button>
+                </div>
+              )}
+
               {binanceActive && (
                 <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-200 flex items-center justify-between gap-2">
                   <span>
@@ -1583,7 +1722,22 @@ export default function GoldTradingPortalPage() {
                       onChange={(e) => setOrderLots(Math.max(binanceActive ? 0.001 : 0.01, Number(e.target.value) || 0.01))}
                       className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm font-mono text-white"
                     />
-                    {binanceActive && (
+                    {mt5Active && (
+                <div className="p-2.5 rounded-xl bg-indigo-500/10 border border-indigo-500/30 text-[11px] text-indigo-200 flex items-center justify-between gap-2">
+                  <span>
+                    Trading <strong>{mt5Info?.label || "MT5"}</strong> ({mt5Info?.symbol || "XAUUSD"})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowMt5Modal(true)}
+                    className="px-2 py-1 rounded bg-indigo-500 text-white font-bold text-[10px] shrink-0"
+                  >
+                    Controls
+                  </button>
+                </div>
+              )}
+
+              {binanceActive && (
                       <div className="text-[10px] font-mono text-slate-400 mt-1 flex justify-between">
                         <span>Notional: ${(orderLots * liveBid).toFixed(2)}</span>
                         <span>Margin ({leverageVal}x): ${((orderLots * liveBid) / Math.max(1, leverageVal)).toFixed(2)}</span>
@@ -2853,6 +3007,260 @@ export default function GoldTradingPortalPage() {
               </button>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* MetaTrader 5 (FP Markets / Fusion Markets) Modal */}
+      {showMt5Modal && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-[#0d1424] border border-slate-800 rounded-2xl max-w-lg w-full p-5 space-y-4 text-xs shadow-2xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Activity className="w-4 h-4 text-indigo-400" />
+                <h3 className="text-sm font-bold text-white">MetaTrader 5 Bridge (FP Markets / Fusion)</h3>
+              </div>
+              <button
+                onClick={() => setShowMt5Modal(false)}
+                className="text-slate-400 hover:text-white text-sm font-bold"
+              >
+                ✕
+              </button>
+            </div>
+
+            {mt5ModalFeedback && (
+              <div
+                className={`p-2.5 rounded-lg border text-[11px] ${
+                  mt5ModalFeedback.type === "ok"
+                    ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                    : "bg-rose-500/10 border-rose-500/30 text-rose-300"
+                }`}
+              >
+                {mt5ModalFeedback.text}
+              </div>
+            )}
+
+            {(mt5Info?.connected || mt5Info?.hasCredentials) && (
+              <div className="p-3 rounded-xl bg-slate-900/80 border border-slate-800 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="font-bold text-white">{mt5Info.label}</div>
+                    <div className="text-[11px] text-slate-400 font-mono">
+                      Login: {mt5Info.login} • Server: {mt5Info.server} • Symbol: {mt5Info.symbol || "XAUUSD"}
+                    </div>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                      mt5Info.connected && mt5Info.enabled
+                        ? "bg-emerald-500/20 text-emerald-300"
+                        : "bg-amber-500/20 text-amber-300"
+                    }`}
+                  >
+                    {mt5Info.connected ? (mt5Info.enabled ? "ACTIVE" : "PAUSED") : "OFFLINE"}
+                  </span>
+                </div>
+
+                {mt5Info.snapshot && (
+                  <div className="grid grid-cols-3 gap-2 font-mono text-[11px]">
+                    <div className="p-2 rounded bg-slate-950 border border-slate-800">
+                      <div className="text-slate-400">Balance</div>
+                      <div className="text-white font-bold">${mt5Info.snapshot.balance?.toFixed(2)}</div>
+                    </div>
+                    <div className="p-2 rounded bg-slate-950 border border-slate-800">
+                      <div className="text-slate-400">Equity</div>
+                      <div className="text-emerald-300 font-bold">${mt5Info.snapshot.equity?.toFixed(2)}</div>
+                    </div>
+                    <div className="p-2 rounded bg-slate-950 border border-slate-800">
+                      <div className="text-slate-400">Free Margin</div>
+                      <div className="text-sky-300 font-bold">${mt5Info.snapshot.freeMargin?.toFixed(2)}</div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await fetch("/api/gold-portal/mt5", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ action: "toggle", enabled: !mt5Info.enabled }),
+                      });
+                      if (res.ok) {
+                        setMt5ModalFeedback({
+                          type: "ok",
+                          text: mt5Info.enabled ? "MT5 paused — reverted to Binance/Demo." : "MT5 execution resumed!",
+                        });
+                        refreshPortal(selectedTf);
+                      }
+                    }}
+                    className="flex-1 py-2 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-500/40 text-indigo-200 font-semibold"
+                  >
+                    {mt5Info.enabled ? "Pause MT5" : "Resume MT5"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await fetch("/api/gold-portal/mt5", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ action: "disconnect" }),
+                      });
+                      setMt5ModalFeedback({ type: "ok", text: "MT5 disconnected." });
+                      refreshPortal(selectedTf);
+                    }}
+                    className="px-3 py-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 font-semibold"
+                  >
+                    Disconnect
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-2.5">
+              <div className="text-[11px] text-slate-400 font-semibold">Quick-Fill Broker Server</div>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { label: "FP Markets Demo", server: "FPMarkets-Demo" },
+                  { label: "FP Markets Live", server: "FPMarkets-Live" },
+                  { label: "Fusion Markets Demo", server: "FusionMarkets-Demo" },
+                  { label: "Fusion Markets Live", server: "FusionMarkets-Live" },
+                ].map((preset) => (
+                  <button
+                    key={preset.server}
+                    type="button"
+                    onClick={() => {
+                      setMt5Server(preset.server);
+                      setMt5Label(preset.label);
+                    }}
+                    className={`px-2.5 py-1 rounded-md text-[10px] font-mono border transition ${
+                      mt5Server === preset.server
+                        ? "bg-indigo-500/25 border-indigo-400 text-indigo-200"
+                        : "bg-slate-900 border-slate-800 text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    {preset.server}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">MT5 Login ID</label>
+                  <input
+                    type="text"
+                    value={mt5Login}
+                    onChange={(e) => setMt5Login(e.target.value)}
+                    placeholder="e.g. 52104891"
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">MT5 Password</label>
+                  <input
+                    type="password"
+                    value={mt5Password}
+                    onChange={(e) => setMt5Password(e.target.value)}
+                    placeholder="Trader password"
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">Broker Server Name</label>
+                  <input
+                    type="text"
+                    value={mt5Server}
+                    onChange={(e) => setMt5Server(e.target.value)}
+                    placeholder="FPMarkets-Demo"
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">Gold Symbol (Optional)</label>
+                  <input
+                    type="text"
+                    value={mt5Symbol}
+                    onChange={(e) => setMt5Symbol(e.target.value)}
+                    placeholder="Auto-detect (XAUUSD)"
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white font-mono"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Account Label</label>
+                <input
+                  type="text"
+                  value={mt5Label}
+                  onChange={(e) => setMt5Label(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white"
+                />
+              </div>
+
+              <details className="text-[11px] text-slate-400">
+                <summary className="cursor-pointer hover:text-slate-200">Advanced Bridge URL / Token (Optional)</summary>
+                <div className="grid grid-cols-2 gap-2 mt-2">
+                  <input
+                    type="text"
+                    value={mt5BridgeUrl}
+                    onChange={(e) => setMt5BridgeUrl(e.target.value)}
+                    placeholder="Default: http://mt5-bridge:8000"
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white font-mono"
+                  />
+                  <input
+                    type="password"
+                    value={mt5BridgeToken}
+                    onChange={(e) => setMt5BridgeToken(e.target.value)}
+                    placeholder="Bearer token (if set)"
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white font-mono"
+                  />
+                </div>
+              </details>
+
+              <button
+                type="button"
+                disabled={mt5Busy}
+                onClick={async () => {
+                  setMt5Busy(true);
+                  setMt5ModalFeedback(null);
+                  try {
+                    const res = await fetch("/api/gold-portal/mt5", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        action: "connect",
+                        login: mt5Login,
+                        password: mt5Password,
+                        server: mt5Server,
+                        symbol: mt5Symbol || undefined,
+                        label: mt5Label,
+                        bridgeUrl: mt5BridgeUrl || undefined,
+                        bridgeToken: mt5BridgeToken || undefined,
+                      }),
+                    });
+                    const d = await res.json();
+                    if (d.success) {
+                      setMt5ModalFeedback({
+                        type: "ok",
+                        text: `Connected ${d.label}! Symbol: ${d.symbol} • Balance: $${d.snapshot?.balance?.toFixed(2) ?? "0.00"}`,
+                      });
+                      setMt5Password("");
+                      refreshPortal(selectedTf);
+                    } else {
+                      setMt5ModalFeedback({ type: "err", text: d.error || "Failed to connect MT5" });
+                    }
+                  } finally {
+                    setMt5Busy(false);
+                  }
+                }}
+                className="w-full py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white font-bold transition disabled:opacity-50"
+              >
+                {mt5Busy ? "Logging into MT5..." : "Connect & Verify MetaTrader 5"}
+              </button>
+            </div>
           </div>
         </div>
       )}

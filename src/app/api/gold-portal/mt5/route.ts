@@ -1,0 +1,230 @@
+import { NextRequest, NextResponse } from "next/server";
+import {
+  amendMt5GoldSLTP,
+  closeMt5GoldPosition,
+  connectMt5Account,
+  encryptSecret,
+  getGoldMt5Config,
+  getMt5GoldSnapshot,
+  getMt5GoldTrades,
+  placeMt5GoldMarketOrder,
+  saveGoldMt5Config,
+  StoredGoldMt5Config,
+} from "@/lib/goldMt5";
+import { getGoldEngineState, saveGoldEngineState } from "@/lib/goldEngine";
+import { notifyGoldError, notifyGoldTradeOpened } from "@/lib/goldTelegram";
+
+export const dynamic = "force-dynamic";
+
+export async function GET() {
+  try {
+    const cfg = await getGoldMt5Config();
+    if (!cfg || !cfg.login || !cfg.server) {
+      return NextResponse.json({
+        success: true,
+        connected: false,
+        enabled: false,
+      });
+    }
+
+    let snapshot = null;
+    let trades: any[] = [];
+    let error: string | null = null;
+    try {
+      [snapshot, trades] = await Promise.all([
+        getMt5GoldSnapshot(cfg),
+        getMt5GoldTrades(cfg),
+      ]);
+    } catch (err: any) {
+      error = err?.message || "Failed to reach MT5 bridge";
+    }
+
+    return NextResponse.json({
+      success: true,
+      connected: Boolean(snapshot),
+      enabled: cfg.enabled,
+      isDemo: cfg.isDemo,
+      label: cfg.label,
+      login: cfg.login,
+      server: cfg.server,
+      symbol: snapshot?.symbol || cfg.symbol || "XAUUSD",
+      bridgeUrl: cfg.bridgeUrl || "",
+      snapshot,
+      trades,
+      error,
+    });
+  } catch (err: any) {
+    return NextResponse.json(
+      { success: false, error: err?.message || "MT5 status error" },
+      { status: 500 }
+    );
+  }
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const body = await req.json();
+
+    if (body.action === "connect") {
+      const login = String(body.login || "").trim();
+      const password = String(body.password || "").trim();
+      const server = String(body.server || "").trim();
+      if (!login || !password || !server) {
+        return NextResponse.json(
+          { success: false, error: "MT5 Login ID, Password, and Broker Server are required" },
+          { status: 400 }
+        );
+      }
+
+      const isDemo =
+        body.isDemo !== undefined
+          ? Boolean(body.isDemo)
+          : /demo|trial|contest/i.test(server);
+
+      const candidate: StoredGoldMt5Config = {
+        enabled: true,
+        isDemo,
+        label: String(body.label || `${server.split("-")[0] || "MT5"} (${isDemo ? "Demo" : "LIVE"})`).slice(0, 40),
+        login,
+        encryptedPassword: encryptSecret(password),
+        server,
+        symbol: body.symbol ? String(body.symbol).trim() : undefined,
+        bridgeUrl: body.bridgeUrl ? String(body.bridgeUrl).trim() : undefined,
+        bridgeToken: body.bridgeToken ? String(body.bridgeToken).trim() : undefined,
+        maxMarginUsagePct: Number(body.maxMarginUsagePct ?? 35),
+      };
+
+      const conn = await connectMt5Account(candidate, password);
+      if (!candidate.symbol && conn.symbol) {
+        candidate.symbol = conn.symbol;
+      }
+      const snapshot = await getMt5GoldSnapshot(candidate);
+      await saveGoldMt5Config(candidate);
+
+      return NextResponse.json({
+        success: true,
+        connected: true,
+        enabled: true,
+        isDemo: candidate.isDemo,
+        label: candidate.label,
+        login: candidate.login,
+        server: candidate.server,
+        symbol: snapshot.symbol,
+        snapshot,
+      });
+    }
+
+    if (body.action === "disconnect") {
+      await saveGoldMt5Config(null);
+      return NextResponse.json({ success: true, connected: false });
+    }
+
+    const cfg = await getGoldMt5Config();
+    if (!cfg || !cfg.login) {
+      return NextResponse.json({ success: false, error: "MT5 account not connected" }, { status: 400 });
+    }
+
+    if (body.action === "toggle") {
+      cfg.enabled = Boolean(body.enabled);
+      await saveGoldMt5Config(cfg);
+      return NextResponse.json({ success: true, enabled: cfg.enabled });
+    }
+
+    if (body.action === "order") {
+      const side = body.side === "SELL" ? "SELL" : "BUY";
+      const snap = await getMt5GoldSnapshot(cfg);
+      const mid = snap.spot.mid || Number(body.entryPrice || 3600);
+      const slDist = body.slDistance ? Number(body.slDistance) : undefined;
+      const tpDist = body.tpDistance ? Number(body.tpDistance) : undefined;
+      const slPrice = slDist ? (side === "BUY" ? mid - slDist : mid + slDist) : undefined;
+      const tpPrice = tpDist ? (side === "BUY" ? mid + tpDist : mid - tpDist) : undefined;
+      const lots = Math.max(0.01, Number(body.lots || 0.01));
+
+      const res = await placeMt5GoldMarketOrder(cfg, {
+        side,
+        lots,
+        stopLossPrice: slPrice,
+        takeProfitPrice: tpPrice,
+        comment: body.strategy ? `M:${String(body.strategy).slice(0, 22)}` : "Manual Ticket",
+      });
+
+      const engineState = await getGoldEngineState();
+      const now = Date.now();
+      const journal = engineState.liveTradeJournal || [];
+      journal.unshift({
+        id: `mt5m_${now}`,
+        side,
+        entryTime: now,
+        entryPrice: res.price || mid,
+        lots: res.lots,
+        strategy: body.strategy || "Manual Ticket",
+        entryReason: body.reason || "Manual MT5 Order",
+        origSl: slPrice,
+        origTp: tpPrice,
+        marketCondition: "Live Market",
+        newsState: "N/A",
+        mfeR: 0,
+        maeR: 0,
+      });
+      engineState.liveTradeJournal = journal.slice(0, 100);
+      await saveGoldEngineState(engineState);
+
+      void notifyGoldTradeOpened({
+        accountMode: cfg.isDemo ? `${cfg.label} (MT5 Demo)` : `${cfg.label} (MT5 LIVE)`,
+        side,
+        lots: res.lots,
+        entryPrice: res.price || mid,
+        stopLoss: slPrice,
+        takeProfit: tpPrice,
+        strategy: body.strategy || "Manual",
+        balance: snap.balance,
+        equity: snap.equity,
+      });
+
+      return NextResponse.json({ success: true, ticket: res.ticket, lots: res.lots });
+    }
+
+    if (body.action === "close") {
+      const ticket = Number(body.positionId || body.ticket);
+      if (!ticket) {
+        return NextResponse.json({ success: false, error: "Position ticket is required" }, { status: 400 });
+      }
+      await closeMt5GoldPosition(cfg, ticket, Number(body.closePct || 100));
+      return NextResponse.json({ success: true });
+    }
+
+    if (body.action === "amend") {
+      const ticket = Number(body.positionId || body.ticket);
+      if (!ticket) {
+        return NextResponse.json({ success: false, error: "Position ticket is required" }, { status: 400 });
+      }
+      await amendMt5GoldSLTP(
+        cfg,
+        ticket,
+        body.stopLoss !== undefined ? Number(body.stopLoss) : undefined,
+        body.takeProfit !== undefined ? Number(body.takeProfit) : undefined
+      );
+      return NextResponse.json({ success: true });
+    }
+
+    if (body.action === "update_live_note") {
+      const dealId = String(body.dealId || "").trim();
+      if (!dealId) return NextResponse.json({ success: false, error: "dealId is required" }, { status: 400 });
+      const engineState = await getGoldEngineState();
+      engineState.liveTradeNotes = engineState.liveTradeNotes || {};
+      engineState.liveTradeNotes[dealId] = String(body.userNotes || "").slice(0, 1000);
+      await saveGoldEngineState(engineState);
+      return NextResponse.json({ success: true });
+    }
+
+    return NextResponse.json({ success: false, error: "Unknown MT5 action" }, { status: 400 });
+  } catch (err: any) {
+    const errMsg = err?.message || "MT5 action failed";
+    void notifyGoldError({
+      accountMode: "MT5 XAUUSD",
+      action: "API Action",
+      error: errMsg,
+    });
+    return NextResponse.json({ success: false, error: errMsg }, { status: 500 });
+  }
+}

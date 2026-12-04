@@ -1,0 +1,209 @@
+import { getSettingValue, setSettingValue } from "./db";
+import { decryptSecret, encryptSecret } from "./goldBinance";
+
+const MT5_CONFIG_KEY = "gold_portal_mt5_config";
+
+export interface StoredGoldMt5Config {
+  enabled: boolean;
+  isDemo: boolean;
+  label: string;
+  login: string;
+  encryptedPassword: string;
+  server: string;
+  symbol?: string;
+  bridgeUrl?: string;
+  bridgeToken?: string;
+  maxMarginUsagePct?: number;
+}
+
+export interface Mt5GoldPosition {
+  positionId: number;
+  symbol: string;
+  side: "BUY" | "SELL";
+  lots: number;
+  entryPrice: number;
+  currentPrice: number;
+  stopLoss?: number;
+  takeProfit?: number;
+  unrealizedPnl: number;
+  swap: number;
+  openTime: number;
+  strategy: string;
+}
+
+export interface Mt5GoldSnapshot {
+  balance: number;
+  equity: number;
+  unrealizedPnl: number;
+  marginUsed: number;
+  freeMargin: number;
+  marginLevel: number;
+  leverage: number;
+  currency: string;
+  server: string;
+  login: number;
+  symbol: string;
+  positions: Mt5GoldPosition[];
+  spot: { bid: number; ask: number; mid: number; spread: number };
+}
+
+export async function getGoldMt5Config(): Promise<StoredGoldMt5Config | null> {
+  const raw = await getSettingValue(MT5_CONFIG_KEY);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as StoredGoldMt5Config;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveGoldMt5Config(cfg: StoredGoldMt5Config | null): Promise<void> {
+  if (!cfg) {
+    await setSettingValue(MT5_CONFIG_KEY, "");
+    return;
+  }
+  await setSettingValue(MT5_CONFIG_KEY, JSON.stringify(cfg));
+}
+
+function getBridgeBaseUrl(cfg?: StoredGoldMt5Config | null): string {
+  const custom = cfg?.bridgeUrl?.trim();
+  const envUrl = process.env.MT5_BRIDGE_URL?.trim();
+  return (custom || envUrl || "http://mt5-bridge:8000").replace(/\/+$/, "");
+}
+
+function getBridgeHeaders(cfg?: StoredGoldMt5Config | null): Record<string, string> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const token = cfg?.bridgeToken?.trim() || process.env.MT5_BRIDGE_TOKEN?.trim() || "";
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  return headers;
+}
+
+async function mt5Fetch<T = any>(
+  cfg: StoredGoldMt5Config | null,
+  method: "GET" | "POST",
+  path: string,
+  body?: Record<string, any>,
+  timeoutMs = 15000
+): Promise<T> {
+  const url = `${getBridgeBaseUrl(cfg)}${path}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method,
+      headers: getBridgeHeaders(cfg),
+      body: body ? JSON.stringify(body) : undefined,
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = data?.detail || data?.error || `MT5 bridge HTTP ${res.status}`;
+      throw new Error(String(msg));
+    }
+    return data as T;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function connectMt5Account(cfg: StoredGoldMt5Config, plainPassword?: string) {
+  const password = plainPassword ?? decryptSecret(cfg.encryptedPassword);
+  return mt5Fetch<{
+    success: boolean;
+    login: number;
+    server: string;
+    company: string;
+    currency: string;
+    balance: number;
+    equity: number;
+    leverage: number;
+    tradeAllowed: boolean;
+    symbol: string;
+  }>(
+    cfg,
+    "POST",
+    "/connect",
+    {
+      login: Number(cfg.login),
+      password,
+      server: cfg.server,
+      symbol: cfg.symbol || undefined,
+    },
+    40000
+  );
+}
+
+export async function getMt5GoldSnapshot(cfg: StoredGoldMt5Config): Promise<Mt5GoldSnapshot> {
+  const qs = cfg.symbol ? `?symbol=${encodeURIComponent(cfg.symbol)}` : "";
+  try {
+    return await mt5Fetch<Mt5GoldSnapshot>(cfg, "GET", `/snapshot${qs}`);
+  } catch (err: any) {
+    // If bridge restarted, automatically re-authenticate once and retry
+    if (String(err?.message || "").includes("not connected") || String(err?.message || "").includes("503")) {
+      await connectMt5Account(cfg);
+      return await mt5Fetch<Mt5GoldSnapshot>(cfg, "GET", `/snapshot${qs}`);
+    }
+    throw err;
+  }
+}
+
+export async function getMt5GoldTrades(cfg: StoredGoldMt5Config, days = 14) {
+  try {
+    const res = await mt5Fetch<{ trades: any[] }>(cfg, "GET", `/history?days=${days}`);
+    return res.trades || [];
+  } catch (err: any) {
+    if (String(err?.message || "").includes("not connected") || String(err?.message || "").includes("503")) {
+      await connectMt5Account(cfg).catch(() => {});
+      const res = await mt5Fetch<{ trades: any[] }>(cfg, "GET", `/history?days=${days}`).catch(() => ({ trades: [] }));
+      return res.trades || [];
+    }
+    return [];
+  }
+}
+
+export async function placeMt5GoldMarketOrder(
+  cfg: StoredGoldMt5Config,
+  params: {
+    side: "BUY" | "SELL";
+    lots: number;
+    stopLossPrice?: number;
+    takeProfitPrice?: number;
+    comment?: string;
+  }
+) {
+  return mt5Fetch<{
+    success: boolean;
+    ticket: number;
+    deal: number;
+    lots: number;
+    price: number;
+    symbol: string;
+  }>(cfg, "POST", "/order", {
+    symbol: cfg.symbol || undefined,
+    side: params.side,
+    lots: params.lots,
+    sl: params.stopLossPrice || undefined,
+    tp: params.takeProfitPrice || undefined,
+    comment: params.comment || "GoldPortal",
+  });
+}
+
+export async function amendMt5GoldSLTP(
+  cfg: StoredGoldMt5Config,
+  ticket: number,
+  stopLoss?: number,
+  takeProfit?: number
+) {
+  return mt5Fetch(cfg, "POST", "/amend", {
+    ticket,
+    sl: stopLoss || undefined,
+    tp: takeProfit || undefined,
+  });
+}
+
+export async function closeMt5GoldPosition(cfg: StoredGoldMt5Config, ticket: number, pct = 100) {
+  return mt5Fetch(cfg, "POST", "/close", { ticket, pct });
+}
+
+export { encryptSecret };
