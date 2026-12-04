@@ -55,15 +55,10 @@ def ensure_connected():
     if info is not None and acc is not None and info.connected:
         return True
     if STATE["login"] and STATE["password"] and STATE["server"]:
-        ok = mt5.initialize(
-            path=resolve_mt5_path(),
-            portable=True,
-            login=int(STATE["login"]),
-            password=str(STATE["password"]),
-            server=str(STATE["server"]),
-            timeout=25000,
-        )
-        return bool(ok)
+        ok = mt5.initialize(path=resolve_mt5_path(), timeout=15000)
+        if not ok:
+            return False
+        return bool(mt5.login(login=int(STATE["login"]), password=str(STATE["password"]), server=str(STATE["server"]), timeout=15000))
     return False
 
 
@@ -159,15 +154,11 @@ def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)
     print(f"[mt5-bridge] /connect starting: login={req.login} server={req.server} path={mt5_exe}", flush=True)
     if mt5.terminal_info() is not None:
         mt5.shutdown()
-    ok = mt5.initialize(
-        path=mt5_exe,
-        portable=True,
-        login=int(req.login),
-        password=req.password,
-        server=req.server,
-        timeout=20000,
-    )
+    ok = mt5.initialize(path=mt5_exe, timeout=15000)
     print(f"[mt5-bridge] /connect mt5.initialize returned ok={ok}", flush=True)
+    if ok:
+        ok = mt5.login(login=int(req.login), password=req.password, server=req.server, timeout=15000)
+        print(f"[mt5-bridge] /connect mt5.login returned ok={ok}", flush=True)
     if not ok:
         err = mt5.last_error()
         print(f"[mt5-bridge] /connect failed for login={req.login} server={req.server}: {err}", flush=True)
