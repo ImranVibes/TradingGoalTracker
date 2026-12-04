@@ -8,6 +8,7 @@ import { CashflowFormModal } from "@/components/cashflow/CashflowFormModal";
 import { GoalFormModal } from "@/components/goals/GoalFormModal";
 import { SelectiveImportModal } from "@/components/exchanges/SelectiveImportModal";
 import { AgentOsSettingsSection } from "@/components/settings/AgentOsSettingsSection";
+import { DerivBinarySettingsSection } from "@/components/settings/DerivBinarySettingsSection";
 import { SidebarCustomizeModal } from "@/components/layout/SidebarCustomizeModal";
 import { useSidebarNavItems } from "@/lib/sidebarConfig";
 import { useAccounts } from "@/components/providers/AccountProvider";
@@ -939,6 +940,8 @@ export default function SettingsPage() {
           </section>
 
           {/* SECTION 3.5: BINANCE AGENT OS, AI COPILOT & DAILY RISK GUARD */}
+          <DerivBinarySettingsSection />
+
           <AgentOsSettingsSection />
 
           {/* SECTION 3.8: NAVIGATION & SIDEBAR CUSTOMIZATION */}

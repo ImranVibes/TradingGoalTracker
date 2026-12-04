@@ -1,0 +1,77 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import {
+  executeBinaryTradeNow,
+  runBinaryEngineCycle,
+  startBinaryBackgroundWorker,
+} from "@/lib/binaryEngineRunner";
+import { resetLocalBinaryDemoAccount } from "@/lib/binaryDemoAccount";
+
+export const dynamic = "force-dynamic";
+
+const TradeActionSchema = z.object({
+  action: z.enum(["place_trade", "reset_local", "run_cycle"]),
+  direction: z.enum(["CALL", "PUT"]).optional(),
+  symbol: z.string().min(2).max(24).optional(),
+  expiryMinutes: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(5)]).optional(),
+  stakeUsd: z.number().min(1).max(10000).optional(),
+  startingBalance: z.number().min(100).max(1000000).optional(),
+});
+
+export async function POST(req: NextRequest) {
+  try {
+    startBinaryBackgroundWorker();
+    const raw = await req.json();
+    const parsed = TradeActionSchema.safeParse(raw);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { success: false, error: parsed.error.issues[0]?.message || "Invalid trade action" },
+        { status: 400 }
+      );
+    }
+
+    const data = parsed.data;
+
+    if (data.action === "reset_local") {
+      const localAccount = await resetLocalBinaryDemoAccount(data.startingBalance || 10000);
+      return NextResponse.json({ success: true, localAccount });
+    }
+
+    if (data.action === "run_cycle") {
+      const result = await runBinaryEngineCycle(data.symbol);
+      return NextResponse.json(result);
+    }
+
+    if (!data.direction) {
+      return NextResponse.json(
+        { success: false, error: "Direction (CALL or PUT) is required" },
+        { status: 400 }
+      );
+    }
+
+    const res = await executeBinaryTradeNow({
+      direction: data.direction,
+      symbol: data.symbol,
+      expiryMinutes: data.expiryMinutes,
+      stakeUsd: data.stakeUsd,
+      strategy: "MANUAL",
+      confidence: 100,
+      reasons: ["Manual 1-click order"],
+      isAuto: false,
+    });
+
+    if (!res.ok) {
+      return NextResponse.json(
+        { success: false, error: res.error || "Trade execution failed" },
+        { status: 400 }
+      );
+    }
+
+    return NextResponse.json({ success: true, contract: res.contract });
+  } catch (err: any) {
+    return NextResponse.json(
+      { success: false, error: err?.message || "Binary trade error" },
+      { status: 500 }
+    );
+  }
+}

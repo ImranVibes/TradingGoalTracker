@@ -19,6 +19,7 @@ import {
   ClipboardCheck,
   Bot,
   Crown,
+  Zap,
   type LucideIcon,
 } from "lucide-react";
 
@@ -143,6 +144,14 @@ export const ALL_SIDEBAR_ITEMS: SidebarItemDef[] = [
     href: "/gold-trading",
     icon: Crown,
     badge: "Portal",
+    category: "Tools",
+  },
+  {
+    id: "binary-trading",
+    name: "Binary Trading",
+    href: "/binary-trading",
+    icon: Zap,
+    badge: "Deriv",
     category: "Tools",
   },
   {
