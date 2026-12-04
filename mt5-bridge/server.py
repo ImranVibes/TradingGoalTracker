@@ -163,6 +163,17 @@ def debug_info():
     return {"ps": ps_out, "xwin": xwin, "winpy64_log": winpy_log, "mt5_logs": mt5_logs}
 
 
+@app.get("/test-mt5")
+def test_mt5():
+    out = subprocess.getoutput(
+        "timeout 6 su -s /bin/bash abc -c "
+        "'WINEPREFIX=/config/.wine DISPLAY=:1 WINEESYNC=0 WINEDLLOVERRIDES=\"mscoree,mshtml=\" "
+        "wine \"C:\\Program Files\\MetaTrader 5\\terminal64.exe\" /portable' 2>&1 | tail -n 50"
+    )
+    logs_after = subprocess.getoutput("find /config/.wine -iname '*.log' -o -iname '*.txt' 2>&1 | head -n 30")
+    return {"out": out, "files": logs_after}
+
+
 @app.post("/connect")
 def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
