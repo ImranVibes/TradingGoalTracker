@@ -17,6 +17,7 @@ RUN dpkg --add-architecture i386 && \
       wine64 \
       wine32:i386 \
       winbind \
+      winetricks \
       cabextract \
       procps \
       xauth && \
@@ -24,11 +25,13 @@ RUN dpkg --add-architecture i386 && \
 
 WORKDIR /app
 
-# Initialize 64-bit Wine prefix and install Windows Python 3.11
+# Initialize 64-bit Wine prefix, install vcrun2022 (for ucrtbase.dll.crealf), and install Windows Python 3.11
 RUN Xvfb :99 -screen 0 1024x768x16 & \
     XVFB_PID=$!; \
     sleep 2; \
     wineboot --init; \
+    wineserver -w; \
+    winetricks -q vcrun2022; \
     wineserver -w; \
     wget -q https://www.python.org/ftp/python/3.11.9/python-3.11.9-amd64.exe -O /tmp/python-setup.exe && \
     wine /tmp/python-setup.exe /quiet InstallAllUsers=1 PrependPath=1 Include_test=0 && \
@@ -36,9 +39,9 @@ RUN Xvfb :99 -screen 0 1024x768x16 & \
     rm -f /tmp/python-setup.exe && \
     kill $XVFB_PID || true
 
-# Install Python dependencies inside Wine
+# Install Python dependencies inside Wine (pin numpy<2 for Wine ucrtbase compatibility)
 RUN wine python -m pip install --no-cache-dir --upgrade pip && \
-    wine python -m pip install --no-cache-dir MetaTrader5 fastapi uvicorn pydantic && \
+    wine python -m pip install --no-cache-dir "numpy==1.26.4" MetaTrader5 fastapi uvicorn pydantic && \
     wineserver -w
 
 # Download official MetaTrader 5 installer (works with FP Markets, Fusion Markets, etc.)
