@@ -128,6 +128,8 @@ export default function BinaryTradingPage() {
   const [demoTokenIn, setDemoTokenIn] = useState("");
   const [realTokenIn, setRealTokenIn] = useState("");
   const [virtualCapIn, setVirtualCapIn] = useState(0);
+  const [localInitBalIn, setLocalInitBalIn] = useState(100);
+  const [editingLocalBal, setEditingLocalBal] = useState(false);
   const [execModeIn, setExecModeIn] = useState<BinaryExecutionMode>("OR_MODE");
   const [stakeModeIn, setStakeModeIn] = useState<"FIXED" | "RISK_PCT">("FIXED");
   const [stakeUsdIn, setStakeUsdIn] = useState(1.0);
@@ -526,27 +528,51 @@ export default function BinaryTradingPage() {
                 </span>
                 {config?.accountMode === "LOCAL" && (
                   <button
-                    onClick={() =>
-                      fetch("/api/binary/trade", {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ action: "reset_local", startingBalance: 10000 }),
-                      }).then(() => fetchStatus(true))
-                    }
+                    onClick={() => setEditingLocalBal(!editingLocalBal)}
                     className="text-[10px] text-cyan-400 hover:underline flex items-center gap-1"
                   >
-                    <RotateCcw className="w-2.5 h-2.5" /> Reset
+                    <RotateCcw className="w-2.5 h-2.5" /> Set / Reset
                   </button>
                 )}
               </div>
               <div className="text-2xl font-mono tabular-nums font-bold text-white">
                 ${(metrics?.balance ?? 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </div>
-              <div className="text-[11px] font-mono text-slate-400 mt-1">
-                {config?.accountMode === "DERIV_DEMO" && config.virtualBankrollCapUsd > 0
-                  ? `Virtual Cap Active (Raw: $${rawDerivBalance.toFixed(2)})`
-                  : `Open Exposure: $${(metrics?.openExposureUsd ?? 0).toFixed(2)}`}
-              </div>
+              {editingLocalBal && config?.accountMode === "LOCAL" ? (
+                <div className="flex items-center gap-1.5 mt-2">
+                  <input
+                    type="number"
+                    min={1}
+                    max={1000000}
+                    value={localInitBalIn}
+                    onChange={(e) => setLocalInitBalIn(Math.max(1, Number(e.target.value) || 100))}
+                    className="w-24 bg-[#07090E] border border-cyan-500/40 rounded-lg px-2 py-1 text-xs font-mono text-white"
+                    placeholder="100"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await fetch("/api/binary/trade", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ action: "reset_local", startingBalance: localInitBalIn }),
+                      });
+                      setEditingLocalBal(false);
+                      showToast("success", `Local Virtual Balance set to $${localInitBalIn.toFixed(2)}`);
+                      await fetchStatus(true);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-[#00F0FF] text-slate-950 text-[11px] font-bold"
+                  >
+                    Apply
+                  </button>
+                </div>
+              ) : (
+                <div className="text-[11px] font-mono text-slate-400 mt-1">
+                  {config?.accountMode === "DERIV_DEMO" && config.virtualBankrollCapUsd > 0
+                    ? `Virtual Cap Active (Raw: $${rawDerivBalance.toFixed(2)})`
+                    : `Open Exposure: $${(metrics?.openExposureUsd ?? 0).toFixed(2)}`}
+                </div>
+              )}
             </div>
 
             <div className="bg-[#0D111A] border border-[rgba(56,189,248,0.14)] rounded-2xl p-4">
@@ -1027,6 +1053,55 @@ export default function BinaryTradingPage() {
                         onChange={(e) => setVirtualCapIn(Number(e.target.value) || 0)}
                         className="w-full bg-[#07090E] border border-white/15 rounded-xl px-3 py-1.5 text-xs font-mono text-white"
                       />
+                    </div>
+                  </div>
+
+                  {/* Local Virtual Initial Balance */}
+                  <div className="p-3 rounded-xl bg-[#0D111A] border border-cyan-500/20 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-white">Local Virtual Account Initial Balance ($)</span>
+                      <span className="text-[11px] font-mono text-slate-400">Default: $100</span>
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="number"
+                        min={1}
+                        max={1000000}
+                        value={localInitBalIn}
+                        onChange={(e) => setLocalInitBalIn(Math.max(1, Number(e.target.value) || 100))}
+                        className="flex-1 bg-[#07090E] border border-white/15 rounded-xl px-3 py-2 text-xs font-mono text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await fetch("/api/binary/trade", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ action: "reset_local", startingBalance: localInitBalIn }),
+                          });
+                          showToast("success", `Local Virtual Balance reset to $${localInitBalIn.toFixed(2)}`);
+                          await fetchStatus(true);
+                        }}
+                        className="px-3.5 py-2 rounded-xl bg-cyan-500/15 border border-cyan-500/30 text-xs font-bold text-[#00F0FF]"
+                      >
+                        Set / Reset
+                      </button>
+                    </div>
+                    <div className="flex gap-1.5">
+                      {[10, 25, 50, 100, 500].map((amt) => (
+                        <button
+                          key={amt}
+                          type="button"
+                          onClick={() => setLocalInitBalIn(amt)}
+                          className={`flex-1 py-1 rounded-lg text-[10px] font-mono font-bold border ${
+                            localInitBalIn === amt
+                              ? "bg-[#00F0FF]/20 border-[#00F0FF]/40 text-[#00F0FF]"
+                              : "bg-[#07090E] border-white/10 text-slate-400"
+                          }`}
+                        >
+                          ${amt}
+                        </button>
+                      ))}
                     </div>
                   </div>
 

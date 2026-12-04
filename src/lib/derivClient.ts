@@ -1,6 +1,7 @@
 import WebSocket from "ws";
 
 export const DEFAULT_DERIV_APP_ID = "1089";
+export const DERIV_OPTIONS_PUBLIC_WS = "wss://api.derivws.com/trading/v1/options/ws/public";
 export const DERIV_WS_BASE = "wss://ws.derivws.com/websockets/v3";
 
 export interface DerivMarketSymbol {
@@ -31,7 +32,6 @@ export const FALLBACK_DERIV_SYMBOLS: DerivMarketSymbol[] = [
   { symbol: "cryETHUSD", label: "Ethereum / USD", category: "Crypto", market: "cryptocurrency", defaultPayoutPct: 85, isOpen: true },
 ];
 
-// Alias for backward compatibility
 export const DERIV_SYMBOLS = FALLBACK_DERIV_SYMBOLS;
 
 export interface DerivCandle {
@@ -87,35 +87,185 @@ export function getLastDerivLatencyMs(): number {
   return lastMeasuredLatencyMs;
 }
 
+// ============================================================================
+// Persistent Pooled Public WebSocket (wss://api.derivws.com/trading/v1/options/ws/public)
+// Avoids Cloudflare 520 rate-limits by multiplexing all chart/symbol requests over ONE socket.
+// ============================================================================
+interface PendingReq {
+  resolve: (data: any) => void;
+  reject: (err: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+  sentAt: number;
+}
+
+const poolState: {
+  ws: WebSocket | null;
+  connecting: Promise<WebSocket> | null;
+  nextReqId: number;
+  pending: Map<number, PendingReq>;
+  heartbeat: ReturnType<typeof setInterval> | null;
+} = {
+  ws: null,
+  connecting: null,
+  nextReqId: 1,
+  pending: new Map(),
+  heartbeat: null,
+};
+
+function cleanupPublicPool(reason: string) {
+  if (poolState.heartbeat) {
+    clearInterval(poolState.heartbeat);
+    poolState.heartbeat = null;
+  }
+  poolState.pending.forEach((p) => {
+    clearTimeout(p.timer);
+    p.reject(new Error(reason));
+  });
+  poolState.pending.clear();
+  if (poolState.ws) {
+    try {
+      poolState.ws.close();
+    } catch {}
+    poolState.ws = null;
+  }
+  poolState.connecting = null;
+}
+
+async function getPublicOptionsSocket(): Promise<WebSocket> {
+  if (poolState.ws && poolState.ws.readyState === WebSocket.OPEN) {
+    return poolState.ws;
+  }
+  if (poolState.connecting) {
+    return poolState.connecting;
+  }
+
+  poolState.connecting = new Promise<WebSocket>((resolve, reject) => {
+    const startedAt = Date.now();
+    const ws = new WebSocket(DERIV_OPTIONS_PUBLIC_WS);
+
+    const connTimer = setTimeout(() => {
+      try {
+        ws.close();
+      } catch {}
+      poolState.connecting = null;
+      reject(new Error("Deriv public WebSocket connection timed out"));
+    }, 12000);
+
+    ws.on("open", () => {
+      clearTimeout(connTimer);
+      lastMeasuredLatencyMs = Math.max(1, Date.now() - startedAt);
+      poolState.ws = ws;
+      poolState.connecting = null;
+
+      if (poolState.heartbeat) clearInterval(poolState.heartbeat);
+      poolState.heartbeat = setInterval(() => {
+        if (poolState.ws && poolState.ws.readyState === WebSocket.OPEN) {
+          try {
+            poolState.ws.send(JSON.stringify({ ping: 1 }));
+          } catch {}
+        }
+      }, 25000);
+
+      resolve(ws);
+    });
+
+    ws.on("message", (raw) => {
+      try {
+        const data = JSON.parse(raw.toString());
+        if (data.msg_type === "ping" && !data.req_id) return;
+        const reqId = Number(data.req_id);
+        if (!reqId) return;
+        const p = poolState.pending.get(reqId);
+        if (!p) return;
+
+        clearTimeout(p.timer);
+        poolState.pending.delete(reqId);
+        lastMeasuredLatencyMs = Math.max(1, Date.now() - p.sentAt);
+
+        if (data.error) {
+          p.reject(new Error(data.error.message || `Deriv API error: ${data.error.code || "unknown"}`));
+        } else {
+          p.resolve(data);
+        }
+      } catch {}
+    });
+
+    ws.on("error", (err) => {
+      clearTimeout(connTimer);
+      const msg = err?.message || "Deriv public WebSocket error";
+      cleanupPublicPool(msg);
+      reject(new Error(msg));
+    });
+
+    ws.on("close", () => {
+      clearTimeout(connTimer);
+      cleanupPublicPool("Deriv public WebSocket closed");
+    });
+  });
+
+  return poolState.connecting;
+}
+
+async function publicOptionsRpc<T = any>(
+  payload: Record<string, any>,
+  timeoutMs = 15000
+): Promise<T> {
+  const ws = await getPublicOptionsSocket();
+  const reqId = poolState.nextReqId++;
+  if (poolState.nextReqId > 1_000_000) poolState.nextReqId = 1;
+
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      poolState.pending.delete(reqId);
+      reject(new Error("Deriv request timed out"));
+    }, timeoutMs);
+
+    poolState.pending.set(reqId, {
+      resolve,
+      reject,
+      timer,
+      sentAt: Date.now(),
+    });
+
+    try {
+      ws.send(JSON.stringify({ ...payload, req_id: reqId }));
+    } catch (err: any) {
+      clearTimeout(timer);
+      poolState.pending.delete(reqId);
+      reject(new Error(err?.message || "Failed to send WebSocket frame"));
+    }
+  });
+}
+
+// ============================================================================
+// Authenticated WS RPC (for authorize, buy, proposal_open_contract)
+// ============================================================================
 function sanitizeAppId(appId?: string): string {
   const cleaned = (appId || "").trim().replace(/[^0-9]/g, "");
   return cleaned.length > 0 ? cleaned : DEFAULT_DERIV_APP_ID;
 }
 
-async function derivRpc<T = any>(
+async function derivAuthRpc<T = any>(
   appId: string | undefined,
   requests: Array<Record<string, any>>,
   timeoutMs = 15000
 ): Promise<T[]> {
   const safeAppId = sanitizeAppId(appId);
   const url = `${DERIV_WS_BASE}?app_id=${encodeURIComponent(safeAppId)}`;
-  const startedAt = Date.now();
 
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
     const results: T[] = new Array(requests.length);
     let currentIndex = 0;
     let settled = false;
-    let heartbeat: ReturnType<typeof setInterval> | null = null;
 
     const timer = setTimeout(() => {
       if (!settled) {
         settled = true;
-        if (heartbeat) clearInterval(heartbeat);
         try {
           ws.close();
         } catch {}
-        reject(new Error("Deriv WebSocket request timed out"));
+        reject(new Error("Deriv auth WebSocket timed out"));
       }
     }, timeoutMs);
 
@@ -123,7 +273,6 @@ async function derivRpc<T = any>(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (heartbeat) clearInterval(heartbeat);
       try {
         ws.close();
       } catch {}
@@ -132,15 +281,6 @@ async function derivRpc<T = any>(
     };
 
     ws.on("open", () => {
-      lastMeasuredLatencyMs = Math.max(1, Date.now() - startedAt);
-      heartbeat = setInterval(() => {
-        if (ws.readyState === WebSocket.OPEN) {
-          try {
-            ws.send(JSON.stringify({ ping: 1 }));
-          } catch {}
-        }
-      }, 25000);
-
       if (requests.length === 0) {
         finish();
         return;
@@ -151,7 +291,6 @@ async function derivRpc<T = any>(
     ws.on("message", (raw) => {
       try {
         const data = JSON.parse(raw.toString());
-        if (data.msg_type === "ping") return;
         if (data.error) {
           finish(new Error(data.error.message || `Deriv API error: ${data.error.code || "unknown"}`));
           return;
@@ -161,7 +300,6 @@ async function derivRpc<T = any>(
         if (currentIndex < requests.length) {
           ws.send(JSON.stringify({ ...requests[currentIndex], req_id: currentIndex + 1 }));
         } else {
-          lastMeasuredLatencyMs = Math.max(1, Date.now() - startedAt);
           finish();
         }
       } catch (e: any) {
@@ -174,9 +312,7 @@ async function derivRpc<T = any>(
     });
 
     ws.on("close", () => {
-      if (!settled) {
-        finish(new Error("Deriv WebSocket closed unexpectedly"));
-      }
+      if (!settled) finish(new Error("Deriv WebSocket closed unexpectedly"));
     });
   });
 }
@@ -197,7 +333,7 @@ function defaultPayoutForMarket(market: string): number {
 }
 
 export async function fetchDerivActiveSymbols(
-  appId?: string,
+  _appId?: string,
   forceRefresh = false
 ): Promise<DerivMarketSymbol[]> {
   if (!forceRefresh && symbolsCache.items.length > 0 && Date.now() - symbolsCache.fetchedAt < 10 * 60 * 1000) {
@@ -205,29 +341,30 @@ export async function fetchDerivActiveSymbols(
   }
 
   try {
-    const [res] = await derivRpc<any>(appId, [
-      { active_symbols: "brief", product_type: "basic" },
-    ], 12000);
-
+    const res = await publicOptionsRpc<any>({ active_symbols: "brief" }, 12000);
     const raw = res?.active_symbols;
     if (!Array.isArray(raw) || raw.length === 0) {
       return FALLBACK_DERIV_SYMBOLS;
     }
 
     const mapped: DerivMarketSymbol[] = raw
-      .filter((s: any) => s.symbol && s.display_name)
-      .map((s: any) => ({
-        symbol: String(s.symbol),
-        label: String(s.display_name),
-        category: mapCategory(String(s.market || "")),
-        market: String(s.market || "synthetic_index"),
-        submarket: s.submarket ? String(s.submarket) : undefined,
-        pip: s.pip ? Number(s.pip) : undefined,
-        isOpen: s.exchange_is_open !== 0,
-        defaultPayoutPct: defaultPayoutForMarket(String(s.market || "")),
-      }));
+      .map((s: any) => {
+        const sym = String(s.underlying_symbol || s.symbol || "");
+        const label = String(s.underlying_symbol_name || s.display_name || sym);
+        const market = String(s.market || "synthetic_index");
+        return {
+          symbol: sym,
+          label,
+          category: mapCategory(market),
+          market,
+          submarket: s.submarket ? String(s.submarket) : undefined,
+          pip: s.pip_size ? Number(s.pip_size) : s.pip ? Number(s.pip) : undefined,
+          isOpen: s.exchange_is_open !== 0 && s.is_trading_suspended !== 1,
+          defaultPayoutPct: defaultPayoutForMarket(market),
+        };
+      })
+      .filter((s) => s.symbol.length > 0);
 
-    // Sort open markets first, synthetics & majors prioritized
     mapped.sort((a, b) => {
       if (a.isOpen !== b.isOpen) return a.isOpen ? -1 : 1;
       return a.label.localeCompare(b.label);
@@ -241,48 +378,22 @@ export async function fetchDerivActiveSymbols(
   }
 }
 
-export async function verifyDerivCredentials(
-  appId: string | undefined,
-  apiToken: string
-): Promise<DerivAccountInfo> {
-  const token = (apiToken || "").trim();
-  if (!token) {
-    throw new Error("Deriv API token is required");
-  }
-  const [authRes] = await derivRpc<any>(appId, [{ authorize: token }]);
-  const auth = authRes?.authorize;
-  if (!auth?.loginid) {
-    throw new Error("Deriv authorization returned empty account info");
-  }
-  return {
-    loginid: String(auth.loginid),
-    balance: Number(auth.balance ?? 0),
-    currency: String(auth.currency || "USD"),
-    isVirtual: Boolean(auth.is_virtual),
-    fullname: auth.fullname ? String(auth.fullname) : undefined,
-    email: auth.email ? String(auth.email) : undefined,
-  };
-}
-
 export async function fetchDerivCandles(
-  appId: string | undefined,
+  _appId: string | undefined,
   symbol: string,
   granularitySec = 60,
   count = 150
 ): Promise<DerivCandle[]> {
   const safeCount = Math.min(Math.max(count, 20), 5000);
-  const [res] = await derivRpc<any>(
-    appId,
-    [
-      {
-        ticks_history: symbol,
-        adjust_start_time: 1,
-        count: safeCount,
-        end: "latest",
-        granularity: granularitySec,
-        style: "candles",
-      },
-    ],
+  const res = await publicOptionsRpc<any>(
+    {
+      ticks_history: symbol,
+      adjust_start_time: 1,
+      count: safeCount,
+      end: "latest",
+      granularity: granularitySec,
+      style: "candles",
+    },
     safeCount > 1000 ? 25000 : 12000
   );
 
@@ -299,6 +410,29 @@ export async function fetchDerivCandles(
       close: Number(c.close),
     }))
     .filter((c: DerivCandle) => Number.isFinite(c.time) && Number.isFinite(c.close));
+}
+
+export async function verifyDerivCredentials(
+  appId: string | undefined,
+  apiToken: string
+): Promise<DerivAccountInfo> {
+  const token = (apiToken || "").trim();
+  if (!token) {
+    throw new Error("Deriv API token is required");
+  }
+  const [authRes] = await derivAuthRpc<any>(appId, [{ authorize: token }]);
+  const auth = authRes?.authorize;
+  if (!auth?.loginid) {
+    throw new Error("Deriv authorization returned empty account info");
+  }
+  return {
+    loginid: String(auth.loginid),
+    balance: Number(auth.balance ?? 0),
+    currency: String(auth.currency || "USD"),
+    isVirtual: Boolean(auth.is_virtual),
+    fullname: auth.fullname ? String(auth.fullname) : undefined,
+    email: auth.email ? String(auth.email) : undefined,
+  };
 }
 
 export async function buyDerivContract(
@@ -320,7 +454,7 @@ export async function buyDerivContract(
   const duration = Math.min(Math.max(Math.round(params.durationMinutes), 1), 300);
   const amount = Math.max(0.35, Number(params.stakeUsd.toFixed(2)));
 
-  const [authRes, propRes] = await derivRpc<any>(appId, [
+  const [authRes, propRes] = await derivAuthRpc<any>(appId, [
     { authorize: token },
     {
       proposal: 1,
@@ -340,7 +474,7 @@ export async function buyDerivContract(
     throw new Error("Failed to authorize or price Deriv contract");
   }
 
-  const [, buyRes] = await derivRpc<any>(appId, [
+  const [, buyRes] = await derivAuthRpc<any>(appId, [
     { authorize: token },
     {
       buy: proposal.id,
@@ -384,7 +518,7 @@ export async function fetchDerivContractStatus(
     throw new Error("Deriv API token is required");
   }
 
-  const [, pocRes] = await derivRpc<any>(appId, [
+  const [, pocRes] = await derivAuthRpc<any>(appId, [
     { authorize: token },
     {
       proposal_open_contract: 1,

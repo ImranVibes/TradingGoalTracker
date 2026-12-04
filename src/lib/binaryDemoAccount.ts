@@ -5,7 +5,7 @@ export * from "./binaryDemoMath";
 
 export const LOCAL_BINARY_DEMO_KEY = "binary_local_demo_account_v1";
 
-function createInitialLocalBinaryState(startingBalance = 10000): LocalBinaryDemoState {
+function createInitialLocalBinaryState(startingBalance = 100): LocalBinaryDemoState {
   const now = Date.now();
   return {
     startingBalance,
@@ -21,12 +21,12 @@ function createInitialLocalBinaryState(startingBalance = 10000): LocalBinaryDemo
 export async function getLocalBinaryDemoAccount(): Promise<LocalBinaryDemoState> {
   const saved = await getSettingValue<LocalBinaryDemoState>(LOCAL_BINARY_DEMO_KEY);
   if (!saved || typeof saved.balance !== "number") {
-    const initial = createInitialLocalBinaryState(10000);
+    const initial = createInitialLocalBinaryState(100);
     await setSettingValue(LOCAL_BINARY_DEMO_KEY, initial);
     return initial;
   }
   return {
-    startingBalance: saved.startingBalance ?? 10000,
+    startingBalance: saved.startingBalance ?? 100,
     balance: saved.balance,
     currency: saved.currency || "USD",
     openContracts: Array.isArray(saved.openContracts) ? saved.openContracts : [],
@@ -44,8 +44,8 @@ export async function saveLocalBinaryDemoAccount(state: LocalBinaryDemoState): P
   await setSettingValue(LOCAL_BINARY_DEMO_KEY, state);
 }
 
-export async function resetLocalBinaryDemoAccount(startingBalance = 10000): Promise<LocalBinaryDemoState> {
-  const safeBalance = Math.min(Math.max(Number(startingBalance) || 10000, 100), 1000000);
+export async function resetLocalBinaryDemoAccount(startingBalance = 100): Promise<LocalBinaryDemoState> {
+  const safeBalance = Math.min(Math.max(Number(startingBalance) || 100, 1), 1000000);
   const fresh = createInitialLocalBinaryState(safeBalance);
   await saveLocalBinaryDemoAccount(fresh);
   return fresh;

@@ -19,7 +19,7 @@ const TradeActionSchema = z.object({
   timeframe: z.enum(["1m", "2m", "3m", "5m", "1h"]).optional(),
   durationMinutes: z.number().int().min(1).max(300).optional(),
   stakeUsd: z.number().min(0.35).max(10000).optional(),
-  startingBalance: z.number().min(10).max(1000000).optional(),
+  startingBalance: z.number().min(1).max(1000000).optional(),
 });
 
 export async function POST(req: NextRequest) {
