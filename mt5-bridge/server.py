@@ -14,18 +14,20 @@ BRIDGE_TOKEN = os.environ.get("MT5_BRIDGE_TOKEN", "").strip()
 
 def resolve_mt5_path() -> str:
     env_path = os.environ.get("MT5_TERMINAL_EXE", "").strip()
-    if env_path and os.path.exists(env_path):
+    if env_path:
         if env_path.startswith("/root/.wine/drive_c/"):
-            return "C:\\" + env_path[len("/root/.wine/drive_c/"):].replace("/", "\\")
-        return env_path
-    for root_dir in ["/root/.wine/drive_c/Program Files", "/root/.wine/drive_c/Program Files (x86)"]:
+            win_p = "C:\\" + env_path[len("/root/.wine/drive_c/"):].replace("/", "\\")
+            if os.path.exists(win_p):
+                return win_p
+        elif os.path.exists(env_path):
+            return env_path
+    for root_dir in [r"C:\Program Files", r"C:\Program Files (x86)"]:
         if not os.path.isdir(root_dir):
             continue
         for dirpath, _, filenames in os.walk(root_dir):
             for fn in filenames:
                 if fn.lower() == "terminal64.exe":
-                    full = os.path.join(dirpath, fn)
-                    return "C:\\" + full[len("/root/.wine/drive_c/"):].replace("/", "\\")
+                    return os.path.join(dirpath, fn)
     return r"C:\Program Files\MetaTrader 5\terminal64.exe"
 
 
@@ -150,11 +152,12 @@ def health():
 @app.get("/debug")
 def debug_info():
     mt5_log = ""
-    if os.path.exists("/tmp/mt5.log"):
-        with open("/tmp/mt5.log", "r", errors="ignore") as f:
+    log_p = r"Z:\tmp\mt5.log"
+    if os.path.exists(log_p):
+        with open(log_p, "r", errors="ignore") as f:
             mt5_log = f.read()[-2000:]
     found = []
-    for root_dir, _, files in os.walk("/root/.wine/drive_c"):
+    for root_dir, _, files in os.walk(r"C:\Program Files"):
         for fn in files:
             if fn.lower() == "terminal64.exe":
                 found.append(os.path.join(root_dir, fn))
