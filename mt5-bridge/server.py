@@ -149,16 +149,18 @@ def health():
 
 @app.get("/debug")
 def debug_info():
-    import subprocess
-    ps_out = subprocess.getoutput("ps aux | grep -i -E 'terminal64|wine|python' | head -n 20")
     mt5_log = ""
     if os.path.exists("/tmp/mt5.log"):
         with open("/tmp/mt5.log", "r", errors="ignore") as f:
             mt5_log = f.read()[-2000:]
+    found = []
+    for root_dir, _, files in os.walk("/root/.wine/drive_c"):
+        for fn in files:
+            if fn.lower() == "terminal64.exe":
+                found.append(os.path.join(root_dir, fn))
     return {
         "mt5_path": resolve_mt5_path(),
-        "exists": os.path.exists("/root/.wine/drive_c/Program Files/MetaTrader 5/terminal64.exe"),
-        "ps": ps_out,
+        "found": found,
         "mt5_log": mt5_log,
     }
 

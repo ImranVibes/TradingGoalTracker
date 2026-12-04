@@ -13,8 +13,8 @@ find_mt5_exe() {
 (
   MT5_EXE=$(find_mt5_exe)
   if [ -z "$MT5_EXE" ]; then
-    echo "[mt5-bridge] Installing FP Markets MetaTrader 5 terminal in background..."
-    wine /app/mt5setup.exe /auto &
+    echo "[mt5-bridge] Installing MetaTrader 5 terminal in background..."
+    wine /app/mt5setup.exe /auto > /tmp/mt5.log 2>&1 &
     for i in $(seq 1 150); do
       MT5_EXE=$(find_mt5_exe)
       if [ -n "$MT5_EXE" ]; then
