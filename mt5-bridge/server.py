@@ -3,35 +3,17 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-import MetaTrader5 as mt5
 from fastapi import FastAPI, Header, HTTPException
+from mt5linux import MetaTrader5
 from pydantic import BaseModel
 
-app = FastAPI(title="MT5 Headless Bridge", version="1.0.0")
+app = FastAPI(title="MT5 Headless Bridge", version="2.0.0")
 
 BRIDGE_TOKEN = os.environ.get("MT5_BRIDGE_TOKEN", "").strip()
+MT5_HOST = os.environ.get("MT5_HOST", "mt5-vnc").strip()
+MT5_PORT = int(os.environ.get("MT5_PORT", "8001"))
 
-
-def resolve_mt5_path() -> str:
-    env_path = os.environ.get("MT5_TERMINAL_EXE", "").strip()
-    if env_path:
-        if env_path.startswith("/root/.wine/drive_c/"):
-            win_p = "C:\\" + env_path[len("/root/.wine/drive_c/"):].replace("/", "\\")
-            if os.path.exists(win_p):
-                return win_p
-        elif os.path.exists(env_path):
-            return env_path
-    for root_dir in [r"C:\Program Files", r"C:\Program Files (x86)"]:
-        if not os.path.isdir(root_dir):
-            continue
-        for dirpath, _, filenames in os.walk(root_dir):
-            for fn in filenames:
-                if fn.lower() == "terminal64.exe":
-                    return os.path.join(dirpath, fn)
-    return r"C:\Program Files\MetaTrader 5\terminal64.exe"
-
-
-MT5_PATH = resolve_mt5_path()
+_mt5_client: Optional[MetaTrader5] = None
 
 STATE = {
     "login": None,
@@ -39,6 +21,13 @@ STATE = {
     "server": None,
     "symbol": None,
 }
+
+
+def get_mt5(reconnect: bool = False) -> MetaTrader5:
+    global _mt5_client
+    if reconnect or _mt5_client is None:
+        _mt5_client = MetaTrader5(host=MT5_HOST, port=MT5_PORT)
+    return _mt5_client
 
 
 def check_auth(authorization: Optional[str]):
@@ -51,20 +40,29 @@ def check_auth(authorization: Optional[str]):
         raise HTTPException(status_code=403, detail="Invalid bridge token")
 
 
-def ensure_connected():
-    info = mt5.terminal_info()
-    acc = mt5.account_info()
-    if info is not None and acc is not None and info.connected:
-        return True
+def ensure_connected() -> MetaTrader5:
+    mt5 = get_mt5()
+    try:
+        info = mt5.terminal_info()
+        acc = mt5.account_info()
+        if info is not None and acc is not None and info.connected:
+            return mt5
+    except Exception:
+        mt5 = get_mt5(reconnect=True)
+
     if STATE["login"] and STATE["password"] and STATE["server"]:
-        ok = mt5.initialize(path=resolve_mt5_path(), timeout=15000)
-        if not ok:
-            return False
-        return bool(mt5.login(login=int(STATE["login"]), password=str(STATE["password"]), server=str(STATE["server"]), timeout=15000))
-    return False
+        mt5.initialize()
+        ok = mt5.login(
+            login=int(STATE["login"]),
+            password=str(STATE["password"]),
+            server=str(STATE["server"]),
+        )
+        if ok:
+            return mt5
+    raise HTTPException(status_code=503, detail="MT5 terminal not connected")
 
 
-def resolve_gold_symbol(preferred: Optional[str] = None) -> str:
+def resolve_gold_symbol(mt5: MetaTrader5, preferred: Optional[str] = None) -> str:
     if preferred:
         sym = mt5.symbol_info(preferred)
         if sym is not None:
@@ -89,7 +87,7 @@ def resolve_gold_symbol(preferred: Optional[str] = None) -> str:
 
     all_syms = mt5.symbols_get() or []
     for s in all_syms:
-        name_u = s.name.upper()
+        name_u = str(s.name).upper()
         if "XAUUSD" in name_u or name_u == "GOLD":
             mt5.symbol_select(s.name, True)
             STATE["symbol"] = s.name
@@ -98,9 +96,8 @@ def resolve_gold_symbol(preferred: Optional[str] = None) -> str:
     raise HTTPException(status_code=404, detail="Gold symbol (XAUUSD) not found on this MT5 broker")
 
 
-def pick_filling_mode(symbol_info) -> int:
+def pick_filling_mode(mt5: MetaTrader5, symbol_info) -> int:
     fm = int(getattr(symbol_info, "filling_mode", 0))
-    # Bit 1 = FOK, Bit 2 = IOC
     if fm & 2:
         return mt5.ORDER_FILLING_IOC
     if fm & 1:
@@ -138,92 +135,83 @@ class CloseReq(BaseModel):
 
 @app.get("/health")
 def health():
-    term = mt5.terminal_info()
-    acc = mt5.account_info()
-    return {
-        "ok": True,
-        "initialized": term is not None,
-        "connected": bool(term and term.connected and acc is not None),
-        "login": acc.login if acc else None,
-        "server": acc.server if acc else None,
-    }
-
-
-@app.get("/debug")
-def debug_info():
-    mt5_log = ""
-    log_p = r"Z:\tmp\mt5.log"
-    if os.path.exists(log_p):
-        with open(log_p, "r", errors="ignore") as f:
-            mt5_log = f.read()[-2000:]
-    found = []
-    for root_dir, _, files in os.walk(r"C:\Program Files"):
-        for fn in files:
-            if fn.lower() == "terminal64.exe":
-                found.append(os.path.join(root_dir, fn))
-    return {
-        "mt5_path": resolve_mt5_path(),
-        "found": found,
-        "mt5_log": mt5_log,
-    }
+    try:
+        mt5 = get_mt5()
+        term = mt5.terminal_info()
+        acc = mt5.account_info()
+        return {
+            "ok": True,
+            "rpycConnected": True,
+            "initialized": term is not None,
+            "connected": bool(term and term.connected and acc is not None),
+            "login": acc.login if acc else None,
+            "server": acc.server if acc else None,
+        }
+    except Exception as exc:
+        return {
+            "ok": True,
+            "rpycConnected": False,
+            "initialized": False,
+            "connected": False,
+            "error": str(exc),
+        }
 
 
 @app.post("/connect")
 def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
-    print(f"[mt5-bridge] /connect starting: login={req.login} server={req.server}", flush=True)
-    if mt5.terminal_info() is None:
-        ok = mt5.initialize(timeout=15000)
-        print(f"[mt5-bridge] /connect mt5.initialize() returned ok={ok}", flush=True)
+    try:
+        mt5 = get_mt5(reconnect=True)
+        ok = mt5.initialize()
         if not ok:
-            ok = mt5.initialize(path=resolve_mt5_path(), timeout=15000)
-            print(f"[mt5-bridge] /connect mt5.initialize(path) returned ok={ok}", flush=True)
-    else:
-        ok = True
+            err = mt5.last_error()
+            raise HTTPException(status_code=503, detail=f"MT5 initialize failed: {err}")
+        logged_in = mt5.login(
+            login=int(req.login),
+            password=req.password,
+            server=req.server,
+        )
+        if not logged_in:
+            err = mt5.last_error()
+            raise HTTPException(status_code=400, detail=f"MT5 login failed: {err}")
 
-    if ok:
-        ok = mt5.login(login=int(req.login), password=req.password, server=req.server, timeout=15000)
-        print(f"[mt5-bridge] /connect mt5.login returned ok={ok}", flush=True)
-    if not ok:
-        err = mt5.last_error()
-        print(f"[mt5-bridge] /connect failed for login={req.login} server={req.server}: {err}", flush=True)
-        raise HTTPException(status_code=400, detail=f"MT5 login failed: {err}")
+        acc = mt5.account_info()
+        if acc is None:
+            raise HTTPException(status_code=400, detail="MT5 account_info returned None after login")
 
-    acc = mt5.account_info()
-    if acc is None:
-        raise HTTPException(status_code=400, detail="MT5 account_info returned None after login")
+        STATE["login"] = int(req.login)
+        STATE["password"] = req.password
+        STATE["server"] = req.server
+        STATE["symbol"] = req.symbol.strip() if req.symbol else None
 
-    STATE["login"] = int(req.login)
-    STATE["password"] = req.password
-    STATE["server"] = req.server
-    STATE["symbol"] = req.symbol.strip() if req.symbol else None
-
-    resolved_sym = resolve_gold_symbol(STATE["symbol"])
-    return {
-        "success": True,
-        "login": acc.login,
-        "server": acc.server,
-        "company": acc.company,
-        "currency": acc.currency,
-        "balance": round(float(acc.balance), 2),
-        "equity": round(float(acc.equity), 2),
-        "leverage": int(acc.leverage),
-        "tradeAllowed": bool(acc.trade_allowed),
-        "symbol": resolved_sym,
-    }
+        resolved_sym = resolve_gold_symbol(mt5, STATE["symbol"])
+        return {
+            "success": True,
+            "login": int(acc.login),
+            "server": str(acc.server),
+            "company": str(acc.company),
+            "currency": str(acc.currency),
+            "balance": round(float(acc.balance), 2),
+            "equity": round(float(acc.equity), 2),
+            "leverage": int(acc.leverage),
+            "tradeAllowed": bool(acc.trade_allowed),
+            "symbol": resolved_sym,
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"MT5 bridge error: {exc}")
 
 
 @app.get("/snapshot")
 def snapshot(symbol: Optional[str] = None, authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
-    if not ensure_connected():
-        raise HTTPException(status_code=503, detail="MT5 terminal not connected")
-
+    mt5 = ensure_connected()
     acc = mt5.account_info()
     if acc is None:
         raise HTTPException(status_code=503, detail="MT5 account info unavailable")
 
-    sym_name = resolve_gold_symbol(symbol)
+    sym_name = resolve_gold_symbol(mt5, symbol)
     tick = mt5.symbol_info_tick(sym_name)
     bid = round(float(tick.bid), 2) if tick else 0.0
     ask = round(float(tick.ask), 2) if tick else 0.0
@@ -236,7 +224,7 @@ def snapshot(symbol: Optional[str] = None, authorization: Optional[str] = Header
         side = "BUY" if p.type == mt5.POSITION_TYPE_BUY else "SELL"
         positions.append({
             "positionId": int(p.ticket),
-            "symbol": p.symbol,
+            "symbol": str(p.symbol),
             "side": side,
             "lots": round(float(p.volume), 2),
             "entryPrice": round(float(p.price_open), 2),
@@ -246,7 +234,7 @@ def snapshot(symbol: Optional[str] = None, authorization: Optional[str] = Header
             "unrealizedPnl": round(float(p.profit) + float(p.swap), 2),
             "swap": round(float(p.swap), 2),
             "openTime": int(p.time_msc) if getattr(p, "time_msc", 0) else int(p.time) * 1000,
-            "strategy": p.comment or "MT5",
+            "strategy": str(p.comment or "MT5"),
         })
 
     return {
@@ -257,9 +245,9 @@ def snapshot(symbol: Optional[str] = None, authorization: Optional[str] = Header
         "freeMargin": round(float(acc.margin_free), 2),
         "marginLevel": round(float(acc.margin_level), 2) if acc.margin_level else 0.0,
         "leverage": int(acc.leverage),
-        "currency": acc.currency,
-        "server": acc.server,
-        "login": acc.login,
+        "currency": str(acc.currency),
+        "server": str(acc.server),
+        "login": int(acc.login),
         "symbol": sym_name,
         "positions": positions,
         "spot": {"bid": bid, "ask": ask, "mid": mid, "spread": spread},
@@ -269,10 +257,9 @@ def snapshot(symbol: Optional[str] = None, authorization: Optional[str] = Header
 @app.post("/order")
 def place_order(req: OrderReq, authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
-    if not ensure_connected():
-        raise HTTPException(status_code=503, detail="MT5 terminal not connected")
+    mt5 = ensure_connected()
 
-    sym_name = resolve_gold_symbol(req.symbol)
+    sym_name = resolve_gold_symbol(mt5, req.symbol)
     sym_info = mt5.symbol_info(sym_name)
     tick = mt5.symbol_info_tick(sym_name)
     if sym_info is None or tick is None:
@@ -297,7 +284,7 @@ def place_order(req: OrderReq, authorization: Optional[str] = Header(default=Non
         "magic": req.magic,
         "comment": (req.comment or "GoldPortal")[:31],
         "type_time": mt5.ORDER_TIME_GTC,
-        "type_filling": pick_filling_mode(sym_info),
+        "type_filling": pick_filling_mode(mt5, sym_info),
     }
     if req.sl and req.sl > 0:
         request["sl"] = round(float(req.sl), digits)
@@ -323,8 +310,7 @@ def place_order(req: OrderReq, authorization: Optional[str] = Header(default=Non
 @app.post("/amend")
 def amend_position(req: AmendReq, authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
-    if not ensure_connected():
-        raise HTTPException(status_code=503, detail="MT5 terminal not connected")
+    mt5 = ensure_connected()
 
     pos_list = mt5.positions_get(ticket=int(req.ticket))
     if not pos_list:
@@ -338,7 +324,7 @@ def amend_position(req: AmendReq, authorization: Optional[str] = Header(default=
 
     res = mt5.order_send({
         "action": mt5.TRADE_ACTION_SLTP,
-        "symbol": pos.symbol,
+        "symbol": str(pos.symbol),
         "position": int(pos.ticket),
         "sl": new_sl,
         "tp": new_tp,
@@ -354,8 +340,7 @@ def amend_position(req: AmendReq, authorization: Optional[str] = Header(default=
 @app.post("/close")
 def close_position(req: CloseReq, authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
-    if not ensure_connected():
-        raise HTTPException(status_code=503, detail="MT5 terminal not connected")
+    mt5 = ensure_connected()
 
     pos_list = mt5.positions_get(ticket=int(req.ticket))
     if not pos_list:
@@ -369,7 +354,11 @@ def close_position(req: CloseReq, authorization: Optional[str] = Header(default=
     digits = int(sym_info.digits)
     vol_step = float(sym_info.volume_step or 0.01)
     vol_min = float(sym_info.volume_min or 0.01)
-    close_vol = float(pos.volume) if req.pct >= 99 else max(vol_min, round(round((float(pos.volume) * req.pct / 100.0) / vol_step) * vol_step, 2))
+    close_vol = (
+        float(pos.volume)
+        if req.pct >= 99
+        else max(vol_min, round(round((float(pos.volume) * req.pct / 100.0) / vol_step) * vol_step, 2))
+    )
     close_vol = min(float(pos.volume), close_vol)
 
     is_buy_pos = pos.type == mt5.POSITION_TYPE_BUY
@@ -378,16 +367,16 @@ def close_position(req: CloseReq, authorization: Optional[str] = Header(default=
 
     res = mt5.order_send({
         "action": mt5.TRADE_ACTION_DEAL,
-        "symbol": pos.symbol,
+        "symbol": str(pos.symbol),
         "volume": close_vol,
         "type": close_type,
         "position": int(pos.ticket),
         "price": round(price, digits),
         "deviation": 30,
-        "magic": pos.magic,
+        "magic": int(pos.magic),
         "comment": "GoldPortal Close",
         "type_time": mt5.ORDER_TIME_GTC,
-        "type_filling": pick_filling_mode(sym_info),
+        "type_filling": pick_filling_mode(mt5, sym_info),
     })
     if res is None or res.retcode != mt5.TRADE_RETCODE_DONE:
         code = res.retcode if res else -1
@@ -400,12 +389,11 @@ def close_position(req: CloseReq, authorization: Optional[str] = Header(default=
 @app.get("/history")
 def history(days: int = 14, authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
-    if not ensure_connected():
-        raise HTTPException(status_code=503, detail="MT5 terminal not connected")
+    mt5 = ensure_connected()
 
     now = datetime.now(timezone.utc) + timedelta(hours=2)
     start = now - timedelta(days=max(1, min(90, days)))
-    deals = mt5.history_deals_get(start, now) or []
+    deals = mt5.history_deals_get(int(start.timestamp()), int(now.timestamp())) or []
 
     grouped = {}
     for d in deals:
@@ -414,7 +402,7 @@ def history(days: int = 14, authorization: Optional[str] = Header(default=None))
             continue
         g = grouped.setdefault(pos_id, {
             "positionId": pos_id,
-            "symbol": d.symbol,
+            "symbol": str(d.symbol),
             "entrySide": None,
             "entryQty": 0.0,
             "entryNotional": 0.0,
@@ -434,7 +422,7 @@ def history(days: int = 14, authorization: Optional[str] = Header(default=None))
         g["profit"] += float(d.profit or 0.0)
         g["lastDealId"] = int(d.ticket)
         if d.comment and not g["comment"]:
-            g["comment"] = d.comment
+            g["comment"] = str(d.comment)
 
         if d.entry == mt5.DEAL_ENTRY_IN:
             g["entrySide"] = "BUY" if d.type == mt5.DEAL_TYPE_BUY else "SELL"
