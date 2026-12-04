@@ -165,13 +165,20 @@ def debug_info():
 
 @app.get("/test-mt5")
 def test_mt5():
-    out = subprocess.getoutput(
-        "timeout 6 su -s /bin/bash abc -c "
-        "'WINEPREFIX=/config/.wine DISPLAY=:1 WINEESYNC=0 WINEDLLOVERRIDES=\"mscoree,mshtml=\" "
-        "wine \"C:\\Program Files\\MetaTrader 5\\terminal64.exe\" /portable' 2>&1 | tail -n 50"
+    sys_info = subprocess.getoutput(
+        "ulimit -n; df -h /config /dev/shm; free -m; "
+        "ls -la '/config/.wine/drive_c/Program Files/MetaTrader 5/' | head -n 25"
     )
-    logs_after = subprocess.getoutput("find /config/.wine -iname '*.log' -o -iname '*.txt' 2>&1 | head -n 30")
-    return {"out": out, "files": logs_after}
+    out = subprocess.getoutput(
+        "su -s /bin/bash abc -c 'pkill -9 -f terminal64.exe 2>/dev/null; sleep 1; "
+        "ulimit -n 4096; WINEPREFIX=/config/.wine DISPLAY=:1 WINEESYNC=0 WINEFSYNC=0 "
+        "WINEDEBUG=+err,+seh WINEDLLOVERRIDES=\"mscoree,mshtml=\" "
+        "timeout 6 wine \"C:\\Program Files\\MetaTrader 5\\terminal64.exe\" /portable' 2>&1 | tail -n 60"
+    )
+    logs_after = subprocess.getoutput(
+        "find '/config/.wine/drive_c/Program Files/MetaTrader 5' /config/.wine/drive_c/users/abc/AppData/Roaming/MetaQuotes -maxdepth 4 2>&1 | head -n 50"
+    )
+    return {"sys": sys_info, "out": out, "files": logs_after}
 
 
 @app.post("/connect")
