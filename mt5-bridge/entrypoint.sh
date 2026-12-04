@@ -34,4 +34,4 @@ find_mt5_exe() {
 ) &
 
 echo "[mt5-bridge] Starting FastAPI MT5 bridge on port 8000..."
-exec WINEDLLOVERRIDES="mscoree,mshtml=" wine python -m uvicorn server:app --host 0.0.0.0 --port 8000
+exec env WINEDLLOVERRIDES="mscoree,mshtml=" wine python -m uvicorn server:app --host 0.0.0.0 --port 8000
