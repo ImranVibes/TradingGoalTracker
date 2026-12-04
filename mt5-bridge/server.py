@@ -169,15 +169,35 @@ def debug_info():
 @app.get("/test-mt5")
 def test_mt5():
     mt5, conn = get_mt5(reconnect=True)
-    ok = mt5.initialize(path=r"C:\Program Files\MetaTrader 5\terminal64.exe", timeout=15000)
-    err = mt5.last_error() if not ok else None
-    info = str(mt5.terminal_info()) if ok else None
-    wins = subprocess.getoutput("DISPLAY=:1 xwininfo -root -tree 2>&1 | grep '\"' | tail -n 15")
-    logs = subprocess.getoutput(
-        "python3 -c \"import glob; files=sorted(glob.glob('/config/.wine/drive_c/Program Files/MetaTrader 5/**/*.[lL][oO][gG]', recursive=True) + glob.glob('/config/.wine/drive_c/users/abc/AppData/Roaming/MetaQuotes/**/*.[lL][oO][gG]', recursive=True)); "
-        "print('\\n---\\n'.join(f + ':\\n' + open(f,'rb').read().decode('utf-16-le', errors='ignore')[-2000:] for f in files[-4:]))\" 2>&1"
+    # 1. Close any blocking modal dialogs (e.g. Welcome to LiveUpdate / Open an Account) via Win32
+    closed = conn.eval("""
+(lambda: (
+    __import__('ctypes').windll.user32.EnumWindows(
+        __import__('ctypes').WINFUNCTYPE(__import__('ctypes').c_bool, __import__('ctypes').c_void_p, __import__('ctypes').c_void_p)(
+            lambda h, l: (
+                (lambda buf: (
+                    __import__('ctypes').windll.user32.GetWindowTextW(h, buf, 256),
+                    __import__('ctypes').windll.user32.PostMessageW(h, 0x0010, 0, 0) if ('LiveUpdate' in buf.value or buf.value == '') and __import__('ctypes').windll.user32.IsWindowVisible(h) else None,
+                    True
+                )[2])(__import__('ctypes').create_unicode_buffer(256))
+            )
+        ), 0
     )
-    return {"ok": ok, "err": str(err), "info": info, "wins": wins, "logs": logs}
+))()
+""")
+    time.sleep(1.0)
+    ok1 = mt5.initialize(path=r"C:\Program Files\MetaTrader 5\terminal64.exe", timeout=15000)
+    err1 = str(mt5.last_error()) if not ok1 else None
+    if ok1:
+        return {"step": "existing", "ok": True, "info": str(mt5.terminal_info())}
+
+    # 2. Kill terminal64.exe and let mt5.initialize() launch it directly
+    subprocess.run(["pkill", "-9", "-u", "abc", "-f", "terminal64.exe"], check=False)
+    time.sleep(2.0)
+    ok2 = mt5.initialize(path=r"C:\Program Files\MetaTrader 5\terminal64.exe", timeout=35000)
+    err2 = str(mt5.last_error()) if not ok2 else None
+    info2 = str(mt5.terminal_info()) if ok2 else None
+    return {"ok1": ok1, "err1": err1, "ok2": ok2, "err2": err2, "info2": info2}
 
 
 @app.post("/connect")
