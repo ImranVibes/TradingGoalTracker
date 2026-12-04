@@ -1,4 +1,6 @@
 import os
+import subprocess
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -163,34 +165,21 @@ class CloseReq(BaseModel):
 
 @app.get("/health")
 def health():
-    if _mt5_client is None:
-        return {
-            "ok": True,
-            "rpycConnected": False,
-            "initialized": False,
-            "connected": False,
-            "login": STATE["login"],
-            "server": STATE["server"],
-        }
-    try:
-        term = _mt5_client.terminal_info()
-        acc = _mt5_client.account_info()
-        return {
-            "ok": True,
-            "rpycConnected": True,
-            "initialized": term is not None,
-            "connected": bool(term and term.connected and acc is not None),
-            "login": acc.login if acc else None,
-            "server": acc.server if acc else None,
-        }
-    except Exception as exc:
-        return {
-            "ok": True,
-            "rpycConnected": False,
-            "initialized": False,
-            "connected": False,
-            "error": str(exc),
-        }
+    return {
+        "ok": True,
+        "rpycConnected": _mt5_client is not None,
+        "initialized": _mt5_client is not None and STATE["login"] is not None,
+        "connected": STATE["login"] is not None,
+        "login": STATE["login"],
+        "server": STATE["server"],
+    }
+
+
+@app.get("/debug")
+def debug_info():
+    ps_out = subprocess.getoutput("ps aux | grep -i -E 'terminal64|wine|python|rpyc' | head -n 25")
+    ls_out = subprocess.getoutput("ls -la '/config/.wine/drive_c/Program Files/MetaTrader 5' 2>&1")
+    return {"ps": ps_out, "ls": ls_out}
 
 
 @app.post("/connect")
