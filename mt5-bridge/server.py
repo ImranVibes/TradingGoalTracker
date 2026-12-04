@@ -129,29 +129,40 @@ def ensure_bridge_ea_compiled(term_dir: str):
     shutil.copyfile("/app/BridgeEA.mq5", dst_mq5)
     shutil.chown(dst_mq5, user="abc", group="abc")
 
-    win_mq5 = dst_mq5.replace("/config/.wine/drive_c", "C:").replace("/", "\\")
-    win_editor = os.path.join(term_dir, "MetaEditor64.exe").replace("/config/.wine/drive_c", "C:").replace("/", "\\")
+    # Compile at C:\BridgeEA.mq5 (zero spaces in path avoids Wine/MetaEditor64 CLI quoting quirks)
+    c_mq5 = "/config/.wine/drive_c/BridgeEA.mq5"
+    c_ex5 = "/config/.wine/drive_c/BridgeEA.ex5"
+    c_log = "/config/.wine/drive_c/BridgeEA.log"
+    for p in (c_ex5, c_log):
+        if os.path.isfile(p):
+            os.remove(p)
+    shutil.copyfile("/app/BridgeEA.mq5", c_mq5)
+    shutil.chown(c_mq5, user="abc", group="abc")
 
+    win_editor = os.path.join(term_dir, "MetaEditor64.exe").replace("/config/.wine/drive_c", "C:").replace("/", "\\")
     res = subprocess.run(
         [
             "su", "-s", "/bin/bash", "abc", "-c",
             f'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" '
-            f'timeout 30 wine "{win_editor}" /portable /compile:"{win_mq5}" /log'
+            f'timeout 30 wine "{win_editor}" /compile:C:\\\\BridgeEA.mq5 /log:C:\\\\BridgeEA.log'
         ],
         capture_output=True,
         text=True,
         check=False,
     )
-    if not os.path.isfile(dst_ex5):
-        log_path = os.path.join(experts_dir, "BridgeEA.log")
-        log_txt = ""
-        if os.path.isfile(log_path):
-            with open(log_path, "rb") as lf:
-                log_txt = lf.read().decode("utf-16-le", errors="ignore")[-1500:]
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to compile BridgeEA.mq5 into BridgeEA.ex5 | rc={res.returncode} | log={log_txt} | err={res.stderr[-400:]}",
-        )
+    if os.path.isfile(c_ex5):
+        shutil.copyfile(c_ex5, dst_ex5)
+        shutil.chown(dst_ex5, user="abc", group="abc")
+        return
+
+    log_txt = ""
+    if os.path.isfile(c_log):
+        with open(c_log, "rb") as lf:
+            log_txt = lf.read().decode("utf-16-le", errors="ignore")[-1500:]
+    raise HTTPException(
+        status_code=500,
+        detail=f"Failed to compile BridgeEA.mq5 into BridgeEA.ex5 | rc={res.returncode} | log={log_txt} | err={res.stderr[-400:]}",
+    )
 
 
 class ConnectReq(BaseModel):
