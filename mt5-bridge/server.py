@@ -169,11 +169,11 @@ def test_mt5():
     time.sleep(0.5)
     out = subprocess.getoutput(
         "su -s /bin/bash abc -c 'WINEPREFIX=/config/.wine DISPLAY=:1 "
-        "WINEDEBUG=+err,+seh,+loaddll WINEDLLOVERRIDES=\"mscoree,mshtml=\" "
-        "timeout 5 wine \"C:\\Program Files\\MetaTrader 5\\terminal64.exe\"' 2>&1 | tail -n 60"
+        "WINEDEBUG=+relay,+msgbox WINEDLLOVERRIDES=\"mscoree,mshtml=\" "
+        "timeout 5 wine \"C:\\Program Files\\MetaTrader 5\\terminal64.exe\"' 2>&1 "
+        "| grep -i -E 'MessageBox|NtRaiseHardError|DialogBox|Fatal|debugger|cannot|error' | head -n 50"
     )
-    apts = subprocess.getoutput("apt-cache madison winehq-stable winehq-staging | head -n 15")
-    return {"out": out, "apts": apts}
+    return {"out": out}
 
 
 @app.post("/connect")

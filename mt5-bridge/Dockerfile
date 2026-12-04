@@ -2,13 +2,6 @@ FROM gmag11/metatrader5_vnc:latest
 
 USER root
 
-# Upgrade WineHQ to latest stable (fixes NtRaiseHardError 0x50000018 on modern MT5 builds)
-RUN mkdir -pm755 /etc/apt/keyrings && \
-    curl -fsSL https://dl.winehq.org/wine-builds/winehq.key -o /etc/apt/keyrings/winehq-archive.key && \
-    apt-get update && \
-    apt-get install -y --install-recommends -o Dpkg::Options::="--force-overwrite" winehq-stable && \
-    apt-get clean && rm -rf /var/lib/apt/lists/*
-
 # Pre-install mt5linux==0.1.9 (no-deps) + FastAPI bridge deps for Linux Python
 RUN pip3 install --no-cache-dir --break-system-packages --no-deps "mt5linux==0.1.9" && \
     pip3 install --no-cache-dir --break-system-packages rpyc numpy fastapi uvicorn pydantic
