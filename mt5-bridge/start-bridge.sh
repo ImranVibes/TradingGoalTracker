@@ -20,7 +20,7 @@ set -e
       wine "C:\Python311\python.exe" -m pip install --no-cache-dir "numpy==1.26.4" MetaTrader5 rpyc
     fi
     echo "[mt5-bridge] Starting 64-bit Wine Python RPyC server on port 8002..."
-    exec wine "C:\Python311\python.exe" -m rpyc.utils.classic_server --host 0.0.0.0 --port 8002
+    exec wine "C:\Python311\python.exe" -c "from rpyc.utils.server import ThreadedServer; from rpyc.core import SlaveService; ThreadedServer(SlaveService, hostname='0.0.0.0', port=8002, protocol_config={'allow_public_attrs': True, 'allow_all_attrs': True}).start()"
   ' >> /tmp/winpy64.log 2>&1
 ) &
 
