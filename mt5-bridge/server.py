@@ -15,14 +15,17 @@ BRIDGE_TOKEN = os.environ.get("MT5_BRIDGE_TOKEN", "").strip()
 def resolve_mt5_path() -> str:
     env_path = os.environ.get("MT5_TERMINAL_EXE", "").strip()
     if env_path and os.path.exists(env_path):
-        # Convert Linux /root/.wine/drive_c/... to Windows C:\...
         if env_path.startswith("/root/.wine/drive_c/"):
             return "C:\\" + env_path[len("/root/.wine/drive_c/"):].replace("/", "\\")
         return env_path
-    for folder in ["FP Markets MetaTrader 5", "MetaTrader 5", "Fusion Markets MetaTrader 5"]:
-        candidate = f"/root/.wine/drive_c/Program Files/{folder}/terminal64.exe"
-        if os.path.exists(candidate):
-            return f"C:\\Program Files\\{folder}\\terminal64.exe"
+    for root_dir in ["/root/.wine/drive_c/Program Files", "/root/.wine/drive_c/Program Files (x86)"]:
+        if not os.path.isdir(root_dir):
+            continue
+        for dirpath, _, filenames in os.walk(root_dir):
+            for fn in filenames:
+                if fn.lower() == "terminal64.exe":
+                    full = os.path.join(dirpath, fn)
+                    return "C:\\" + full[len("/root/.wine/drive_c/"):].replace("/", "\\")
     return r"C:\Program Files\MetaTrader 5\terminal64.exe"
 
 

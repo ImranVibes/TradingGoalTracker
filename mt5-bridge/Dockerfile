@@ -44,22 +44,8 @@ RUN wine python -m pip install --no-cache-dir --upgrade pip && \
     wine python -m pip install --no-cache-dir "numpy==1.26.4" MetaTrader5 fastapi uvicorn pydantic && \
     wineserver -w
 
-# Download and install official FP Markets MetaTrader 5 terminal during image build
-RUN wget -q https://download.mql5.com/cdn/web/first.prudential.markets/mt5/fpmarkets5setup.exe -O /app/mt5setup.exe && \
-    Xvfb :99 -screen 0 1024x768x16 -ac & \
-    XVFB_PID=$!; \
-    sleep 2; \
-    wine /app/mt5setup.exe /auto & \
-    for i in $(seq 1 90); do \
-      if find "/root/.wine/drive_c/Program Files" -maxdepth 3 -iname "terminal64.exe" 2>/dev/null | grep -q .; then \
-        echo "MT5 installed during build"; \
-        break; \
-      fi; \
-      sleep 2; \
-    done; \
-    sleep 5; \
-    wineserver -k || true; \
-    kill $XVFB_PID || true
+# Download official FP Markets MetaTrader 5 installer (includes FPMarketsLtd-Demo2 & Live servers)
+RUN wget -q https://download.mql5.com/cdn/web/first.prudential.markets/mt5/fpmarkets5setup.exe -O /app/mt5setup.exe
 
 COPY server.py /app/server.py
 COPY entrypoint.sh /app/entrypoint.sh
