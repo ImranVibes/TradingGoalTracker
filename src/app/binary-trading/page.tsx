@@ -1,8 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useCallback } from "react";
-import { Navbar } from "@/components/layout/Navbar";
-import { Sidebar } from "@/components/layout/Sidebar";
+import Link from "next/link";
 import { BinaryLiveChart } from "@/components/binary/BinaryLiveChart";
 import { BinaryMarketPickerModal } from "@/components/binary/BinaryMarketPickerModal";
 import { BinaryStrategyAnalytics } from "@/components/binary/BinaryStrategyAnalytics";
@@ -11,6 +10,7 @@ import {
   Activity,
   AlertTriangle,
   ArrowDownRight,
+  ArrowLeft,
   ArrowUpRight,
   Award,
   CheckCircle2,
@@ -393,47 +393,60 @@ export default function BinaryTradingPage() {
     : aiState.replace("_", " ");
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#07090E] text-slate-100">
-      <Navbar
-        onOpenTradeModal={() => {}}
-        onOpenCashflowModal={() => {}}
-        onOpenGoalModal={() => {}}
-        onRefresh={() => fetchStatus(false)}
+    <div className="min-h-screen relative overflow-x-hidden bg-[#07090E] text-slate-100">
+      {/* Cyber-AI Neural Grid & Ambient Glow */}
+      <div
+        className="pointer-events-none fixed inset-0 opacity-25"
+        style={{
+          backgroundImage:
+            "linear-gradient(to right, rgba(0, 240, 255, 0.06) 1px, transparent 1px), linear-gradient(to bottom, rgba(0, 240, 255, 0.06) 1px, transparent 1px)",
+          backgroundSize: "42px 42px",
+        }}
       />
+      <div className="pointer-events-none fixed -top-40 left-1/4 w-[520px] h-[520px] rounded-full bg-[#00F0FF]/10 blur-[140px]" />
+      <div className="pointer-events-none fixed -bottom-40 right-1/4 w-[480px] h-[480px] rounded-full bg-[#10B981]/10 blur-[140px]" />
 
-      <div className="flex-1 flex">
-        <Sidebar />
+      <main className="relative z-10 p-4 sm:p-6 max-w-[1640px] mx-auto w-full space-y-5">
+        {toast && (
+          <div
+            className={`fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl border backdrop-blur-xl shadow-2xl flex items-center gap-2 text-xs font-medium ${
+              toast.type === "success"
+                ? "bg-emerald-950/90 border-emerald-500/40 text-emerald-200"
+                : "bg-rose-950/90 border-rose-500/40 text-rose-200"
+            }`}
+          >
+            {toast.type === "success" ? (
+              <CheckCircle2 className="w-4 h-4 text-[#10B981]" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-[#EF4444]" />
+            )}
+            <span>{toast.text}</span>
+          </div>
+        )}
 
-        <main className="flex-1 p-4 sm:p-6 max-w-[1600px] mx-auto w-full space-y-5">
-          {toast && (
-            <div
-              className={`fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl border backdrop-blur-xl shadow-2xl flex items-center gap-2 text-xs font-medium ${
-                toast.type === "success"
-                  ? "bg-emerald-950/90 border-emerald-500/40 text-emerald-200"
-                  : "bg-rose-950/90 border-rose-500/40 text-rose-200"
-              }`}
-            >
-              {toast.type === "success" ? (
-                <CheckCircle2 className="w-4 h-4 text-[#10B981]" />
-              ) : (
-                <AlertTriangle className="w-4 h-4 text-[#EF4444]" />
-              )}
-              <span>{toast.text}</span>
-            </div>
+        {/* AI CORE STATUS HEADER (Standalone with Back Button) */}
+        <header className="relative overflow-hidden bg-[#0D111A]/95 border border-[rgba(56,189,248,0.22)] rounded-2xl p-4 sm:p-5 backdrop-blur-xl shadow-[0_0_50px_rgba(0,240,255,0.08)] flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+          {config?.autoTradeEnabled && (
+            <div className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-transparent via-[#00F0FF] to-transparent animate-pulse" />
           )}
-
-          {/* AI CORE STATUS HEADER */}
-          <header className="bg-[#0D111A]/95 border border-[rgba(56,189,248,0.18)] rounded-2xl p-4 sm:p-5 backdrop-blur-xl shadow-[0_0_40px_rgba(0,240,255,0.05)] flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-            <div className="flex items-center gap-3.5">
-              <div className="relative w-11 h-11 rounded-2xl bg-[#07090E] border border-[#00F0FF]/40 flex items-center justify-center shadow-[0_0_20px_rgba(0,240,255,0.2)]">
-                <Cpu className="w-5 h-5 text-[#00F0FF]" />
-                {config?.autoTradeEnabled && (
-                  <span className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-[#10B981] animate-ping" />
-                )}
-                {config?.autoTradeEnabled && (
-                  <span className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-[#10B981]" />
-                )}
-              </div>
+          <div className="flex items-center gap-3.5">
+            <Link
+              href="/"
+              className="px-3 py-2 rounded-xl bg-[#07090E] border border-cyan-500/25 hover:border-[#00F0FF] text-slate-300 hover:text-[#00F0FF] text-xs font-mono font-semibold flex items-center gap-1.5 transition-all shrink-0"
+              title="Back to Trading Journal"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Back
+            </Link>
+            <div className="relative w-11 h-11 rounded-2xl bg-[#07090E] border border-[#00F0FF]/45 flex items-center justify-center shadow-[0_0_25px_rgba(0,240,255,0.25)] shrink-0">
+              <Cpu className={`w-5 h-5 text-[#00F0FF] ${config?.autoTradeEnabled ? "animate-pulse" : ""}`} />
+              {config?.autoTradeEnabled && (
+                <span className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-[#10B981] animate-ping" />
+              )}
+              {config?.autoTradeEnabled && (
+                <span className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-[#10B981]" />
+              )}
+            </div>
               <div>
                 <div className="flex flex-wrap items-center gap-2">
                   <h1 className="text-lg sm:text-xl font-bold tracking-tight text-white">
@@ -1012,6 +1025,9 @@ export default function BinaryTradingPage() {
                       onChange={(e) => setAppIdIn(e.target.value)}
                       className="w-full bg-[#0D111A] border border-white/15 rounded-xl px-3 py-2 text-xs font-mono text-white"
                     />
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      If using a <code className="text-cyan-400">pat_...</code> token from API Management, register a free App ID at <span className="text-slate-300">developers.deriv.com</span> (Dashboard → Create App → PAT).
+                    </p>
                   </div>
 
                   {/* Demo Token */}
@@ -1417,7 +1433,6 @@ export default function BinaryTradingPage() {
             </div>
           )}
         </main>
-      </div>
 
       {/* Multi-Market & Timeframe Matrix Modal */}
       <BinaryMarketPickerModal

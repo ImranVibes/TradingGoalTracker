@@ -1,6 +1,7 @@
 import WebSocket from "ws";
 
 export const DEFAULT_DERIV_APP_ID = "1089";
+export const DERIV_OPTIONS_REST_BASE = "https://api.derivws.com/trading/v1/options";
 export const DERIV_OPTIONS_PUBLIC_WS = "wss://api.derivws.com/trading/v1/options/ws/public";
 export const DERIV_WS_BASE = "wss://ws.derivws.com/websockets/v3";
 
@@ -238,20 +239,98 @@ async function publicOptionsRpc<T = any>(
 }
 
 // ============================================================================
-// Authenticated WS RPC (for authorize, buy, proposal_open_contract)
+// Authenticated REST-to-OTP & WS RPC (supports modern pat_ tokens + legacy)
 // ============================================================================
 function sanitizeAppId(appId?: string): string {
-  const cleaned = (appId || "").trim().replace(/[^0-9]/g, "");
+  const cleaned = (appId || "").trim().replace(/[^a-zA-Z0-9_-]/g, "");
   return cleaned.length > 0 ? cleaned : DEFAULT_DERIV_APP_ID;
+}
+
+async function getDerivOtpWsUrl(
+  appId: string | undefined,
+  apiToken: string,
+  accountTypeHint?: "demo" | "real"
+): Promise<{ wsUrl: string; account: DerivAccountInfo }> {
+  const safeAppId = sanitizeAppId(appId);
+  const headers = {
+    Authorization: `Bearer ${apiToken.trim()}`,
+    "Deriv-App-ID": safeAppId,
+    "Content-Type": "application/json",
+  };
+
+  const accRes = await fetch(`${DERIV_OPTIONS_REST_BASE}/accounts`, { headers });
+  const accText = await accRes.text();
+
+  if (!accRes.ok) {
+    if (accText.includes("Invalid application")) {
+      throw new Error(
+        `App ID "${safeAppId}" is not registered for PAT tokens. Register a free PAT App ID at developers.deriv.com (Dashboard -> Create App -> PAT) and paste that App ID.`
+      );
+    }
+    throw new Error(`Deriv auth failed (${accRes.status}): ${accText || accRes.statusText}`);
+  }
+
+  const accJson = JSON.parse(accText);
+  const accounts: any[] = Array.isArray(accJson)
+    ? accJson
+    : Array.isArray(accJson?.data)
+    ? accJson.data
+    : Array.isArray(accJson?.accounts)
+    ? accJson.accounts
+    : [];
+
+  if (accounts.length === 0) {
+    throw new Error("No Deriv options accounts found for this PAT token");
+  }
+
+  const chosen =
+    (accountTypeHint === "demo"
+      ? accounts.find((a) => a.account_type === "demo" || a.is_virtual || String(a.account_id || a.id || "").startsWith("VRTC"))
+      : accountTypeHint === "real"
+      ? accounts.find((a) => a.account_type === "real" || (!a.is_virtual && !String(a.account_id || a.id || "").startsWith("VRTC")))
+      : null) || accounts[0];
+
+  const accountId = String(chosen.account_id || chosen.id || chosen.loginid || "");
+  const isVirtual = Boolean(
+    chosen.account_type === "demo" || chosen.is_virtual || accountId.startsWith("VRTC")
+  );
+
+  const otpRes = await fetch(`${DERIV_OPTIONS_REST_BASE}/accounts/${encodeURIComponent(accountId)}/otp`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({}),
+  });
+  const otpText = await otpRes.text();
+  if (!otpRes.ok) {
+    throw new Error(`Deriv OTP failed (${otpRes.status}): ${otpText || otpRes.statusText}`);
+  }
+
+  const otpJson = JSON.parse(otpText);
+  const otp = otpJson?.otp || otpJson?.data?.otp;
+  const wsUrl =
+    otpJson?.url ||
+    otpJson?.ws_url ||
+    `wss://api.derivws.com/trading/v1/options/ws/${isVirtual ? "demo" : "real"}?otp=${encodeURIComponent(otp)}`;
+
+  return {
+    wsUrl,
+    account: {
+      loginid: accountId,
+      balance: Number(chosen.balance ?? 0),
+      currency: String(chosen.currency || "USD"),
+      isVirtual,
+    },
+  };
 }
 
 async function derivAuthRpc<T = any>(
   appId: string | undefined,
   requests: Array<Record<string, any>>,
-  timeoutMs = 15000
+  timeoutMs = 15000,
+  overrideWsUrl?: string
 ): Promise<T[]> {
   const safeAppId = sanitizeAppId(appId);
-  const url = `${DERIV_WS_BASE}?app_id=${encodeURIComponent(safeAppId)}`;
+  const url = overrideWsUrl || `${DERIV_WS_BASE}?app_id=${encodeURIComponent(safeAppId)}`;
 
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
@@ -414,11 +493,16 @@ export async function fetchDerivCandles(
 
 export async function verifyDerivCredentials(
   appId: string | undefined,
-  apiToken: string
+  apiToken: string,
+  accountTypeHint?: "demo" | "real"
 ): Promise<DerivAccountInfo> {
   const token = (apiToken || "").trim();
   if (!token) {
     throw new Error("Deriv API token is required");
+  }
+  if (token.startsWith("pat_")) {
+    const { account } = await getDerivOtpWsUrl(appId, token, accountTypeHint);
+    return account;
   }
   const [authRes] = await derivAuthRpc<any>(appId, [{ authorize: token }]);
   const auth = authRes?.authorize;
@@ -444,6 +528,7 @@ export async function buyDerivContract(
     stakeUsd: number;
     durationMinutes: number;
     currency?: string;
+    accountTypeHint?: "demo" | "real";
   }
 ): Promise<{ account: DerivAccountInfo; buy: DerivBuyResult }> {
   const token = (apiToken || "").trim();
@@ -454,46 +539,66 @@ export async function buyDerivContract(
   const duration = Math.min(Math.max(Math.round(params.durationMinutes), 1), 300);
   const amount = Math.max(0.35, Number(params.stakeUsd.toFixed(2)));
 
-  const [authRes, propRes] = await derivAuthRpc<any>(appId, [
-    { authorize: token },
-    {
-      proposal: 1,
-      amount,
-      basis: "stake",
-      contract_type: params.direction,
-      currency: params.currency || "USD",
-      duration,
-      duration_unit: "m",
-      symbol: params.symbol,
-    },
-  ]);
-
-  const auth = authRes?.authorize;
-  const proposal = propRes?.proposal;
-  if (!auth?.loginid || !proposal?.id) {
-    throw new Error("Failed to authorize or price Deriv contract");
+  let overrideUrl: string | undefined;
+  let otpAccount: DerivAccountInfo | null = null;
+  if (token.startsWith("pat_")) {
+    const otpRes = await getDerivOtpWsUrl(appId, token, params.accountTypeHint);
+    overrideUrl = otpRes.wsUrl;
+    otpAccount = otpRes.account;
   }
 
-  const [, buyRes] = await derivAuthRpc<any>(appId, [
-    { authorize: token },
-    {
-      buy: proposal.id,
-      price: Number(proposal.ask_price ?? amount) * 1.05,
-    },
-  ]);
+  const proposalReq = {
+    proposal: 1,
+    amount,
+    basis: "stake",
+    contract_type: params.direction,
+    currency: params.currency || otpAccount?.currency || "USD",
+    duration,
+    duration_unit: "m",
+    symbol: params.symbol,
+  };
 
-  const b = buyRes?.buy;
+  let auth: any = otpAccount;
+  let proposal: any;
+
+  if (overrideUrl) {
+    const [propRes] = await derivAuthRpc<any>(appId, [proposalReq], 15000, overrideUrl);
+    proposal = propRes?.proposal;
+  } else {
+    const [authRes, propRes] = await derivAuthRpc<any>(appId, [{ authorize: token }, proposalReq]);
+    auth = authRes?.authorize;
+    proposal = propRes?.proposal;
+  }
+
+  if (!proposal?.id) {
+    throw new Error("Failed to price Deriv contract");
+  }
+
+  const buyReq = {
+    buy: proposal.id,
+    price: Number(proposal.ask_price ?? amount) * 1.05,
+  };
+
+  let b: any;
+  if (overrideUrl) {
+    const [buyRes] = await derivAuthRpc<any>(appId, [buyReq], 15000, overrideUrl);
+    b = buyRes?.buy;
+  } else {
+    const [, buyRes] = await derivAuthRpc<any>(appId, [{ authorize: token }, buyReq]);
+    b = buyRes?.buy;
+  }
+
   if (!b?.contract_id) {
     throw new Error("Deriv buy order did not return a contract_id");
   }
 
   return {
     account: {
-      loginid: String(auth.loginid),
-      balance: Number(b.balance_after ?? auth.balance ?? 0),
-      currency: String(auth.currency || "USD"),
-      isVirtual: Boolean(auth.is_virtual),
-      fullname: auth.fullname ? String(auth.fullname) : undefined,
+      loginid: String(auth?.loginid || ""),
+      balance: Number(b.balance_after ?? auth?.balance ?? 0),
+      currency: String(auth?.currency || "USD"),
+      isVirtual: Boolean(auth?.isVirtual ?? auth?.is_virtual),
+      fullname: auth?.fullname ? String(auth.fullname) : undefined,
     },
     buy: {
       contractId: Number(b.contract_id),
@@ -511,20 +616,24 @@ export async function buyDerivContract(
 export async function fetchDerivContractStatus(
   appId: string | undefined,
   apiToken: string,
-  contractId: number
+  contractId: number,
+  accountTypeHint?: "demo" | "real"
 ): Promise<DerivContractStatus> {
   const token = (apiToken || "").trim();
   if (!token) {
     throw new Error("Deriv API token is required");
   }
 
-  const [, pocRes] = await derivAuthRpc<any>(appId, [
-    { authorize: token },
-    {
-      proposal_open_contract: 1,
-      contract_id: contractId,
-    },
-  ]);
+  let pocRes: any;
+  if (token.startsWith("pat_")) {
+    const { wsUrl } = await getDerivOtpWsUrl(appId, token, accountTypeHint);
+    [pocRes] = await derivAuthRpc<any>(appId, [{ proposal_open_contract: 1, contract_id: contractId }], 15000, wsUrl);
+  } else {
+    [, pocRes] = await derivAuthRpc<any>(appId, [
+      { authorize: token },
+      { proposal_open_contract: 1, contract_id: contractId },
+    ]);
+  }
 
   const c = pocRes?.proposal_open_contract;
   if (!c) {
