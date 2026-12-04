@@ -2,8 +2,9 @@ FROM gmag11/metatrader5_vnc:latest
 
 USER root
 
-# Pre-install mt5linux==0.1.9 (compatible with Python 3.11) + FastAPI bridge deps
-RUN pip3 install --no-cache-dir --break-system-packages "mt5linux==0.1.9" fastapi uvicorn pydantic
+# Pre-install mt5linux==0.1.9 (no-deps for Python 3.11) + FastAPI bridge deps
+RUN pip3 install --no-cache-dir --break-system-packages --no-deps "mt5linux==0.1.9" && \
+    pip3 install --no-cache-dir --break-system-packages rpyc numpy fastapi uvicorn pydantic
 
 WORKDIR /app
 COPY server.py /app/server.py
