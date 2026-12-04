@@ -193,13 +193,13 @@ def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)
                     f"NewsEnable=0\n"
                 )
             # Restart terminal64.exe with /config:C:\mt5_autologin.ini so it logs in headlessly
-            subprocess.run(["pkill", "-u", "abc", "-f", "terminal64.exe"], check=False)
+            subprocess.run(["pkill", "-9", "-u", "abc", "-f", "terminal64.exe"], check=False)
             time.sleep(1.5)
             subprocess.Popen(
                 [
                     "su", "-s", "/bin/bash", "abc", "-c",
                     'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" '
-                    'wine "C:\\Program Files\\MetaTrader 5\\terminal64.exe" /config:C:/mt5_autologin.ini'
+                    'wine "C:\\Program Files\\MetaTrader 5\\terminal64.exe" /config:C:\\mt5_autologin.ini'
                 ],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
