@@ -165,18 +165,8 @@ def debug_info():
 
 @app.get("/test-mt5")
 def test_mt5():
-    subprocess.run(["pkill", "-9", "-f", "terminal64.exe"], check=False)
-    time.sleep(1.0)
-    out = subprocess.getoutput(
-        "su -s /bin/bash abc -c 'WINEPREFIX=/config/.wine DISPLAY=:1 WINEESYNC=0 WINEFSYNC=0 "
-        "WINEDEBUG=+err,+seh WINEDLLOVERRIDES=\"mscoree,mshtml=\" "
-        "timeout 8 wine \"C:\\Program Files\\MetaTrader 5\\terminal64.exe\" /portable' 2>&1 | tail -n 80"
-    )
-    xwin = subprocess.getoutput("DISPLAY=:1 xwininfo -root -tree 2>&1 | head -n 30")
-    logs_after = subprocess.getoutput(
-        "find '/config/.wine/drive_c/Program Files/MetaTrader 5' /config/.wine/drive_c/users/abc/AppData/Roaming/MetaQuotes -iname '*.log' 2>&1 | head -n 30"
-    )
-    return {"out": out, "xwin": xwin, "logs": logs_after}
+    ver = subprocess.getoutput("wine --version; apt-get update -qq >/dev/null 2>&1; apt-cache madison winehq-stable | head -n 15")
+    return {"ver": ver}
 
 
 @app.post("/connect")
