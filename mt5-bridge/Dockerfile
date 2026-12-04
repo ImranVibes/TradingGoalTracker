@@ -15,6 +15,7 @@ RUN mkdir -p /opt/winpy64 && \
     curl -fsSL https://bootstrap.pypa.io/get-pip.py -o /opt/winpy64/get-pip.py
 
 WORKDIR /app
+COPY rpyc_srv.py /opt/winpy64/rpyc_srv.py
 COPY server.py /app/server.py
 COPY start-bridge.sh /app/start-bridge.sh
 RUN chmod +x /app/start-bridge.sh
