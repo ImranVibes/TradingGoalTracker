@@ -6,17 +6,16 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import FastAPI, Header, HTTPException
-from mt5linux import MetaTrader5
 from pydantic import BaseModel
 import rpyc
 
-app = FastAPI(title="MT5 Headless Bridge", version="2.0.0")
+app = FastAPI(title="MT5 Headless Bridge", version="2.1.0")
 
 BRIDGE_TOKEN = os.environ.get("MT5_BRIDGE_TOKEN", "").strip()
 MT5_HOST = os.environ.get("MT5_HOST", "127.0.0.1").strip()
 MT5_PORT = int(os.environ.get("MT5_PORT", "8002"))
 
-_mt5_client: Optional[MetaTrader5] = None
+_rpyc_conn = None
 
 STATE = {
     "login": None,
@@ -26,15 +25,17 @@ STATE = {
 }
 
 
-def get_mt5(reconnect: bool = False) -> MetaTrader5:
-    global _mt5_client
-    if reconnect or _mt5_client is None:
-        _mt5_client = MetaTrader5(host=MT5_HOST, port=MT5_PORT)
-        try:
-            _mt5_client._rpyc._config["sync_request_timeout"] = 45
-        except Exception:
-            pass
-    return _mt5_client
+def get_mt5(reconnect: bool = False):
+    global _rpyc_conn
+    if reconnect or _rpyc_conn is None or _rpyc_conn.closed:
+        if _rpyc_conn is not None:
+            try:
+                _rpyc_conn.close()
+            except Exception:
+                pass
+        _rpyc_conn = rpyc.classic.connect(MT5_HOST, MT5_PORT)
+        _rpyc_conn._config["sync_request_timeout"] = 30
+    return _rpyc_conn.modules.MetaTrader5, _rpyc_conn
 
 
 def check_auth(authorization: Optional[str]):
@@ -47,29 +48,30 @@ def check_auth(authorization: Optional[str]):
         raise HTTPException(status_code=403, detail="Invalid bridge token")
 
 
-def ensure_connected() -> MetaTrader5:
-    mt5 = get_mt5()
+def ensure_connected():
+    mt5, conn = get_mt5()
     try:
         info = mt5.terminal_info()
         acc = mt5.account_info()
         if info is not None and acc is not None and info.connected:
-            return mt5
+            return mt5, conn
     except Exception:
-        mt5 = get_mt5(reconnect=True)
+        mt5, conn = get_mt5(reconnect=True)
 
     if STATE["login"] and STATE["password"] and STATE["server"]:
-        mt5.initialize(path=r"C:\Program Files\MetaTrader 5\terminal64.exe")
+        mt5.initialize(path=r"C:\Program Files\MetaTrader 5\terminal64.exe", timeout=15000)
         ok = mt5.login(
             login=int(STATE["login"]),
             password=str(STATE["password"]),
             server=str(STATE["server"]),
+            timeout=15000,
         )
         if ok:
-            return mt5
+            return mt5, conn
     raise HTTPException(status_code=503, detail="MT5 terminal not connected")
 
 
-def resolve_gold_symbol(mt5: MetaTrader5, preferred: Optional[str] = None) -> str:
+def resolve_gold_symbol(mt5, preferred: Optional[str] = None) -> str:
     if preferred:
         sym = mt5.symbol_info(preferred)
         if sym is not None:
@@ -103,7 +105,7 @@ def resolve_gold_symbol(mt5: MetaTrader5, preferred: Optional[str] = None) -> st
     raise HTTPException(status_code=404, detail="Gold symbol (XAUUSD) not found on this MT5 broker")
 
 
-def pick_filling_mode(mt5: MetaTrader5, symbol_info) -> int:
+def pick_filling_mode(mt5, symbol_info) -> int:
     fm = int(getattr(symbol_info, "filling_mode", 0))
     if fm & 2:
         return mt5.ORDER_FILLING_IOC
@@ -144,8 +146,8 @@ class CloseReq(BaseModel):
 def health():
     return {
         "ok": True,
-        "rpycConnected": _mt5_client is not None,
-        "initialized": _mt5_client is not None and STATE["login"] is not None,
+        "rpycConnected": _rpyc_conn is not None and not _rpyc_conn.closed,
+        "initialized": _rpyc_conn is not None and STATE["login"] is not None,
         "connected": STATE["login"] is not None,
         "login": STATE["login"],
         "server": STATE["server"],
@@ -156,8 +158,9 @@ def health():
 def debug_info():
     ps_out = subprocess.getoutput("ps aux | grep -i -E 'terminal64|wine|python|rpyc' | head -n 25")
     ls_out = subprocess.getoutput("ls -la '/config/.wine/drive_c/Program Files/MetaTrader 5' 2>&1")
-    winpy_log = subprocess.getoutput("tail -n 30 /tmp/winpy64.log 2>&1")
-    return {"ps": ps_out, "ls": ls_out, "winpy64_log": winpy_log}
+    winpy_log = subprocess.getoutput("tail -n 20 /tmp/winpy64.log 2>&1")
+    mt5_logs = subprocess.getoutput("tail -n 30 '/config/.wine/drive_c/Program Files/MetaTrader 5/Logs/'*.log 2>&1")
+    return {"ps": ps_out, "ls": ls_out, "winpy64_log": winpy_log, "mt5_logs": mt5_logs}
 
 
 @app.post("/connect")
@@ -190,11 +193,11 @@ def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)
             )
             time.sleep(8.0)
 
-        mt5 = get_mt5(reconnect=True)
+        mt5, conn = get_mt5(reconnect=True)
         mt5_path = r"C:\Program Files\MetaTrader 5\terminal64.exe"
-        ok = mt5.initialize()
+        ok = mt5.initialize(path=mt5_path, login=int(req.login), password=req.password, server=req.server, timeout=15000)
         if not ok:
-            ok = mt5.initialize(path=mt5_path)
+            ok = mt5.initialize(timeout=15000)
         if not ok:
             err = mt5.last_error()
             raise HTTPException(status_code=503, detail=f"MT5 initialize failed: {err}")
@@ -202,6 +205,7 @@ def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)
             login=int(req.login),
             password=req.password,
             server=req.server,
+            timeout=15000,
         )
         if not logged_in:
             err = mt5.last_error()
@@ -238,7 +242,7 @@ def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)
 @app.get("/snapshot")
 def snapshot(symbol: Optional[str] = None, authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
-    mt5 = ensure_connected()
+    mt5, conn = ensure_connected()
     acc = mt5.account_info()
     if acc is None:
         raise HTTPException(status_code=503, detail="MT5 account info unavailable")
@@ -289,7 +293,7 @@ def snapshot(symbol: Optional[str] = None, authorization: Optional[str] = Header
 @app.post("/order")
 def place_order(req: OrderReq, authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
-    mt5 = ensure_connected()
+    mt5, conn = ensure_connected()
 
     sym_name = resolve_gold_symbol(mt5, req.symbol)
     sym_info = mt5.symbol_info(sym_name)
@@ -323,7 +327,7 @@ def place_order(req: OrderReq, authorization: Optional[str] = Header(default=Non
     if req.tp and req.tp > 0:
         request["tp"] = round(float(req.tp), digits)
 
-    res = mt5.order_send(request)
+    res = mt5.order_send(conn.builtins.dict(request))
     if res is None or res.retcode != mt5.TRADE_RETCODE_DONE:
         code = res.retcode if res else -1
         msg = res.comment if res else str(mt5.last_error())
@@ -342,7 +346,7 @@ def place_order(req: OrderReq, authorization: Optional[str] = Header(default=Non
 @app.post("/amend")
 def amend_position(req: AmendReq, authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
-    mt5 = ensure_connected()
+    mt5, conn = ensure_connected()
 
     pos_list = mt5.positions_get(ticket=int(req.ticket))
     if not pos_list:
@@ -354,13 +358,13 @@ def amend_position(req: AmendReq, authorization: Optional[str] = Header(default=
     new_sl = round(float(req.sl), digits) if req.sl and req.sl > 0 else float(pos.sl or 0.0)
     new_tp = round(float(req.tp), digits) if req.tp and req.tp > 0 else float(pos.tp or 0.0)
 
-    res = mt5.order_send({
+    res = mt5.order_send(conn.builtins.dict({
         "action": mt5.TRADE_ACTION_SLTP,
         "symbol": str(pos.symbol),
         "position": int(pos.ticket),
         "sl": new_sl,
         "tp": new_tp,
-    })
+    }))
     if res is None or res.retcode != mt5.TRADE_RETCODE_DONE:
         code = res.retcode if res else -1
         msg = res.comment if res else str(mt5.last_error())
@@ -372,7 +376,7 @@ def amend_position(req: AmendReq, authorization: Optional[str] = Header(default=
 @app.post("/close")
 def close_position(req: CloseReq, authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
-    mt5 = ensure_connected()
+    mt5, conn = ensure_connected()
 
     pos_list = mt5.positions_get(ticket=int(req.ticket))
     if not pos_list:
@@ -397,7 +401,7 @@ def close_position(req: CloseReq, authorization: Optional[str] = Header(default=
     close_type = mt5.ORDER_TYPE_SELL if is_buy_pos else mt5.ORDER_TYPE_BUY
     price = float(tick.bid if is_buy_pos else tick.ask)
 
-    res = mt5.order_send({
+    res = mt5.order_send(conn.builtins.dict({
         "action": mt5.TRADE_ACTION_DEAL,
         "symbol": str(pos.symbol),
         "volume": close_vol,
@@ -409,7 +413,7 @@ def close_position(req: CloseReq, authorization: Optional[str] = Header(default=
         "comment": "GoldPortal Close",
         "type_time": mt5.ORDER_TIME_GTC,
         "type_filling": pick_filling_mode(mt5, sym_info),
-    })
+    }))
     if res is None or res.retcode != mt5.TRADE_RETCODE_DONE:
         code = res.retcode if res else -1
         msg = res.comment if res else str(mt5.last_error())
@@ -421,7 +425,7 @@ def close_position(req: CloseReq, authorization: Optional[str] = Header(default=
 @app.get("/history")
 def history(days: int = 14, authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
-    mt5 = ensure_connected()
+    mt5, conn = ensure_connected()
 
     now = datetime.now(timezone.utc) + timedelta(hours=2)
     start = now - timedelta(days=max(1, min(90, days)))
