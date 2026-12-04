@@ -79,7 +79,7 @@ def ensure_connected() -> MetaTrader5:
         mt5 = get_mt5(reconnect=True)
 
     if STATE["login"] and STATE["password"] and STATE["server"]:
-        mt5.initialize()
+        mt5.initialize(path=r"C:\Program Files\MetaTrader 5\terminal64.exe")
         ok = mt5.login(
             login=int(STATE["login"]),
             password=str(STATE["password"]),
@@ -190,7 +190,10 @@ def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)
     check_auth(authorization)
     try:
         mt5 = get_mt5(reconnect=True)
-        ok = mt5.initialize()
+        mt5_path = r"C:\Program Files\MetaTrader 5\terminal64.exe"
+        ok = mt5.initialize(path=mt5_path)
+        if not ok:
+            ok = mt5.initialize()
         if not ok:
             err = mt5.last_error()
             raise HTTPException(status_code=503, detail=f"MT5 initialize failed: {err}")
