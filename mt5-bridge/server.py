@@ -169,11 +169,11 @@ def test_mt5():
     time.sleep(0.5)
     out = subprocess.getoutput(
         "su -s /bin/bash abc -c 'WINEPREFIX=/config/.wine DISPLAY=:1 "
-        "WINEDEBUG=+relay,+msgbox WINEDLLOVERRIDES=\"mscoree,mshtml=\" "
-        "timeout 5 wine \"C:\\Program Files\\MetaTrader 5\\terminal64.exe\"' 2>&1 "
-        "| grep -i -E 'MessageBox|NtRaiseHardError|DialogBox|Fatal|debugger' | head -n 50"
+        "WINEDEBUG=+msgbox,+dialog,fixme+ntdll WINEDLLOVERRIDES=\"mscoree,mshtml=\" "
+        "timeout 5 wine \"C:\\Program Files\\MetaTrader 5\\terminal64.exe\"' 2>&1 | tail -n 60"
     )
-    return {"out": out}
+    info = subprocess.getoutput("uname -a; cat /Metatrader/start.sh 2>/dev/null || ls -la /")
+    return {"out": out, "info": info}
 
 
 @app.post("/connect")
