@@ -4,6 +4,7 @@ const nextConfig = {
   output: process.env.STANDALONE ? "standalone" : undefined,
   experimental: {
     instrumentationHook: true,
+    serverComponentsExternalPackages: ["ws"],
   },
   eslint: {
     ignoreDuringBuilds: true,

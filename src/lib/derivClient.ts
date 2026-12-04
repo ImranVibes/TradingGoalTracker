@@ -1,3 +1,7 @@
+if (typeof process !== "undefined" && process.env) {
+  process.env.WS_NO_BUFFER_UTIL = "1";
+  process.env.WS_NO_UTF_8_VALIDATE = "1";
+}
 import WebSocket from "ws";
 
 export const DEFAULT_DERIV_APP_ID = "1089";
@@ -142,7 +146,7 @@ async function getPublicOptionsSocket(): Promise<WebSocket> {
 
   poolState.connecting = new Promise<WebSocket>((resolve, reject) => {
     const startedAt = Date.now();
-    const ws = new WebSocket(DERIV_OPTIONS_PUBLIC_WS);
+    const ws = new WebSocket(DERIV_OPTIONS_PUBLIC_WS, { perMessageDeflate: false });
 
     const connTimer = setTimeout(() => {
       try {
@@ -333,7 +337,7 @@ async function derivAuthRpc<T = any>(
   const url = overrideWsUrl || `${DERIV_WS_BASE}?app_id=${encodeURIComponent(safeAppId)}`;
 
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(url);
+    const ws = new WebSocket(url, { perMessageDeflate: false });
     const results: T[] = new Array(requests.length);
     let currentIndex = 0;
     let settled = false;
