@@ -166,12 +166,16 @@ def debug_info():
 @app.post("/connect")
 def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
-    mt5_exe = resolve_mt5_path()
-    print(f"[mt5-bridge] /connect starting: login={req.login} server={req.server} path={mt5_exe}", flush=True)
-    if mt5.terminal_info() is not None:
-        mt5.shutdown()
-    ok = mt5.initialize(path=mt5_exe, timeout=15000)
-    print(f"[mt5-bridge] /connect mt5.initialize returned ok={ok}", flush=True)
+    print(f"[mt5-bridge] /connect starting: login={req.login} server={req.server}", flush=True)
+    if mt5.terminal_info() is None:
+        ok = mt5.initialize(timeout=15000)
+        print(f"[mt5-bridge] /connect mt5.initialize() returned ok={ok}", flush=True)
+        if not ok:
+            ok = mt5.initialize(path=resolve_mt5_path(), timeout=15000)
+            print(f"[mt5-bridge] /connect mt5.initialize(path) returned ok={ok}", flush=True)
+    else:
+        ok = True
+
     if ok:
         ok = mt5.login(login=int(req.login), password=req.password, server=req.server, timeout=15000)
         print(f"[mt5-bridge] /connect mt5.login returned ok={ok}", flush=True)
