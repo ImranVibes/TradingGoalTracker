@@ -152,7 +152,7 @@ def ensure_bridge_ea_compiled(term_dir: str):
     )
     if os.path.isfile(c_ex5):
         shutil.copyfile(c_ex5, dst_ex5)
-        shutil.chown(dst_ex5, user="abc", group="abc")
+        subprocess.run(["chown", "-R", "abc:abc", term_dir], check=False)
         return
 
     log_txt = ""
@@ -225,8 +225,7 @@ def debug_info():
 def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
     os.makedirs(COMMON_BRIDGE_DIR, exist_ok=True)
-    shutil.chown(os.path.dirname(COMMON_BRIDGE_DIR), user="abc", group="abc")
-    shutil.chown(COMMON_BRIDGE_DIR, user="abc", group="abc")
+    subprocess.run(["chown", "-R", "abc:abc", "/config/.wine/drive_c/users/abc/AppData/Roaming/MetaQuotes"], check=False)
 
     # Fast check: if already connected to this exact account, return immediately
     snap = read_snapshot(max_age_sec=10.0)
