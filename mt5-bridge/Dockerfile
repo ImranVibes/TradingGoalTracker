@@ -2,10 +2,6 @@ FROM gmag11/metatrader5_vnc:latest
 
 USER root
 
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends curl && \
-    rm -rf /var/lib/apt/lists/*
-
 # Pre-install mt5linux==0.1.9 (compatible with Python 3.11) + FastAPI bridge deps
 RUN pip3 install --no-cache-dir --break-system-packages "mt5linux==0.1.9" fastapi uvicorn pydantic
 
