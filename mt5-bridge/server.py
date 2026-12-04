@@ -208,12 +208,13 @@ def health():
 @app.get("/debug")
 def debug_info():
     ps_out = subprocess.getoutput("ps aux | grep -i -E 'terminal64|wine|MetaEditor|fpmarkets' | head -n 25")
+    xwin = subprocess.getoutput("DISPLAY=:1 xwininfo -root -tree 2>&1 | grep '\"' | tail -n 20")
     snap = read_snapshot(max_age_sec=3600.0)
     mt5_logs = subprocess.getoutput(
-        "python3 -c \"import glob; files=sorted(glob.glob('/config/.wine/drive_c/Program Files*/**/[lL]ogs/*.log', recursive=True)); "
-        "print('\\n---\\n'.join(f + ':\\n' + open(f,'rb').read().decode('utf-16-le', errors='ignore')[-2000:] for f in files[-3:]))\" 2>&1"
+        "python3 -c \"import glob; files=sorted(glob.glob('/config/.wine/drive_c/Program Files*/**/[lL]ogs/*.log', recursive=True) + glob.glob('/config/.wine/drive_c/users/abc/AppData/Roaming/MetaQuotes/**/*.[lL][oO][gG]', recursive=True)); "
+        "print('\\n---\\n'.join(f + ':\\n' + open(f,'rb').read().decode('utf-16-le', errors='ignore')[-2000:] for f in files[-4:]))\" 2>&1"
     )
-    return {"ps": ps_out, "snap": snap, "mt5_logs": mt5_logs}
+    return {"ps": ps_out, "xwin": xwin, "snap": snap, "mt5_logs": mt5_logs}
 
 
 @app.post("/connect")
