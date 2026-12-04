@@ -9,6 +9,7 @@ import {
   startBinaryBackgroundWorker,
 } from "@/lib/binaryEngineRunner";
 import { DEFAULT_DERIV_APP_ID, verifyDerivCredentials } from "@/lib/derivClient";
+import { sendBinaryTelegramMessage } from "@/lib/binaryTelegram";
 import type { BinaryStrategyId, BinaryTimeframe } from "@/lib/binaryStrategy";
 
 export const dynamic = "force-dynamic";
@@ -23,7 +24,7 @@ const SymbolConfigSchema = z.object({
 
 const ConfigUpdateSchema = z.object({
   action: z
-    .enum(["save", "test_demo", "test_real", "disconnect_demo", "disconnect_real"])
+    .enum(["save", "test_demo", "test_real", "disconnect_demo", "disconnect_real", "test_telegram"])
     .optional(),
   accountMode: z.enum(["LOCAL", "DERIV_DEMO", "DERIV_REAL"]).optional(),
   derivAppId: z.string().max(32).optional(),
@@ -60,6 +61,10 @@ const ConfigUpdateSchema = z.object({
   autoPruneEnabled: z.boolean().optional(),
   autoPruneMinWinRate: z.number().min(30).max(85).optional(),
   autoPruneWindow: z.number().int().min(5).max(100).optional(),
+
+  telegramEnabled: z.boolean().optional(),
+  telegramBotToken: z.string().max(256).optional(),
+  telegramChatId: z.string().max(64).optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -76,6 +81,20 @@ export async function POST(req: NextRequest) {
 
     const data = parsed.data;
     const current = await getBinaryBotConfig();
+
+    if (data.action === "test_telegram") {
+      const botToken = (data.telegramBotToken ?? current.telegramBotToken).trim();
+      const chatId = (data.telegramChatId ?? current.telegramChatId).trim();
+      const res = await sendBinaryTelegramMessage(
+        botToken,
+        chatId,
+        "✅ <b>Binary AI Neural Command</b>\nTelegram error &amp; trade alerts connected successfully!"
+      );
+      if (!res.ok) {
+        return NextResponse.json({ success: false, error: res.error || "Telegram test failed" }, { status: 400 });
+      }
+      return NextResponse.json({ success: true });
+    }
 
     if (data.action === "disconnect_demo") {
       const updated = await saveBinaryBotConfig({
@@ -233,6 +252,9 @@ export async function POST(req: NextRequest) {
       autoPruneEnabled: data.autoPruneEnabled ?? current.autoPruneEnabled,
       autoPruneMinWinRate: data.autoPruneMinWinRate ?? current.autoPruneMinWinRate,
       autoPruneWindow: data.autoPruneWindow ?? current.autoPruneWindow,
+      telegramEnabled: data.telegramEnabled ?? current.telegramEnabled,
+      telegramBotToken: data.telegramBotToken !== undefined ? data.telegramBotToken.trim() : current.telegramBotToken,
+      telegramChatId: data.telegramChatId !== undefined ? data.telegramChatId.trim() : current.telegramChatId,
     });
 
     return NextResponse.json({

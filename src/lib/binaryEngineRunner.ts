@@ -21,6 +21,11 @@ import {
   timeframeToMinutes,
 } from "./binaryStrategy";
 import {
+  DEFAULT_BINARY_TELEGRAM_BOT_TOKEN,
+  DEFAULT_BINARY_TELEGRAM_CHAT_ID,
+  notifyBinaryError,
+} from "./binaryTelegram";
+import {
   BinaryAccountProfile,
   BinaryClosedTrade,
   BinaryOpenContract,
@@ -87,6 +92,11 @@ export interface BinaryBotConfig {
   autoPruneEnabled: boolean;
   autoPruneMinWinRate: number;
   autoPruneWindow: number;
+
+  // Telegram Error Notifications
+  telegramEnabled: boolean;
+  telegramBotToken: string;
+  telegramChatId: string;
 }
 
 export interface RadarOpportunity {
@@ -179,6 +189,10 @@ export const DEFAULT_BINARY_CONFIG: BinaryBotConfig = {
   autoPruneEnabled: false,
   autoPruneMinWinRate: 55,
   autoPruneWindow: 20,
+
+  telegramEnabled: true,
+  telegramBotToken: DEFAULT_BINARY_TELEGRAM_BOT_TOKEN,
+  telegramChatId: DEFAULT_BINARY_TELEGRAM_CHAT_ID,
 };
 
 const g = globalThis as unknown as {
@@ -379,6 +393,7 @@ export async function executeBinaryTradeNow(params: {
           (config.accountMode === "DERIV_DEMO"
             ? config.derivDemoAccountInfo?.currency
             : config.derivRealAccountInfo?.currency) || "USD",
+        accountTypeHint: config.accountMode === "DERIV_DEMO" ? "demo" : "real",
       });
 
       if (config.accountMode === "DERIV_DEMO") {
@@ -431,9 +446,17 @@ export async function executeBinaryTradeNow(params: {
       await saveBinaryEngineState(state);
       return { ok: true, contract };
     } catch (err: any) {
-      appendLog(state, "ERROR", `Deriv order failed (${params.symbol}): ${err?.message || "Unknown error"}`);
+      const errMsg = err?.message || "Unknown error";
+      appendLog(state, "ERROR", `Deriv order failed (${params.symbol}): ${errMsg}`);
       await saveBinaryEngineState(state);
-      return { ok: false, error: err?.message || "Deriv order failed" };
+      void notifyBinaryError(
+        config.telegramBotToken,
+        config.telegramChatId,
+        config.telegramEnabled,
+        `Deriv Order (${params.symbol} ${params.direction})`,
+        errMsg
+      );
+      return { ok: false, error: errMsg };
     }
   }
 

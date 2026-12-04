@@ -88,6 +88,9 @@ interface BinaryConfigView {
   autoPruneEnabled: boolean;
   autoPruneMinWinRate: number;
   autoPruneWindow: number;
+  telegramEnabled: boolean;
+  telegramBotToken: string;
+  telegramChatId: string;
 }
 
 function formatCountdown(expiryTime: number, nowMs: number): string {
@@ -134,6 +137,10 @@ export default function BinaryTradingPage() {
   const [editingLocalBal, setEditingLocalBal] = useState(false);
   const [whatIfMult, setWhatIfMult] = useState(2.1);
   const [whatIfSteps, setWhatIfSteps] = useState(3);
+  const [tgEnabledIn, setTgEnabledIn] = useState(true);
+  const [tgTokenIn, setTgTokenIn] = useState("");
+  const [tgChatIdIn, setTgChatIdIn] = useState("");
+  const [testingTg, setTestingTg] = useState(false);
   const [execModeIn, setExecModeIn] = useState<BinaryExecutionMode>("OR_MODE");
   const [stakeModeIn, setStakeModeIn] = useState<"FIXED" | "RISK_PCT">("FIXED");
   const [stakeUsdIn, setStakeUsdIn] = useState(1.0);
@@ -208,6 +215,9 @@ export default function BinaryTradingPage() {
             setSlValIn(c.dailyStopLossValue);
             setTpTypeIn(c.dailyTakeProfitType);
             setTpValIn(c.dailyTakeProfitValue);
+            setTgEnabledIn(c.telegramEnabled ?? true);
+            setTgTokenIn(c.telegramBotToken || "");
+            setTgChatIdIn(c.telegramChatId || "");
           }
         }
       } catch (err) {
@@ -427,6 +437,9 @@ export default function BinaryTradingPage() {
         dailyStopLossValue: Number(slValIn) || 50,
         dailyTakeProfitType: tpTypeIn,
         dailyTakeProfitValue: Number(tpValIn) || 100,
+        telegramEnabled: tgEnabledIn,
+        telegramBotToken: tgTokenIn.trim(),
+        telegramChatId: tgChatIdIn.trim(),
       },
       "All AI & Risk Control settings saved!"
     );
@@ -1477,6 +1490,79 @@ export default function BinaryTradingPage() {
                         />
                       </div>
                     </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Telegram Error Notifications */}
+              <div className="bg-[#07090E] border border-cyan-500/15 rounded-2xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-sm font-bold text-white">Telegram Error &amp; Alert Notifications</h4>
+                    <p className="text-[11px] text-slate-400">
+                      Automatically sends all Deriv order, WebSocket, and bot errors directly to your Telegram channel/chat.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setTestingTg(true);
+                        try {
+                          const res = await fetch("/api/binary/config", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                              action: "test_telegram",
+                              telegramBotToken: tgTokenIn.trim(),
+                              telegramChatId: tgChatIdIn.trim(),
+                            }),
+                          });
+                          const data = await res.json();
+                          if (data.success) showToast("success", "Test alert sent to Telegram!");
+                          else showToast("error", data.error || "Telegram test failed");
+                        } catch {
+                          showToast("error", "Telegram test request failed");
+                        } finally {
+                          setTestingTg(false);
+                        }
+                      }}
+                      disabled={testingTg}
+                      className="px-3 py-1.5 rounded-lg bg-cyan-500/15 border border-cyan-500/30 text-[11px] font-bold text-[#00F0FF]"
+                    >
+                      {testingTg ? "Sending..." : "Test Telegram"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTgEnabledIn(!tgEnabledIn)}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border ${
+                        tgEnabledIn
+                          ? "bg-emerald-500/20 border-emerald-500/40 text-[#10B981]"
+                          : "bg-slate-800 border-white/10 text-slate-400"
+                      }`}
+                    >
+                      {tgEnabledIn ? "ALERTS ON" : "ALERTS OFF"}
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                  <div>
+                    <label className="text-slate-400 block mb-1">Telegram Bot Token</label>
+                    <input
+                      type="password"
+                      value={tgTokenIn}
+                      onChange={(e) => setTgTokenIn(e.target.value)}
+                      className="w-full bg-[#0D111A] border border-white/15 rounded-xl px-3 py-2 font-mono text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-slate-400 block mb-1">Telegram Chat / Channel ID</label>
+                    <input
+                      type="text"
+                      value={tgChatIdIn}
+                      onChange={(e) => setTgChatIdIn(e.target.value)}
+                      className="w-full bg-[#0D111A] border border-white/15 rounded-xl px-3 py-2 font-mono text-white"
+                    />
                   </div>
                 </div>
               </div>

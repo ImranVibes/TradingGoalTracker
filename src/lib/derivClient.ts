@@ -553,7 +553,7 @@ export async function buyDerivContract(
     otpAccount = otpRes.account;
   }
 
-  const proposalReq = {
+  const proposalReq: Record<string, any> = {
     proposal: 1,
     amount,
     basis: "stake",
@@ -561,7 +561,7 @@ export async function buyDerivContract(
     currency: params.currency || otpAccount?.currency || "USD",
     duration,
     duration_unit: "m",
-    symbol: params.symbol,
+    ...(overrideUrl ? { underlying_symbol: params.symbol } : { symbol: params.symbol }),
   };
 
   // Run authorize (if legacy), proposal, and buy on ONE single WebSocket connection
