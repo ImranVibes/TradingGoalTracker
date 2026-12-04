@@ -157,9 +157,12 @@ def health():
 @app.get("/debug")
 def debug_info():
     ps_out = subprocess.getoutput("ps aux | grep -i -E 'terminal64|wine|python|rpyc' | head -n 25")
-    xwin = subprocess.getoutput("DISPLAY=:1 xwininfo -root -tree 2>&1 | head -n 30")
-    winpy_log = subprocess.getoutput("tail -n 20 /tmp/winpy64.log 2>&1")
-    mt5_logs = subprocess.getoutput("find '/config/.wine/drive_c/Program Files/MetaTrader 5' /config/.wine/drive_c/users/abc/AppData/Roaming/MetaQuotes -iname '*.log' -exec tail -n 20 {} + 2>&1 | tail -n 40")
+    xwin = subprocess.getoutput("DISPLAY=:1 xwininfo -root -tree 2>&1 | head -n 35")
+    winpy_log = subprocess.getoutput("tail -n 25 /tmp/winpy64.log 2>&1")
+    mt5_logs = subprocess.getoutput(
+        "python3 -c \"import glob; files=sorted(glob.glob('/config/.wine/drive_c/Program Files/MetaTrader 5/Logs/*.log') + glob.glob('/config/.wine/drive_c/users/abc/AppData/Roaming/MetaQuotes/Terminal/*/Logs/*.log')); "
+        "print('\\n---\\n'.join(f + ':\\n' + open(f,'rb').read().decode('utf-16-le', errors='ignore')[-2500:] for f in files[-3:]))\" 2>&1"
+    )
     return {"ps": ps_out, "xwin": xwin, "winpy64_log": winpy_log, "mt5_logs": mt5_logs}
 
 
