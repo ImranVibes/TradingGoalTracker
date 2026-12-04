@@ -10,7 +10,7 @@ from pydantic import BaseModel
 app = FastAPI(title="MT5 Headless Bridge", version="2.0.0")
 
 BRIDGE_TOKEN = os.environ.get("MT5_BRIDGE_TOKEN", "").strip()
-MT5_HOST = os.environ.get("MT5_HOST", "mt5-vnc").strip()
+MT5_HOST = os.environ.get("MT5_HOST", "127.0.0.1").strip()
 MT5_PORT = int(os.environ.get("MT5_PORT", "8001"))
 
 _mt5_client: Optional[MetaTrader5] = None
