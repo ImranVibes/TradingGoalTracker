@@ -12,7 +12,7 @@ set -e
     fi
 
     WINE_PY="/config/.wine/drive_c/Program Files (x86)/Python39-32/python.exe"
-    if [ -f "$WINE_PY" ] && [ -d "/config/.wine/drive_c/Program Files (x86)/Python39-32/Lib/site-packages/MetaTrader5" ]; then
+    if [ -f "$WINE_PY" ] && [ -d "/config/.wine/drive_c/Program Files (x86)/Python39-32/lib/site-packages/MetaTrader5" ]; then
       if WINEPREFIX=/config/.wine wine "$WINE_PY" -c "import numpy; assert int(numpy.__version__.split('.')[0]) < 2" 2>/dev/null; then
         echo "[mt5-bridge] Wine Python numpy<2 OK."
       else
