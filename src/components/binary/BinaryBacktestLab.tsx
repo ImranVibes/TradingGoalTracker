@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import { FlaskConical, Play } from "lucide-react";
+import { NumericInput } from "./NumericInput";
 import type { DerivMarketSymbol } from "@/lib/derivClient";
 import { ALL_TIMEFRAMES, type BinaryTimeframe } from "@/lib/binaryStrategy";
 import type { BinaryBacktestResult } from "@/lib/binaryBacktester";
@@ -145,12 +146,12 @@ export function BinaryBacktestLab({ symbols, defaultSymbol }: BinaryBacktestLabP
 
         <div>
           <label className="text-[11px] text-slate-400 block mb-1">Expiry (Candles)</label>
-          <input
-            type="number"
+          <NumericInput
             min={1}
             max={10}
+            allowDecimal={false}
             value={expiryCandles}
-            onChange={(e) => setExpiryCandles(Number(e.target.value) || 2)}
+            onChangeValue={setExpiryCandles}
             className="w-full bg-[#0D111A] border border-white/15 rounded-xl px-2.5 py-2 text-xs text-white font-mono"
           />
         </div>
@@ -158,21 +159,18 @@ export function BinaryBacktestLab({ symbols, defaultSymbol }: BinaryBacktestLabP
         <div>
           <label className="text-[11px] text-slate-400 block mb-1">Payout % / Stake $</label>
           <div className="flex gap-1.5">
-            <input
-              type="number"
+            <NumericInput
               min={50}
               max={100}
               value={payoutPct}
-              onChange={(e) => setPayoutPct(Number(e.target.value) || 85)}
+              onChangeValue={setPayoutPct}
               className="w-1/2 bg-[#0D111A] border border-white/15 rounded-xl px-2 py-2 text-xs text-white font-mono"
               title="Payout %"
             />
-            <input
-              type="number"
+            <NumericInput
               min={0.35}
-              step={0.5}
               value={fixedStakeUsd}
-              onChange={(e) => setFixedStakeUsd(Number(e.target.value) || 1)}
+              onChangeValue={setFixedStakeUsd}
               className="w-1/2 bg-[#0D111A] border border-white/15 rounded-xl px-2 py-2 text-xs text-white font-mono"
               title="Stake USD"
             />
@@ -211,24 +209,22 @@ export function BinaryBacktestLab({ symbols, defaultSymbol }: BinaryBacktestLabP
             <>
               <span className="flex items-center gap-1.5">
                 Multiplier:
-                <input
-                  type="number"
-                  step={0.1}
+                <NumericInput
                   min={1.1}
                   max={5}
                   value={martingaleMultiplier}
-                  onChange={(e) => setMartingaleMultiplier(Number(e.target.value) || 2.1)}
+                  onChangeValue={setMartingaleMultiplier}
                   className="w-14 bg-[#0D111A] border border-white/15 rounded px-1.5 py-0.5 font-mono text-white"
                 />
               </span>
               <span className="flex items-center gap-1.5">
                 Max Steps:
-                <input
-                  type="number"
+                <NumericInput
                   min={1}
                   max={5}
+                  allowDecimal={false}
                   value={martingaleMaxSteps}
-                  onChange={(e) => setMartingaleMaxSteps(Number(e.target.value) || 3)}
+                  onChangeValue={setMartingaleMaxSteps}
                   className="w-12 bg-[#0D111A] border border-white/15 rounded px-1.5 py-0.5 font-mono text-white"
                 />
               </span>
@@ -236,11 +232,10 @@ export function BinaryBacktestLab({ symbols, defaultSymbol }: BinaryBacktestLabP
           )}
           <span className="flex items-center gap-1.5 ml-auto">
             Start Bankroll $:
-            <input
-              type="number"
-              min={10}
+            <NumericInput
+              min={1}
               value={startingBalance}
-              onChange={(e) => setStartingBalance(Number(e.target.value) || 100)}
+              onChangeValue={setStartingBalance}
               className="w-20 bg-[#0D111A] border border-white/15 rounded px-2 py-0.5 font-mono text-white"
             />
           </span>

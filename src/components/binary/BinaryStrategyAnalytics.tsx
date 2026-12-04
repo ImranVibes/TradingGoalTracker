@@ -2,6 +2,7 @@
 
 import React from "react";
 import { Award, ShieldAlert, Power } from "lucide-react";
+import { NumericInput } from "./NumericInput";
 import { ALL_BINARY_STRATEGIES, type BinaryStrategyId } from "@/lib/binaryStrategy";
 import type { StrategyPerformanceRow } from "@/lib/binaryDemoMath";
 
@@ -47,27 +48,22 @@ export function BinaryStrategyAnalytics({
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-1.5 text-xs text-slate-300">
             <span>Min Win Rate %:</span>
-            <input
-              type="number"
+            <NumericInput
               min={30}
               max={85}
               value={autoPruneMinWinRate}
-              onChange={(e) =>
-                onUpdateAutoPrune({ autoPruneMinWinRate: Number(e.target.value) || 55 })
-              }
+              onChangeValue={(v) => onUpdateAutoPrune({ autoPruneMinWinRate: v })}
               className="w-16 bg-[#0D111A] border border-white/15 rounded-lg px-2 py-1 font-mono text-white text-center"
             />
           </div>
           <div className="flex items-center gap-1.5 text-xs text-slate-300">
             <span>Window:</span>
-            <input
-              type="number"
+            <NumericInput
               min={5}
               max={100}
+              allowDecimal={false}
               value={autoPruneWindow}
-              onChange={(e) =>
-                onUpdateAutoPrune({ autoPruneWindow: Number(e.target.value) || 20 })
-              }
+              onChangeValue={(v) => onUpdateAutoPrune({ autoPruneWindow: v })}
               className="w-16 bg-[#0D111A] border border-white/15 rounded-lg px-2 py-1 font-mono text-white text-center"
             />
             <span className="text-slate-500">trades</span>

@@ -6,6 +6,7 @@ import { BinaryLiveChart } from "@/components/binary/BinaryLiveChart";
 import { BinaryMarketPickerModal } from "@/components/binary/BinaryMarketPickerModal";
 import { BinaryStrategyAnalytics } from "@/components/binary/BinaryStrategyAnalytics";
 import { BinaryBacktestLab } from "@/components/binary/BinaryBacktestLab";
+import { NumericInput } from "@/components/binary/NumericInput";
 import {
   Activity,
   AlertTriangle,
@@ -553,12 +554,11 @@ export default function BinaryTradingPage() {
               </div>
               {editingLocalBal && config?.accountMode === "LOCAL" ? (
                 <div className="flex items-center gap-1.5 mt-2">
-                  <input
-                    type="number"
+                  <NumericInput
                     min={1}
                     max={1000000}
                     value={localInitBalIn}
-                    onChange={(e) => setLocalInitBalIn(Math.max(1, Number(e.target.value) || 100))}
+                    onChangeValue={setLocalInitBalIn}
                     className="w-24 bg-[#07090E] border border-cyan-500/40 rounded-lg px-2 py-1 text-xs font-mono text-white"
                     placeholder="100"
                   />
@@ -868,12 +868,10 @@ export default function BinaryTradingPage() {
                     <div className="grid grid-cols-2 gap-2.5">
                       <div>
                         <label className="text-[10px] text-slate-400 block mb-1">Stake ($0.35+)</label>
-                        <input
-                          type="number"
+                        <NumericInput
                           min={0.35}
-                          step={0.5}
                           value={manualStake}
-                          onChange={(e) => setManualStake(Math.max(0.35, Number(e.target.value) || 0.35))}
+                          onChangeValue={setManualStake}
                           className="w-full bg-[#07090E] border border-white/15 rounded-xl px-3 py-2 text-xs font-mono font-bold text-white"
                         />
                       </div>
@@ -1061,12 +1059,10 @@ export default function BinaryTradingPage() {
                       <label className="text-[11px] text-slate-400 block mb-1">
                         Simulated Virtual Bankroll Cap for Demo ($ — 0 = full balance)
                       </label>
-                      <input
-                        type="number"
+                      <NumericInput
                         min={0}
-                        step={5}
                         value={virtualCapIn}
-                        onChange={(e) => setVirtualCapIn(Number(e.target.value) || 0)}
+                        onChangeValue={setVirtualCapIn}
                         className="w-full bg-[#07090E] border border-white/15 rounded-xl px-3 py-1.5 text-xs font-mono text-white"
                       />
                     </div>
@@ -1079,12 +1075,11 @@ export default function BinaryTradingPage() {
                       <span className="text-[11px] font-mono text-slate-400">Default: $100</span>
                     </div>
                     <div className="flex gap-2">
-                      <input
-                        type="number"
+                      <NumericInput
                         min={1}
                         max={1000000}
                         value={localInitBalIn}
-                        onChange={(e) => setLocalInitBalIn(Math.max(1, Number(e.target.value) || 100))}
+                        onChangeValue={setLocalInitBalIn}
                         className="flex-1 bg-[#07090E] border border-white/15 rounded-xl px-3 py-2 text-xs font-mono text-white"
                       />
                       <button
@@ -1172,12 +1167,12 @@ export default function BinaryTradingPage() {
                     </div>
                     <div>
                       <label className="text-slate-400 block mb-1">Min AI Confidence (%)</label>
-                      <input
-                        type="number"
+                      <NumericInput
                         min={50}
                         max={98}
+                        allowDecimal={false}
                         value={minConfIn}
-                        onChange={(e) => setMinConfIn(Number(e.target.value) || 68)}
+                        onChangeValue={setMinConfIn}
                         className="w-full bg-[#0D111A] border border-white/15 rounded-xl px-3 py-2 font-mono text-white"
                       />
                     </div>
@@ -1196,47 +1191,43 @@ export default function BinaryTradingPage() {
                       <label className="text-slate-400 block mb-1">
                         {stakeModeIn === "FIXED" ? "Base Stake ($0.35+)" : "Risk Per Trade (%)"}
                       </label>
-                      <input
-                        type="number"
-                        step={0.1}
+                      <NumericInput
                         min={stakeModeIn === "FIXED" ? 0.35 : 0.2}
                         value={stakeModeIn === "FIXED" ? stakeUsdIn : riskPctIn}
-                        onChange={(e) =>
-                          stakeModeIn === "FIXED"
-                            ? setStakeUsdIn(Number(e.target.value) || 0.35)
-                            : setRiskPctIn(Number(e.target.value) || 1)
+                        onChangeValue={(v) =>
+                          stakeModeIn === "FIXED" ? setStakeUsdIn(v) : setRiskPctIn(v)
                         }
                         className="w-full bg-[#0D111A] border border-white/15 rounded-xl px-3 py-2 font-mono text-white"
                       />
                     </div>
                     <div>
                       <label className="text-slate-400 block mb-1">Max Concurrent (Part-Trade)</label>
-                      <input
-                        type="number"
+                      <NumericInput
                         min={1}
                         max={15}
+                        allowDecimal={false}
                         value={maxConcIn}
-                        onChange={(e) => setMaxConcIn(Number(e.target.value) || 3)}
+                        onChangeValue={setMaxConcIn}
                         className="w-full bg-[#0D111A] border border-white/15 rounded-xl px-3 py-2 font-mono text-white"
                       />
                     </div>
                     <div>
                       <label className="text-slate-400 block mb-1">Max Per Symbol / Cooldown (s)</label>
                       <div className="flex gap-1.5">
-                        <input
-                          type="number"
+                        <NumericInput
                           min={1}
                           max={5}
+                          allowDecimal={false}
                           value={maxPerSymIn}
-                          onChange={(e) => setMaxPerSymIn(Number(e.target.value) || 1)}
+                          onChangeValue={setMaxPerSymIn}
                           className="w-1/2 bg-[#0D111A] border border-white/15 rounded-xl px-2 py-2 font-mono text-white"
                         />
-                        <input
-                          type="number"
+                        <NumericInput
                           min={5}
                           max={600}
+                          allowDecimal={false}
                           value={cooldownIn}
-                          onChange={(e) => setCooldownIn(Number(e.target.value) || 45)}
+                          onChangeValue={setCooldownIn}
                           className="w-1/2 bg-[#0D111A] border border-white/15 rounded-xl px-2 py-2 font-mono text-white"
                         />
                       </div>
@@ -1263,24 +1254,22 @@ export default function BinaryTradingPage() {
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
                         <div>
                           <label className="text-[10px] text-slate-400 block mb-1">Multiplier</label>
-                          <input
-                            type="number"
-                            step={0.1}
+                          <NumericInput
                             min={1.1}
                             max={5}
                             value={martMultIn}
-                            onChange={(e) => setMartMultIn(Number(e.target.value) || 2.1)}
+                            onChangeValue={setMartMultIn}
                             className="w-full bg-[#07090E] border border-white/15 rounded-lg px-2 py-1.5 font-mono text-white"
                           />
                         </div>
                         <div>
                           <label className="text-[10px] text-slate-400 block mb-1">Max Steps</label>
-                          <input
-                            type="number"
+                          <NumericInput
                             min={1}
                             max={5}
+                            allowDecimal={false}
                             value={martStepsIn}
-                            onChange={(e) => setMartStepsIn(Number(e.target.value) || 3)}
+                            onChangeValue={setMartStepsIn}
                             className="w-full bg-[#07090E] border border-white/15 rounded-lg px-2 py-1.5 font-mono text-white"
                           />
                         </div>
@@ -1297,11 +1286,10 @@ export default function BinaryTradingPage() {
                         </div>
                         <div>
                           <label className="text-[10px] text-slate-400 block mb-1">Max Stake ($)</label>
-                          <input
-                            type="number"
+                          <NumericInput
                             min={0.35}
                             value={maxSingleStakeIn}
-                            onChange={(e) => setMaxSingleStakeIn(Number(e.target.value) || 25)}
+                            onChangeValue={setMaxSingleStakeIn}
                             className="w-full bg-[#07090E] border border-white/15 rounded-lg px-2 py-1.5 font-mono text-white"
                           />
                         </div>
@@ -1322,11 +1310,10 @@ export default function BinaryTradingPage() {
                           <option value="USD">$</option>
                           <option value="PCT">%</option>
                         </select>
-                        <input
-                          type="number"
+                        <NumericInput
                           min={1}
                           value={slValIn}
-                          onChange={(e) => setSlValIn(Number(e.target.value) || 50)}
+                          onChangeValue={setSlValIn}
                           className="w-full bg-[#0D111A] border border-white/15 rounded-xl px-3 py-2 font-mono text-white"
                         />
                       </div>
@@ -1342,11 +1329,10 @@ export default function BinaryTradingPage() {
                           <option value="USD">$</option>
                           <option value="PCT">%</option>
                         </select>
-                        <input
-                          type="number"
+                        <NumericInput
                           min={1}
                           value={tpValIn}
-                          onChange={(e) => setTpValIn(Number(e.target.value) || 100)}
+                          onChangeValue={setTpValIn}
                           className="w-full bg-[#0D111A] border border-white/15 rounded-xl px-3 py-2 font-mono text-white"
                         />
                       </div>
