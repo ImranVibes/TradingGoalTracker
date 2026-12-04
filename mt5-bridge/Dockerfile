@@ -13,7 +13,7 @@ RUN chmod +x /app/start-bridge.sh
 
 EXPOSE 8000 3000
 
-HEALTHCHECK --interval=20s --timeout=5s --start-period=30s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=10s --start-period=90s --retries=5 \
   CMD curl -fsS http://127.0.0.1:8000/health || exit 1
 
 ENTRYPOINT ["/app/start-bridge.sh"]

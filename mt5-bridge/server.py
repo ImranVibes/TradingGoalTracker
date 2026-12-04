@@ -163,10 +163,18 @@ class CloseReq(BaseModel):
 
 @app.get("/health")
 def health():
+    if _mt5_client is None:
+        return {
+            "ok": True,
+            "rpycConnected": False,
+            "initialized": False,
+            "connected": False,
+            "login": STATE["login"],
+            "server": STATE["server"],
+        }
     try:
-        mt5 = get_mt5()
-        term = mt5.terminal_info()
-        acc = mt5.account_info()
+        term = _mt5_client.terminal_info()
+        acc = _mt5_client.account_info()
         return {
             "ok": True,
             "rpycConnected": True,
