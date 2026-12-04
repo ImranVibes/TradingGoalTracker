@@ -1,74 +1,135 @@
 import type { DerivCandle } from "./derivClient";
 
 export type BinaryStrategyId =
-  | "AUTO_ENSEMBLE"
-  | "SNAPBACK_REVERSAL"
-  | "MOMENTUM_SURGE"
-  | "SQUEEZE_BREAKOUT";
+  | "LIQUIDITY_SWEEP"
+  | "SQUEEZE_POP"
+  | "TRIPLE_EXHAUSTION"
+  | "VWAP_EMA_PULLBACK"
+  | "FVG_ENGULFING"
+  | "MICRO_BOX_RETEST";
 
+export type BinaryTimeframe = "1m" | "2m" | "3m" | "5m" | "1h";
 export type BinaryDirection = "CALL" | "PUT" | "NEUTRAL";
+export type MarketRegime = "TRENDING_UP" | "TRENDING_DOWN" | "RANGING" | "SQUEEZE";
+export type BinaryExecutionMode = "OR_MODE" | "CONFLUENCE_MODE";
+
+export const ALL_TIMEFRAMES: Array<{
+  id: BinaryTimeframe;
+  label: string;
+  granularitySec: number;
+  minutes: number;
+}> = [
+  { id: "1m", label: "1m", granularitySec: 60, minutes: 1 },
+  { id: "2m", label: "2m", granularitySec: 120, minutes: 2 },
+  { id: "3m", label: "3m", granularitySec: 180, minutes: 3 },
+  { id: "5m", label: "5m", granularitySec: 300, minutes: 5 },
+  { id: "1h", label: "1h", granularitySec: 3600, minutes: 60 },
+];
+
+export function timeframeToGranularitySec(tf: BinaryTimeframe): number {
+  return ALL_TIMEFRAMES.find((t) => t.id === tf)?.granularitySec ?? 60;
+}
+
+export function timeframeToMinutes(tf: BinaryTimeframe): number {
+  return ALL_TIMEFRAMES.find((t) => t.id === tf)?.minutes ?? 1;
+}
 
 export interface BinaryStrategyMeta {
   id: BinaryStrategyId;
   name: string;
-  expiryRange: string;
+  shortName: string;
+  defaultExpiryCandles: number;
+  regimeFit: string;
   summary: string;
 }
 
-export const BINARY_STRATEGIES: BinaryStrategyMeta[] = [
+export const ALL_BINARY_STRATEGIES: BinaryStrategyMeta[] = [
   {
-    id: "AUTO_ENSEMBLE",
-    name: "Auto Ensemble (Smart Select)",
-    expiryRange: "1m - 5m",
-    summary: "Dynamically picks the highest-probability binary setup across reversal, momentum, and breakout engines.",
+    id: "LIQUIDITY_SWEEP",
+    name: "Liquidity Sweep + Rejection Wick",
+    shortName: "Liquidity Sweep",
+    defaultExpiryCandles: 1,
+    regimeFit: "Ranging / Reversal",
+    summary: "15-bar swing high/low sweep closing back inside with >= 55% rejection wick.",
   },
   {
-    id: "SNAPBACK_REVERSAL",
-    name: "Snapback Reversal",
-    expiryRange: "1m - 2m",
-    summary: "Mean-reversion at Bollinger extremes with RSI(7) exhaustion, Stochastic hook, and rejection wick.",
+    id: "SQUEEZE_POP",
+    name: "Bollinger + Keltner Squeeze Pop",
+    shortName: "Squeeze Pop",
+    defaultExpiryCandles: 2,
+    regimeFit: "Squeeze Breakout",
+    summary: "BB(20,2) compressed inside Keltner(20,1.5) for 3+ bars, popping with >1.5x avg body.",
   },
   {
-    id: "MOMENTUM_SURGE",
-    name: "Momentum Surge",
-    expiryRange: "2m - 3m",
-    summary: "Micro-trend pullback continuation aligned with EMA(9/21/50), ADX strength, and MACD impulse.",
+    id: "TRIPLE_EXHAUSTION",
+    name: "Triple-Exhaustion Extreme Bounce",
+    shortName: "Triple Exhaustion",
+    defaultExpiryCandles: 1,
+    regimeFit: "Extreme Mean Reversion",
+    summary: "3+ consecutive candles closing outside BB(20,2.5) with RSI(7) > 82 or < 18.",
   },
   {
-    id: "SQUEEZE_BREAKOUT",
-    name: "Squeeze Breakout",
-    expiryRange: "3m - 5m",
-    summary: "Volatility expansion out of Bollinger compression confirmed by CCI(14) and directional candle body.",
+    id: "VWAP_EMA_PULLBACK",
+    name: "VWAP + 9/21 EMA Micro-Pullback",
+    shortName: "VWAP EMA Pullback",
+    defaultExpiryCandles: 2,
+    regimeFit: "Trending (ADX > 22)",
+    summary: "Trend continuation pullback to EMA(9) or VWAP with RSI(7) reset & confirmation candle.",
+  },
+  {
+    id: "FVG_ENGULFING",
+    name: "Fair Value Gap Tap + Engulfing",
+    shortName: "FVG Engulfing",
+    defaultExpiryCandles: 3,
+    regimeFit: "Smart Money Reaction",
+    summary: "Price taps an unmitigated 3-candle Fair Value Gap and prints an engulfing candle.",
+  },
+  {
+    id: "MICRO_BOX_RETEST",
+    name: "10-Bar Micro-Box Breakout & Retest",
+    shortName: "Micro-Box Retest",
+    defaultExpiryCandles: 3,
+    regimeFit: "Breakout Continuation",
+    summary: "Clean breakout of 10-bar range followed by a retest candle holding outside the box.",
   },
 ];
+
+// Backward-compatible alias
+export const BINARY_STRATEGIES = ALL_BINARY_STRATEGIES;
+
+export interface StrategyVote {
+  strategyId: BinaryStrategyId;
+  direction: Exclude<BinaryDirection, "NEUTRAL">;
+  confidence: number;
+  expiryCandles: number;
+  reason: string;
+}
 
 export interface BinaryIndicatorSnapshot {
   price: number;
   ema9: number;
   ema21: number;
-  ema50: number;
+  vwap: number;
   rsi7: number;
-  rsi14: number;
-  stochK: number;
-  stochD: number;
-  bbUpper: number;
-  bbMiddle: number;
-  bbLower: number;
-  bbPercentB: number; // 0 = lower, 0.5 = mid, 1 = upper
-  bbWidthPct: number;
-  cci14: number;
   adx14: number;
-  macdHist: number;
-  prevMacdHist: number;
-  emaTrend: "BULLISH" | "BEARISH" | "SIDEWAYS";
+  bbUpper20: number;
+  bbLower20: number;
+  bbWidthPct: number;
+  kcUpper: number;
+  kcLower: number;
+  regime: MarketRegime;
 }
 
 export interface BinarySignalResult {
   direction: BinaryDirection;
   confidence: number; // 0 - 100
-  recommendedExpiryMinutes: 1 | 2 | 3 | 5;
-  strategyUsed: Exclude<BinaryStrategyId, "AUTO_ENSEMBLE">;
+  recommendedExpiryCandles: number;
+  recommendedExpiryMinutes: number;
+  strategyUsed: BinaryStrategyId;
+  agreeingStrategies: BinaryStrategyId[];
+  votes: StrategyVote[];
   reasons: string[];
+  regime: MarketRegime;
   indicators: BinaryIndicatorSnapshot;
   timestamp: number;
 }
@@ -108,84 +169,28 @@ export function calcRSIArray(closes: number[], period: number): number[] {
   return out;
 }
 
-export function calcStochastic(
-  candles: DerivCandle[],
-  kPeriod = 5,
-  dPeriod = 3
-): { k: number; d: number; prevK: number; prevD: number } {
-  if (candles.length < kPeriod + dPeriod) {
-    return { k: 50, d: 50, prevK: 50, prevD: 50 };
+function calcATRArray(candles: DerivCandle[], period = 20): number[] {
+  if (candles.length === 0) return [];
+  const trs: number[] = [candles[0].high - candles[0].low];
+  for (let i = 1; i < candles.length; i++) {
+    const c = candles[i];
+    const p = candles[i - 1];
+    trs.push(Math.max(c.high - c.low, Math.abs(c.high - p.close), Math.abs(c.low - p.close)));
   }
-  const rawK: number[] = [];
-  for (let i = kPeriod - 1; i < candles.length; i++) {
-    let highest = -Infinity;
-    let lowest = Infinity;
-    for (let j = i - kPeriod + 1; j <= i; j++) {
-      if (candles[j].high > highest) highest = candles[j].high;
-      if (candles[j].low < lowest) lowest = candles[j].low;
-    }
-    const range = highest - lowest;
-    rawK.push(range === 0 ? 50 : ((candles[i].close - lowest) / range) * 100);
-  }
-  // Smooth %K with 3-SMA
-  const smoothK: number[] = [];
-  for (let i = 2; i < rawK.length; i++) {
-    smoothK.push((rawK[i] + rawK[i - 1] + rawK[i - 2]) / 3);
-  }
-  if (smoothK.length < dPeriod + 1) {
-    const last = smoothK[smoothK.length - 1] ?? 50;
-    return { k: last, d: last, prevK: last, prevD: last };
-  }
-  const dArr: number[] = [];
-  for (let i = dPeriod - 1; i < smoothK.length; i++) {
-    let sum = 0;
-    for (let j = i - dPeriod + 1; j <= i; j++) sum += smoothK[j];
-    dArr.push(sum / dPeriod);
-  }
-  const k = smoothK[smoothK.length - 1];
-  const prevK = smoothK[smoothK.length - 2];
-  const d = dArr[dArr.length - 1];
-  const prevD = dArr[dArr.length - 2];
-  return { k, d, prevK, prevD };
+  return calcEMAArray(trs, period);
 }
 
-export function calcBollinger(closes: number[], period = 20, mult = 2.0) {
-  if (closes.length < period) {
-    const last = closes[closes.length - 1] || 0;
-    return { upper: last, middle: last, lower: last, percentB: 0.5, widthPct: 0, prevWidthPct: 0 };
-  }
-  const slice = closes.slice(-period);
-  const mean = slice.reduce((a, b) => a + b, 0) / period;
-  const variance = slice.reduce((a, b) => a + (b - mean) ** 2, 0) / period;
+function calcBollingerAt(closes: number[], endIdx: number, period = 20, mult = 2.0) {
+  const start = Math.max(0, endIdx - period + 1);
+  const slice = closes.slice(start, endIdx + 1);
+  const n = slice.length || 1;
+  const mean = slice.reduce((a, b) => a + b, 0) / n;
+  const variance = slice.reduce((a, b) => a + (b - mean) ** 2, 0) / n;
   const std = Math.sqrt(variance);
   const upper = mean + mult * std;
   const lower = mean - mult * std;
-  const last = closes[closes.length - 1];
-  const bandSpan = upper - lower;
-  const percentB = bandSpan === 0 ? 0.5 : (last - lower) / bandSpan;
-  const widthPct = mean === 0 ? 0 : (bandSpan / mean) * 100;
-
-  // Previous width for squeeze expansion check
-  let prevWidthPct = widthPct;
-  if (closes.length >= period + 3) {
-    const prevSlice = closes.slice(-period - 3, -3);
-    const pMean = prevSlice.reduce((a, b) => a + b, 0) / period;
-    const pVar = prevSlice.reduce((a, b) => a + (b - pMean) ** 2, 0) / period;
-    const pStd = Math.sqrt(pVar);
-    prevWidthPct = pMean === 0 ? 0 : ((2 * mult * pStd) / pMean) * 100;
-  }
-
-  return { upper, middle: mean, lower, percentB, widthPct, prevWidthPct };
-}
-
-export function calcCCI(candles: DerivCandle[], period = 14): number {
-  if (candles.length < period) return 0;
-  const slice = candles.slice(-period);
-  const tps = slice.map((c) => (c.high + c.low + c.close) / 3);
-  const sma = tps.reduce((a, b) => a + b, 0) / period;
-  const meanDev = tps.reduce((a, b) => a + Math.abs(b - sma), 0) / period;
-  if (meanDev === 0) return 0;
-  return (tps[tps.length - 1] - sma) / (0.015 * meanDev);
+  const widthPct = mean === 0 ? 0 : ((upper - lower) / mean) * 100;
+  return { upper, middle: mean, lower, widthPct };
 }
 
 export function calcADX(candles: DerivCandle[], period = 14): number {
@@ -228,367 +233,430 @@ export function calcADX(candles: DerivCandle[], period = 14): number {
   return recent.reduce((a, b) => a + b, 0) / recent.length;
 }
 
+function calcRollingVWAP(candles: DerivCandle[], lookback = 30): number {
+  const slice = candles.slice(-lookback);
+  if (slice.length === 0) return 0;
+  let pvSum = 0;
+  let vSum = 0;
+  for (const c of slice) {
+    const typical = (c.high + c.low + c.close) / 3;
+    // Deriv ticks_history candles don't include volume; approximate activity weight with true range
+    const weight = Math.max(c.high - c.low, 1e-6);
+    pvSum += typical * weight;
+    vSum += weight;
+  }
+  return vSum === 0 ? slice[slice.length - 1].close : pvSum / vSum;
+}
+
 export function analyzeBinarySignal(
   candles: DerivCandle[],
-  strategy: BinaryStrategyId = "AUTO_ENSEMBLE",
-  preferredExpiryMinutes: 1 | 2 | 3 | 5 = 2
+  options?: {
+    enabledStrategies?: BinaryStrategyId[];
+    executionMode?: BinaryExecutionMode;
+    minConfidence?: number;
+    timeframe?: BinaryTimeframe;
+    expiryCandlesOverride?: number;
+  }
 ): BinarySignalResult {
-  // Use closed candles (all except potentially forming last if we want strict zero-repainting,
-  // or if length >= 50 use up to last closed candle -2 and confirm with -1)
-  const safeCandles = candles.length >= 2 ? candles : [];
-  const closes = safeCandles.map((c) => c.close);
-  const lastCandle = safeCandles[safeCandles.length - 1] || {
-    time: Math.floor(Date.now() / 1000),
-    open: 0,
-    high: 0,
-    low: 0,
-    close: 0,
-  };
-  const prevCandle = safeCandles[safeCandles.length - 2] || lastCandle;
+  const tf = options?.timeframe ?? "1m";
+  const tfMinutes = timeframeToMinutes(tf);
+  const enabledSet = new Set<BinaryStrategyId>(
+    options?.enabledStrategies && options.enabledStrategies.length > 0
+      ? options.enabledStrategies
+      : ALL_BINARY_STRATEGIES.map((s) => s.id)
+  );
+  const execMode: BinaryExecutionMode = options?.executionMode ?? "OR_MODE";
+  const minConfidence = options?.minConfidence ?? 65;
 
-  if (safeCandles.length < 35) {
+  const emptyResult = (reason: string): BinarySignalResult => {
+    const price = candles[candles.length - 1]?.close ?? 0;
     return {
       direction: "NEUTRAL",
       confidence: 0,
-      recommendedExpiryMinutes: preferredExpiryMinutes,
-      strategyUsed: "SNAPBACK_REVERSAL",
-      reasons: ["Waiting for sufficient candle history (need 35+ candles)"],
+      recommendedExpiryCandles: options?.expiryCandlesOverride || 1,
+      recommendedExpiryMinutes: (options?.expiryCandlesOverride || 1) * tfMinutes,
+      strategyUsed: "LIQUIDITY_SWEEP",
+      agreeingStrategies: [],
+      votes: [],
+      reasons: [reason],
+      regime: "RANGING",
       indicators: {
-        price: lastCandle.close,
-        ema9: lastCandle.close,
-        ema21: lastCandle.close,
-        ema50: lastCandle.close,
+        price,
+        ema9: price,
+        ema21: price,
+        vwap: price,
         rsi7: 50,
-        rsi14: 50,
-        stochK: 50,
-        stochD: 50,
-        bbUpper: lastCandle.close,
-        bbMiddle: lastCandle.close,
-        bbLower: lastCandle.close,
-        bbPercentB: 0.5,
-        bbWidthPct: 0,
-        cci14: 0,
         adx14: 15,
-        macdHist: 0,
-        prevMacdHist: 0,
-        emaTrend: "SIDEWAYS",
+        bbUpper20: price,
+        bbLower20: price,
+        bbWidthPct: 0,
+        kcUpper: price,
+        kcLower: price,
+        regime: "RANGING",
       },
       timestamp: Date.now(),
     };
+  };
+
+  if (candles.length < 35) {
+    return emptyResult("Waiting for sufficient candle history (need 35+ candles)");
   }
+
+  const closes = candles.map((c) => c.close);
+  const idx = candles.length - 1;
+  const curr = candles[idx];
+  const prev = candles[idx - 1];
 
   const ema9Arr = calcEMAArray(closes, 9);
   const ema21Arr = calcEMAArray(closes, 21);
-  const ema50Arr = calcEMAArray(closes, 50);
-  const ema12Arr = calcEMAArray(closes, 12);
-  const ema26Arr = calcEMAArray(closes, 26);
-  const macdLine = ema12Arr.map((v, i) => v - ema26Arr[i]);
-  const macdSignal = calcEMAArray(macdLine, 9);
-
+  const ema20Arr = calcEMAArray(closes, 20);
+  const atr20Arr = calcATRArray(candles, 20);
   const rsi7Arr = calcRSIArray(closes, 7);
-  const rsi14Arr = calcRSIArray(closes, 14);
-  const stoch = calcStochastic(safeCandles, 5, 3);
-  const bb = calcBollinger(closes, 20, 2.0);
-  const cci14 = calcCCI(safeCandles, 14);
-  const adx14 = calcADX(safeCandles, 14);
+  const adx14 = calcADX(candles, 14);
+  const vwap = calcRollingVWAP(candles, 30);
 
-  const idx = closes.length - 1;
   const ema9 = ema9Arr[idx];
   const ema21 = ema21Arr[idx];
-  const ema50 = ema50Arr[idx];
   const rsi7 = rsi7Arr[idx];
-  const prevRsi7 = rsi7Arr[idx - 1] ?? rsi7;
-  const rsi14 = rsi14Arr[idx];
-  const macdHist = macdLine[idx] - macdSignal[idx];
-  const prevMacdHist = (macdLine[idx - 1] ?? 0) - (macdSignal[idx - 1] ?? 0);
+  const bb20 = calcBollingerAt(closes, idx, 20, 2.0);
+  const kcMid = ema20Arr[idx];
+  const kcAtr = atr20Arr[idx];
+  const kcUpper = kcMid + 1.5 * kcAtr;
+  const kcLower = kcMid - 1.5 * kcAtr;
 
-  const emaTrend: BinaryIndicatorSnapshot["emaTrend"] =
-    ema9 > ema21 && ema21 > ema50
-      ? "BULLISH"
-      : ema9 < ema21 && ema21 < ema50
-      ? "BEARISH"
-      : "SIDEWAYS";
+  // Determine Market Regime
+  let squeezeBars = 0;
+  for (let b = idx; b >= Math.max(20, idx - 5); b--) {
+    const bbB = calcBollingerAt(closes, b, 20, 2.0);
+    const kU = ema20Arr[b] + 1.5 * atr20Arr[b];
+    const kL = ema20Arr[b] - 1.5 * atr20Arr[b];
+    if (bbB.upper < kU && bbB.lower > kL) squeezeBars++;
+  }
+
+  let regime: MarketRegime = "RANGING";
+  if (squeezeBars >= 3) {
+    regime = "SQUEEZE";
+  } else if (adx14 > 22) {
+    regime = ema9 >= ema21 ? "TRENDING_UP" : "TRENDING_DOWN";
+  }
 
   const indicators: BinaryIndicatorSnapshot = {
-    price: lastCandle.close,
+    price: curr.close,
     ema9,
     ema21,
-    ema50,
+    vwap,
     rsi7: Number(rsi7.toFixed(1)),
-    rsi14: Number(rsi14.toFixed(1)),
-    stochK: Number(stoch.k.toFixed(1)),
-    stochD: Number(stoch.d.toFixed(1)),
-    bbUpper: bb.upper,
-    bbMiddle: bb.middle,
-    bbLower: bb.lower,
-    bbPercentB: Number(bb.percentB.toFixed(3)),
-    bbWidthPct: Number(bb.widthPct.toFixed(3)),
-    cci14: Number(cci14.toFixed(1)),
     adx14: Number(adx14.toFixed(1)),
-    macdHist,
-    prevMacdHist,
-    emaTrend,
+    bbUpper20: bb20.upper,
+    bbLower20: bb20.lower,
+    bbWidthPct: Number(bb20.widthPct.toFixed(3)),
+    kcUpper,
+    kcLower,
+    regime,
   };
 
-  // Evaluate each strategy independently
-  const candidates: Array<{
-    strategyUsed: Exclude<BinaryStrategyId, "AUTO_ENSEMBLE">;
-    direction: BinaryDirection;
-    confidence: number;
-    recommendedExpiryMinutes: 1 | 2 | 3 | 5;
-    reasons: string[];
-  }> = [];
+  const votes: StrategyVote[] = [];
 
-  // 1. SNAPBACK_REVERSAL (1m-2m Mean Reversion)
-  {
-    const candleRange = Math.max(lastCandle.high - lastCandle.low, 1e-9);
-    const lowerWick = Math.min(lastCandle.open, lastCandle.close) - lastCandle.low;
-    const upperWick = lastCandle.high - Math.max(lastCandle.open, lastCandle.close);
-    const bullishRejection = lowerWick / candleRange >= 0.35 || lastCandle.close > lastCandle.open;
-    const bearishRejection = upperWick / candleRange >= 0.35 || lastCandle.close < lastCandle.open;
+  // 1. LIQUIDITY_SWEEP (15-candle swing high/low sweep + >= 55% rejection wick)
+  if (enabledSet.has("LIQUIDITY_SWEEP")) {
+    const lookback = candles.slice(idx - 15, idx);
+    const swingHigh = Math.max(...lookback.map((c) => c.high));
+    const swingLow = Math.min(...lookback.map((c) => c.low));
+    const range = Math.max(curr.high - curr.low, 1e-9);
+    const lowerWick = Math.min(curr.open, curr.close) - curr.low;
+    const upperWick = curr.high - Math.max(curr.open, curr.close);
+    const lowerWickPct = (lowerWick / range) * 100;
+    const upperWickPct = (upperWick / range) * 100;
 
-    let callScore = 0;
-    const callReasons: string[] = [];
-    if (bb.percentB <= 0.12) {
-      callScore += 28;
-      callReasons.push(`Price at lower Bollinger Band (%B ${(bb.percentB * 100).toFixed(0)}%)`);
-    }
-    if (rsi7 <= 28) {
-      callScore += 26;
-      callReasons.push(`RSI(7) oversold (${rsi7.toFixed(1)})`);
-    } else if (rsi7 <= 35 && rsi7 > prevRsi7) {
-      callScore += 18;
-      callReasons.push(`RSI(7) hooking up from ${prevRsi7.toFixed(1)}`);
-    }
-    if (stoch.k < 25 && stoch.k > stoch.d) {
-      callScore += 22;
-      callReasons.push(`Stochastic bullish cross (${stoch.k.toFixed(0)} > ${stoch.d.toFixed(0)})`);
-    } else if (stoch.k < 22) {
-      callScore += 12;
-    }
-    if (cci14 < -110) {
-      callScore += 14;
-      callReasons.push(`CCI(14) stretched (${cci14.toFixed(0)})`);
-    }
-    if (bullishRejection && callScore > 30) {
-      callScore += 12;
-      callReasons.push("Bullish rejection wick / bounce candle");
-    }
-
-    let putScore = 0;
-    const putReasons: string[] = [];
-    if (bb.percentB >= 0.88) {
-      putScore += 28;
-      putReasons.push(`Price at upper Bollinger Band (%B ${(bb.percentB * 100).toFixed(0)}%)`);
-    }
-    if (rsi7 >= 72) {
-      putScore += 26;
-      putReasons.push(`RSI(7) overbought (${rsi7.toFixed(1)})`);
-    } else if (rsi7 >= 65 && rsi7 < prevRsi7) {
-      putScore += 18;
-      putReasons.push(`RSI(7) hooking down from ${prevRsi7.toFixed(1)}`);
-    }
-    if (stoch.k > 75 && stoch.k < stoch.d) {
-      putScore += 22;
-      putReasons.push(`Stochastic bearish cross (${stoch.k.toFixed(0)} < ${stoch.d.toFixed(0)})`);
-    } else if (stoch.k > 78) {
-      putScore += 12;
-    }
-    if (cci14 > 110) {
-      putScore += 14;
-      putReasons.push(`CCI(14) stretched (+${cci14.toFixed(0)})`);
-    }
-    if (bearishRejection && putScore > 30) {
-      putScore += 12;
-      putReasons.push("Bearish rejection wick / fade candle");
-    }
-
-    if (callScore >= putScore && callScore >= 52) {
-      candidates.push({
-        strategyUsed: "SNAPBACK_REVERSAL",
+    if (curr.low < swingLow && curr.close > swingLow && lowerWickPct >= 55) {
+      const conf = Math.min(96, Math.round(68 + (lowerWickPct - 55) * 0.6 + (rsi7 < 35 ? 10 : 0)));
+      votes.push({
+        strategyId: "LIQUIDITY_SWEEP",
         direction: "CALL",
-        confidence: Math.min(96, callScore),
-        recommendedExpiryMinutes: rsi7 <= 22 ? 1 : 2,
-        reasons: callReasons,
+        confidence: conf,
+        expiryCandles: 1,
+        reason: `Liquidity Sweep of 15-bar low (${swingLow.toFixed(4)}) + ${lowerWickPct.toFixed(0)}% rejection wick`,
       });
-    } else if (putScore > callScore && putScore >= 52) {
-      candidates.push({
-        strategyUsed: "SNAPBACK_REVERSAL",
+    } else if (curr.high > swingHigh && curr.close < swingHigh && upperWickPct >= 55) {
+      const conf = Math.min(96, Math.round(68 + (upperWickPct - 55) * 0.6 + (rsi7 > 65 ? 10 : 0)));
+      votes.push({
+        strategyId: "LIQUIDITY_SWEEP",
         direction: "PUT",
-        confidence: Math.min(96, putScore),
-        recommendedExpiryMinutes: rsi7 >= 78 ? 1 : 2,
-        reasons: putReasons,
+        confidence: conf,
+        expiryCandles: 1,
+        reason: `Liquidity Sweep of 15-bar high (${swingHigh.toFixed(4)}) + ${upperWickPct.toFixed(0)}% rejection wick`,
       });
     }
   }
 
-  // 2. MOMENTUM_SURGE (2m-3m Micro-Trend Continuation)
-  {
-    let callScore = 0;
-    const callReasons: string[] = [];
-    if (emaTrend === "BULLISH") {
-      callScore += 28;
-      callReasons.push("EMA 9 > 21 > 50 bullish stack");
+  // 2. SQUEEZE_POP (BB contracted inside KC for >= 3 prior bars, first close outside with body > 1.5x avg)
+  if (enabledSet.has("SQUEEZE_POP")) {
+    let priorSqueezeCount = 0;
+    for (let b = idx - 1; b >= Math.max(20, idx - 6); b--) {
+      const bbB = calcBollingerAt(closes, b, 20, 2.0);
+      const kU = ema20Arr[b] + 1.5 * atr20Arr[b];
+      const kL = ema20Arr[b] - 1.5 * atr20Arr[b];
+      if (bbB.upper <= kU && bbB.lower >= kL) {
+        priorSqueezeCount++;
+      } else {
+        break;
+      }
     }
-    if (adx14 >= 20) {
-      callScore += 18;
-      callReasons.push(`ADX(14) trend strength (${adx14.toFixed(1)})`);
-    }
-    if (lastCandle.close > ema9 && prevCandle.low <= ema21 * 1.001) {
-      callScore += 22;
-      callReasons.push("Pullback bounce off EMA(21) zone");
-    } else if (lastCandle.close > ema9 && rsi14 >= 48 && rsi14 <= 66) {
-      callScore += 16;
-      callReasons.push(`Healthy bullish RSI(14) zone (${rsi14.toFixed(1)})`);
-    }
-    if (macdHist > 0 && macdHist > prevMacdHist) {
-      callScore += 20;
-      callReasons.push("MACD histogram expanding positive");
-    }
-    if (stoch.k > stoch.d && stoch.k < 80) {
-      callScore += 12;
-      callReasons.push("Stochastic momentum aligned up");
-    }
+    const avgBody =
+      candles
+        .slice(idx - 10, idx)
+        .reduce((s, c) => s + Math.abs(c.close - c.open), 0) / 10;
+    const currBody = Math.abs(curr.close - curr.open);
 
-    let putScore = 0;
-    const putReasons: string[] = [];
-    if (emaTrend === "BEARISH") {
-      putScore += 28;
-      putReasons.push("EMA 9 < 21 < 50 bearish stack");
+    if (priorSqueezeCount >= 3 && currBody > avgBody * 1.5) {
+      if (curr.close > bb20.upper && curr.close > kcUpper) {
+        votes.push({
+          strategyId: "SQUEEZE_POP",
+          direction: "CALL",
+          confidence: Math.min(94, Math.round(74 + priorSqueezeCount * 3)),
+          expiryCandles: 2,
+          reason: `Squeeze Pop UP after ${priorSqueezeCount} compressed bars (body ${(currBody / Math.max(avgBody, 1e-9)).toFixed(1)}x avg)`,
+        });
+      } else if (curr.close < bb20.lower && curr.close < kcLower) {
+        votes.push({
+          strategyId: "SQUEEZE_POP",
+          direction: "PUT",
+          confidence: Math.min(94, Math.round(74 + priorSqueezeCount * 3)),
+          expiryCandles: 2,
+          reason: `Squeeze Pop DOWN after ${priorSqueezeCount} compressed bars (body ${(currBody / Math.max(avgBody, 1e-9)).toFixed(1)}x avg)`,
+        });
+      }
     }
-    if (adx14 >= 20) {
-      putScore += 18;
-      putReasons.push(`ADX(14) trend strength (${adx14.toFixed(1)})`);
-    }
-    if (lastCandle.close < ema9 && prevCandle.high >= ema21 * 0.999) {
-      putScore += 22;
-      putReasons.push("Pullback rejection off EMA(21) zone");
-    } else if (lastCandle.close < ema9 && rsi14 >= 34 && rsi14 <= 52) {
-      putScore += 16;
-      putReasons.push(`Healthy bearish RSI(14) zone (${rsi14.toFixed(1)})`);
-    }
-    if (macdHist < 0 && macdHist < prevMacdHist) {
-      putScore += 20;
-      putReasons.push("MACD histogram expanding negative");
-    }
-    if (stoch.k < stoch.d && stoch.k > 20) {
-      putScore += 12;
-      putReasons.push("Stochastic momentum aligned down");
-    }
+  }
 
-    if (callScore >= putScore && callScore >= 55 && emaTrend === "BULLISH") {
-      candidates.push({
-        strategyUsed: "MOMENTUM_SURGE",
-        direction: "CALL",
-        confidence: Math.min(95, callScore),
-        recommendedExpiryMinutes: 3,
-        reasons: callReasons,
-      });
-    } else if (putScore > callScore && putScore >= 55 && emaTrend === "BEARISH") {
-      candidates.push({
-        strategyUsed: "MOMENTUM_SURGE",
+  // 3. TRIPLE_EXHAUSTION (>= 3 consecutive candles closing outside BB(20,2.5) + RSI(7) > 82 or < 18)
+  if (enabledSet.has("TRIPLE_EXHAUSTION")) {
+    const c1 = candles[idx - 2];
+    const c2 = candles[idx - 1];
+    const c3 = curr;
+    const bb1 = calcBollingerAt(closes, idx - 2, 20, 2.5);
+    const bb2 = calcBollingerAt(closes, idx - 1, 20, 2.5);
+    const bb3 = calcBollingerAt(closes, idx, 20, 2.5);
+
+    const threeGreenOut =
+      c1.close > c1.open &&
+      c2.close > c2.open &&
+      c3.close > c3.open &&
+      c1.close > bb1.upper &&
+      c2.close > bb2.upper &&
+      c3.close > bb3.upper;
+
+    const threeRedOut =
+      c1.close < c1.open &&
+      c2.close < c2.open &&
+      c3.close < c3.open &&
+      c1.close < bb1.lower &&
+      c2.close < bb2.lower &&
+      c3.close < bb3.lower;
+
+    if (threeGreenOut && rsi7 > 82) {
+      votes.push({
+        strategyId: "TRIPLE_EXHAUSTION",
         direction: "PUT",
-        confidence: Math.min(95, putScore),
-        recommendedExpiryMinutes: 3,
-        reasons: putReasons,
+        confidence: Math.min(95, Math.round(76 + (rsi7 - 82) * 1.1)),
+        expiryCandles: 1,
+        reason: `Triple-Exhaustion UP outside BB(2.5) + RSI(7)=${rsi7.toFixed(1)} (>82)`,
+      });
+    } else if (threeRedOut && rsi7 < 18) {
+      votes.push({
+        strategyId: "TRIPLE_EXHAUSTION",
+        direction: "CALL",
+        confidence: Math.min(95, Math.round(76 + (18 - rsi7) * 1.1)),
+        expiryCandles: 1,
+        reason: `Triple-Exhaustion DOWN outside BB(2.5) + RSI(7)=${rsi7.toFixed(1)} (<18)`,
       });
     }
   }
 
-  // 3. SQUEEZE_BREAKOUT (3m-5m Volatility Expansion)
-  {
-    const expanding = bb.widthPct > bb.prevWidthPct * 1.08;
-    const bodyRatio =
-      Math.abs(lastCandle.close - lastCandle.open) /
-      Math.max(lastCandle.high - lastCandle.low, 1e-9);
+  // 4. VWAP_EMA_PULLBACK (ADX > 22, EMA9/21 + VWAP pullback + RSI(7) reset + confirmation candle)
+  if (enabledSet.has("VWAP_EMA_PULLBACK") && adx14 > 22) {
+    const bullTrend = ema9 > ema21 && curr.close > vwap;
+    const bearTrend = ema9 < ema21 && curr.close < vwap;
+    const prevRsi7 = rsi7Arr[idx - 1] ?? rsi7;
 
-    let callScore = 0;
-    const callReasons: string[] = [];
-    if (expanding && lastCandle.close > bb.middle) {
-      callScore += 26;
-      callReasons.push("Bollinger volatility expanding upward");
-    }
-    if (cci14 >= 100) {
-      callScore += 24;
-      callReasons.push(`CCI(14) breakout impulse (+${cci14.toFixed(0)})`);
-    }
-    if (lastCandle.close > lastCandle.open && bodyRatio >= 0.55) {
-      callScore += 20;
-      callReasons.push("Strong bullish breakout candle body");
-    }
-    if (ema9 > ema21 && macdHist > prevMacdHist) {
-      callScore += 18;
-      callReasons.push("EMA(9>21) + MACD confirming breakout");
-    }
-
-    let putScore = 0;
-    const putReasons: string[] = [];
-    if (expanding && lastCandle.close < bb.middle) {
-      putScore += 26;
-      putReasons.push("Bollinger volatility expanding downward");
-    }
-    if (cci14 <= -100) {
-      putScore += 24;
-      putReasons.push(`CCI(14) breakdown impulse (${cci14.toFixed(0)})`);
-    }
-    if (lastCandle.close < lastCandle.open && bodyRatio >= 0.55) {
-      putScore += 20;
-      putReasons.push("Strong bearish breakdown candle body");
-    }
-    if (ema9 < ema21 && macdHist < prevMacdHist) {
-      putScore += 18;
-      putReasons.push("EMA(9<21) + MACD confirming breakdown");
-    }
-
-    if (callScore >= putScore && callScore >= 58) {
-      candidates.push({
-        strategyUsed: "SQUEEZE_BREAKOUT",
+    if (
+      bullTrend &&
+      (prev.low <= ema9Arr[idx - 1] * 1.001 || prev.low <= vwap * 1.001) &&
+      (rsi7 < 40 || prevRsi7 < 40) &&
+      curr.close > curr.open
+    ) {
+      votes.push({
+        strategyId: "VWAP_EMA_PULLBACK",
         direction: "CALL",
-        confidence: Math.min(94, callScore),
-        recommendedExpiryMinutes: 5,
-        reasons: callReasons,
+        confidence: Math.min(92, Math.round(70 + Math.min(adx14 - 22, 18))),
+        expiryCandles: 2,
+        reason: `VWAP + 9/21 EMA Bullish Pullback (ADX=${adx14.toFixed(1)}, RSI7=${rsi7.toFixed(1)})`,
       });
-    } else if (putScore > callScore && putScore >= 58) {
-      candidates.push({
-        strategyUsed: "SQUEEZE_BREAKOUT",
+    } else if (
+      bearTrend &&
+      (prev.high >= ema9Arr[idx - 1] * 0.999 || prev.high >= vwap * 0.999) &&
+      (rsi7 > 60 || prevRsi7 > 60) &&
+      curr.close < curr.open
+    ) {
+      votes.push({
+        strategyId: "VWAP_EMA_PULLBACK",
         direction: "PUT",
-        confidence: Math.min(94, putScore),
-        recommendedExpiryMinutes: 5,
-        reasons: putReasons,
+        confidence: Math.min(92, Math.round(70 + Math.min(adx14 - 22, 18))),
+        expiryCandles: 2,
+        reason: `VWAP + 9/21 EMA Bearish Pullback (ADX=${adx14.toFixed(1)}, RSI7=${rsi7.toFixed(1)})`,
       });
     }
   }
 
-  // Filter by selected strategy
-  const filtered =
-    strategy === "AUTO_ENSEMBLE"
-      ? candidates
-      : candidates.filter((c) => c.strategyUsed === strategy);
+  // 5. FVG_ENGULFING (Unmitigated 3-candle Fair Value Gap tap + engulfing candle)
+  if (enabledSet.has("FVG_ENGULFING")) {
+    const bullEngulfing =
+      curr.close > curr.open &&
+      prev.close < prev.open &&
+      curr.close >= prev.open &&
+      curr.open <= prev.close;
+    const bearEngulfing =
+      curr.close < curr.open &&
+      prev.close > prev.open &&
+      curr.close <= prev.open &&
+      curr.open >= prev.close;
 
-  if (filtered.length === 0) {
+    if (bullEngulfing) {
+      // Search recent 20 bars for unmitigated bullish FVG (c[k-2].high < c[k].low)
+      for (let k = idx - 2; k >= Math.max(2, idx - 22); k--) {
+        const gapLow = candles[k - 2].high;
+        const gapHigh = candles[k].low;
+        if (gapHigh > gapLow) {
+          // Check if price tapped this FVG on prev or curr bar
+          if (curr.low <= gapHigh && curr.close >= gapLow) {
+            votes.push({
+              strategyId: "FVG_ENGULFING",
+              direction: "CALL",
+              confidence: 78,
+              expiryCandles: 3,
+              reason: `Bullish FVG tap (${gapLow.toFixed(4)}-${gapHigh.toFixed(4)}) + Bullish Engulfing`,
+            });
+            break;
+          }
+        }
+      }
+    } else if (bearEngulfing) {
+      for (let k = idx - 2; k >= Math.max(2, idx - 22); k--) {
+        const gapHigh = candles[k - 2].low;
+        const gapLow = candles[k].high;
+        if (gapHigh > gapLow) {
+          if (curr.high >= gapLow && curr.close <= gapHigh) {
+            votes.push({
+              strategyId: "FVG_ENGULFING",
+              direction: "PUT",
+              confidence: 78,
+              expiryCandles: 3,
+              reason: `Bearish FVG tap (${gapLow.toFixed(4)}-${gapHigh.toFixed(4)}) + Bearish Engulfing`,
+            });
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  // 6. MICRO_BOX_RETEST (10-bar box breakout on prev bar + retest candle holding outside)
+  if (enabledSet.has("MICRO_BOX_RETEST")) {
+    const boxSlice = candles.slice(idx - 11, idx - 1);
+    const boxHigh = Math.max(...boxSlice.map((c) => c.high));
+    const boxLow = Math.min(...boxSlice.map((c) => c.low));
+
+    // Bullish breakout on prev, curr retests near boxHigh and closes above boxHigh
+    if (
+      prev.close > boxHigh &&
+      prev.open <= boxHigh * 1.002 &&
+      curr.low <= boxHigh * 1.001 &&
+      curr.close > boxHigh &&
+      curr.close >= curr.open
+    ) {
+      votes.push({
+        strategyId: "MICRO_BOX_RETEST",
+        direction: "CALL",
+        confidence: 77,
+        expiryCandles: 3,
+        reason: `10-Bar Micro-Box Bullish Breakout & Retest above ${boxHigh.toFixed(4)}`,
+      });
+    } else if (
+      prev.close < boxLow &&
+      prev.open >= boxLow * 0.998 &&
+      curr.high >= boxLow * 0.999 &&
+      curr.close < boxLow &&
+      curr.close <= curr.open
+    ) {
+      votes.push({
+        strategyId: "MICRO_BOX_RETEST",
+        direction: "PUT",
+        confidence: 77,
+        expiryCandles: 3,
+        reason: `10-Bar Micro-Box Bearish Breakdown & Retest below ${boxLow.toFixed(4)}`,
+      });
+    }
+  }
+
+  if (votes.length === 0) {
     return {
       direction: "NEUTRAL",
-      confidence: 35,
-      recommendedExpiryMinutes: preferredExpiryMinutes,
-      strategyUsed: strategy === "AUTO_ENSEMBLE" ? "SNAPBACK_REVERSAL" : strategy,
-      reasons: [
-        `No high-probability ${strategy === "AUTO_ENSEMBLE" ? "binary" : strategy.toLowerCase().replace("_", " ")} setup right now — waiting for confluence.`,
-      ],
+      confidence: 30,
+      recommendedExpiryCandles: options?.expiryCandlesOverride || 1,
+      recommendedExpiryMinutes: (options?.expiryCandlesOverride || 1) * tfMinutes,
+      strategyUsed: "LIQUIDITY_SWEEP",
+      agreeingStrategies: [],
+      votes: [],
+      reasons: [`Regime: ${regime.replace("_", " ")} • Scanning 6 binary setups...`],
+      regime,
       indicators,
       timestamp: Date.now(),
     };
   }
 
-  filtered.sort((a, b) => b.confidence - a.confidence);
-  const best = filtered[0];
+  // Aggregate CALL vs PUT votes
+  const callVotes = votes.filter((v) => v.direction === "CALL").sort((a, b) => b.confidence - a.confidence);
+  const putVotes = votes.filter((v) => v.direction === "PUT").sort((a, b) => b.confidence - a.confidence);
+
+  const callScore = callVotes[0] ? callVotes[0].confidence + (callVotes.length - 1) * 6 : 0;
+  const putScore = putVotes[0] ? putVotes[0].confidence + (putVotes.length - 1) * 6 : 0;
+
+  const winningSide: "CALL" | "PUT" = callScore >= putScore ? "CALL" : "PUT";
+  const sideVotes = winningSide === "CALL" ? callVotes : putVotes;
+  const lead = sideVotes[0];
+  const combinedConfidence = Math.min(98, lead.confidence + (sideVotes.length - 1) * 6);
+
+  if (execMode === "CONFLUENCE_MODE") {
+    const passesConfluence = sideVotes.length >= 2 || combinedConfidence >= minConfidence;
+    if (!passesConfluence) {
+      return {
+        direction: "NEUTRAL",
+        confidence: combinedConfidence,
+        recommendedExpiryCandles: options?.expiryCandlesOverride || lead.expiryCandles,
+        recommendedExpiryMinutes: (options?.expiryCandlesOverride || lead.expiryCandles) * tfMinutes,
+        strategyUsed: lead.strategyId,
+        agreeingStrategies: sideVotes.map((v) => v.strategyId),
+        votes,
+        reasons: [`Confluence filter: ${sideVotes.length} strategy (${combinedConfidence}% < ${minConfidence}%)`],
+        regime,
+        indicators,
+        timestamp: Date.now(),
+      };
+    }
+  }
+
+  const expiryCandles = options?.expiryCandlesOverride || lead.expiryCandles;
 
   return {
-    direction: best.direction,
-    confidence: best.confidence,
-    recommendedExpiryMinutes:
-      strategy === "AUTO_ENSEMBLE" ? best.recommendedExpiryMinutes : preferredExpiryMinutes,
-    strategyUsed: best.strategyUsed,
-    reasons: best.reasons,
+    direction: winningSide,
+    confidence: combinedConfidence,
+    recommendedExpiryCandles: expiryCandles,
+    recommendedExpiryMinutes: expiryCandles * tfMinutes,
+    strategyUsed: lead.strategyId,
+    agreeingStrategies: sideVotes.map((v) => v.strategyId),
+    votes,
+    reasons: sideVotes.map((v) => v.reason),
+    regime,
     indicators,
     timestamp: Date.now(),
   };

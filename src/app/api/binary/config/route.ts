@@ -9,29 +9,57 @@ import {
   startBinaryBackgroundWorker,
 } from "@/lib/binaryEngineRunner";
 import { DEFAULT_DERIV_APP_ID, verifyDerivCredentials } from "@/lib/derivClient";
+import type { BinaryStrategyId, BinaryTimeframe } from "@/lib/binaryStrategy";
 
 export const dynamic = "force-dynamic";
 
+const SymbolConfigSchema = z.object({
+  symbol: z.string().min(2).max(32),
+  label: z.string().optional(),
+  timeframes: z.array(z.enum(["1m", "2m", "3m", "5m", "1h"])).min(1),
+  expiryCandlesOverride: z.number().int().min(0).max(15).optional(),
+  enabledStrategies: z.array(z.string()),
+});
+
 const ConfigUpdateSchema = z.object({
-  action: z.enum(["save", "test_connection", "disconnect_deriv"]).optional(),
-  accountMode: z.enum(["LOCAL", "DERIV"]).optional(),
-  derivAppId: z.string().max(32).optional(),
-  derivApiToken: z.string().max(256).optional(),
-  autoTradeEnabled: z.boolean().optional(),
-  symbol: z.string().min(2).max(24).optional(),
-  expiryMinutes: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(5)]).optional(),
-  strategy: z
-    .enum(["AUTO_ENSEMBLE", "SNAPBACK_REVERSAL", "MOMENTUM_SURGE", "SQUEEZE_BREAKOUT"])
+  action: z
+    .enum(["save", "test_demo", "test_real", "disconnect_demo", "disconnect_real"])
     .optional(),
-  stakeUsd: z.number().min(1).max(10000).optional(),
-  stakeMode: z.enum(["FIXED", "CAPPED_MARTINGALE"]).optional(),
-  martingaleMaxSteps: z.number().int().min(1).max(4).optional(),
-  minConfidence: z.number().min(50).max(95).optional(),
-  maxConcurrentTrades: z.number().int().min(1).max(5).optional(),
-  cooldownSeconds: z.number().int().min(10).max(600).optional(),
-  maxDailyLossUsd: z.number().min(10).max(100000).optional(),
-  maxDailyProfitUsd: z.number().min(10).max(100000).optional(),
-  maxConsecutiveLosses: z.number().int().min(1).max(15).optional(),
+  accountMode: z.enum(["LOCAL", "DERIV_DEMO", "DERIV_REAL"]).optional(),
+  derivAppId: z.string().max(32).optional(),
+  derivDemoToken: z.string().max(256).optional(),
+  derivRealToken: z.string().max(256).optional(),
+  virtualBankrollCapUsd: z.number().min(0).max(1000000).optional(),
+
+  autoTradeEnabled: z.boolean().optional(),
+  executionMode: z.enum(["OR_MODE", "CONFLUENCE_MODE"]).optional(),
+  activeSymbol: z.string().min(2).max(32).optional(),
+  activeTimeframe: z.enum(["1m", "2m", "3m", "5m", "1h"]).optional(),
+  symbolConfigs: z.array(SymbolConfigSchema).max(25).optional(),
+  disabledStrategies: z.array(z.string()).optional(),
+
+  stakeMode: z.enum(["FIXED", "RISK_PCT"]).optional(),
+  stakeUsd: z.number().min(0.35).max(10000).optional(),
+  riskPct: z.number().min(0.2).max(25).optional(),
+  minConfidence: z.number().min(50).max(98).optional(),
+  maxConcurrentTrades: z.number().int().min(1).max(15).optional(),
+  maxTradesPerSymbol: z.number().int().min(1).max(5).optional(),
+  cooldownSeconds: z.number().int().min(5).max(600).optional(),
+
+  martingaleEnabled: z.boolean().optional(),
+  martingaleMultiplier: z.number().min(1.1).max(5).optional(),
+  martingaleMaxSteps: z.number().int().min(1).max(5).optional(),
+  martingaleScope: z.enum(["GLOBAL", "PER_SYMBOL"]).optional(),
+  maxSingleStakeUsd: z.number().min(0.35).max(50000).optional(),
+
+  dailyStopLossType: z.enum(["USD", "PCT"]).optional(),
+  dailyStopLossValue: z.number().min(1).max(100000).optional(),
+  dailyTakeProfitType: z.enum(["USD", "PCT"]).optional(),
+  dailyTakeProfitValue: z.number().min(1).max(100000).optional(),
+
+  autoPruneEnabled: z.boolean().optional(),
+  autoPruneMinWinRate: z.number().min(30).max(85).optional(),
+  autoPruneWindow: z.number().int().min(5).max(100).optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -41,7 +69,7 @@ export async function POST(req: NextRequest) {
     const parsed = ConfigUpdateSchema.safeParse(raw);
     if (!parsed.success) {
       return NextResponse.json(
-        { success: false, error: parsed.error.issues[0]?.message || "Invalid configuration payload" },
+        { success: false, error: parsed.error.issues[0]?.message || "Invalid configuration" },
         { status: 400 }
       );
     }
@@ -49,53 +77,83 @@ export async function POST(req: NextRequest) {
     const data = parsed.data;
     const current = await getBinaryBotConfig();
 
-    if (data.action === "disconnect_deriv") {
+    if (data.action === "disconnect_demo") {
       const updated = await saveBinaryBotConfig({
-        derivApiToken: "",
-        derivAccountInfo: null,
-        accountMode: "LOCAL",
-        autoTradeEnabled: false,
+        derivDemoToken: "",
+        derivDemoAccountInfo: null,
+        accountMode: current.accountMode === "DERIV_DEMO" ? "LOCAL" : current.accountMode,
+        autoTradeEnabled: current.accountMode === "DERIV_DEMO" ? false : current.autoTradeEnabled,
       });
       return NextResponse.json({
         success: true,
         config: {
           ...updated,
-          derivApiToken: "",
-          hasDerivToken: false,
+          derivDemoToken: "",
+          derivRealToken: maskApiToken(updated.derivRealToken),
+          hasDemoToken: false,
+          hasRealToken: Boolean(updated.derivRealToken),
         },
       });
     }
 
-    // Ignore masked placeholder token if user didn't re-type it
-    const incomingToken =
-      data.derivApiToken !== undefined && !data.derivApiToken.startsWith("••••")
-        ? data.derivApiToken.trim()
-        : undefined;
+    if (data.action === "disconnect_real") {
+      const updated = await saveBinaryBotConfig({
+        derivRealToken: "",
+        derivRealAccountInfo: null,
+        accountMode: current.accountMode === "DERIV_REAL" ? "LOCAL" : current.accountMode,
+        autoTradeEnabled: current.accountMode === "DERIV_REAL" ? false : current.autoTradeEnabled,
+      });
+      return NextResponse.json({
+        success: true,
+        config: {
+          ...updated,
+          derivDemoToken: maskApiToken(updated.derivDemoToken),
+          derivRealToken: "",
+          hasDemoToken: Boolean(updated.derivDemoToken),
+          hasRealToken: false,
+        },
+      });
+    }
 
     const appIdToUse = (data.derivAppId ?? current.derivAppId).trim() || DEFAULT_DERIV_APP_ID;
-    const tokenToUse = incomingToken !== undefined ? incomingToken : current.derivApiToken;
+    const incomingDemo =
+      data.derivDemoToken !== undefined && !data.derivDemoToken.startsWith("••••")
+        ? data.derivDemoToken.trim()
+        : undefined;
+    const incomingReal =
+      data.derivRealToken !== undefined && !data.derivRealToken.startsWith("••••")
+        ? data.derivRealToken.trim()
+        : undefined;
 
-    if (data.action === "test_connection") {
-      if (!tokenToUse) {
+    const demoToken = incomingDemo !== undefined ? incomingDemo : current.derivDemoToken;
+    const realToken = incomingReal !== undefined ? incomingReal : current.derivRealToken;
+
+    if (data.action === "test_demo" || data.action === "test_real") {
+      const isDemo = data.action === "test_demo";
+      const tokenToTest = isDemo ? demoToken : realToken;
+      if (!tokenToTest) {
         return NextResponse.json(
-          { success: false, error: "Please enter your Deriv API Token first." },
+          { success: false, error: `Please enter your Deriv ${isDemo ? "Demo" : "Real"} API Token first.` },
           { status: 400 }
         );
       }
-      const accountInfo = await verifyDerivCredentials(appIdToUse, tokenToUse);
-      const updated = await saveBinaryBotConfig({
-        ...data,
+      const accountInfo = await verifyDerivCredentials(appIdToUse, tokenToTest);
+      const patch: any = {
         derivAppId: appIdToUse,
-        derivApiToken: tokenToUse,
-        derivAccountInfo: accountInfo,
-      });
+        ...(isDemo
+          ? { derivDemoToken: tokenToTest, derivDemoAccountInfo: accountInfo }
+          : { derivRealToken: tokenToTest, derivRealAccountInfo: accountInfo }),
+      };
+      if (data.accountMode) patch.accountMode = data.accountMode;
+      if (data.autoTradeEnabled !== undefined) patch.autoTradeEnabled = data.autoTradeEnabled;
 
+      const updated = await saveBinaryBotConfig(patch);
       const state = await getBinaryEngineState();
       state.activityLog.unshift({
         id: `conn_${Date.now()}`,
         timestamp: Date.now(),
         level: "INFO",
-        message: `Connected Deriv ${accountInfo.isVirtual ? "Demo" : "Real"} account ${accountInfo.loginid} (${accountInfo.currency} ${accountInfo.balance.toFixed(2)})`,
+        message: `Connected Deriv ${accountInfo.isVirtual ? "Demo" : "Real"} (${accountInfo.loginid}) • ${accountInfo.currency} ${accountInfo.balance.toFixed(2)}`,
       });
       await saveBinaryEngineState(state);
 
@@ -104,21 +162,33 @@ export async function POST(req: NextRequest) {
         accountInfo,
         config: {
           ...updated,
-          derivApiToken: maskApiToken(updated.derivApiToken),
-          hasDerivToken: Boolean(updated.derivApiToken),
+          derivDemoToken: maskApiToken(updated.derivDemoToken),
+          derivRealToken: maskApiToken(updated.derivRealToken),
+          hasDemoToken: Boolean(updated.derivDemoToken),
+          hasRealToken: Boolean(updated.derivRealToken),
         },
       });
     }
 
-    // Regular save: if a new token was provided, also verify it automatically
-    let verifiedInfo = current.derivAccountInfo;
-    if (incomingToken && incomingToken.length > 4) {
-      verifiedInfo = await verifyDerivCredentials(appIdToUse, incomingToken);
+    // Regular save
+    let demoInfo = current.derivDemoAccountInfo;
+    let realInfo = current.derivRealAccountInfo;
+    if (incomingDemo && incomingDemo.length > 4) {
+      demoInfo = await verifyDerivCredentials(appIdToUse, incomingDemo);
+    }
+    if (incomingReal && incomingReal.length > 4) {
+      realInfo = await verifyDerivCredentials(appIdToUse, incomingReal);
     }
 
-    if (data.accountMode === "DERIV" && !tokenToUse) {
+    if (data.accountMode === "DERIV_DEMO" && !demoToken) {
       return NextResponse.json(
-        { success: false, error: "Connect a Deriv API Token before switching to Deriv Account mode." },
+        { success: false, error: "Connect a Deriv Demo (VRTC) API Token first." },
+        { status: 400 }
+      );
+    }
+    if (data.accountMode === "DERIV_REAL" && !realToken) {
+      return NextResponse.json(
+        { success: false, error: "Connect a Deriv Real (CR) API Token first." },
         { status: 400 }
       );
     }
@@ -126,29 +196,53 @@ export async function POST(req: NextRequest) {
     const updated = await saveBinaryBotConfig({
       accountMode: data.accountMode ?? current.accountMode,
       derivAppId: appIdToUse,
-      derivApiToken: tokenToUse,
-      derivAccountInfo: verifiedInfo,
+      derivDemoToken: demoToken,
+      derivRealToken: realToken,
+      derivDemoAccountInfo: demoInfo,
+      derivRealAccountInfo: realInfo,
+      virtualBankrollCapUsd: data.virtualBankrollCapUsd ?? current.virtualBankrollCapUsd,
       autoTradeEnabled: data.autoTradeEnabled ?? current.autoTradeEnabled,
-      symbol: data.symbol ?? current.symbol,
-      expiryMinutes: data.expiryMinutes ?? current.expiryMinutes,
-      strategy: data.strategy ?? current.strategy,
-      stakeUsd: data.stakeUsd ?? current.stakeUsd,
+      executionMode: data.executionMode ?? current.executionMode,
+      activeSymbol: data.activeSymbol ?? current.activeSymbol,
+      activeTimeframe: (data.activeTimeframe as BinaryTimeframe) ?? current.activeTimeframe,
+      symbolConfigs: data.symbolConfigs
+        ? data.symbolConfigs.map((s) => ({
+            ...s,
+            enabledStrategies: s.enabledStrategies as BinaryStrategyId[],
+          }))
+        : current.symbolConfigs,
+      disabledStrategies: data.disabledStrategies
+        ? (data.disabledStrategies as BinaryStrategyId[])
+        : current.disabledStrategies,
       stakeMode: data.stakeMode ?? current.stakeMode,
-      martingaleMaxSteps: data.martingaleMaxSteps ?? current.martingaleMaxSteps,
+      stakeUsd: data.stakeUsd ?? current.stakeUsd,
+      riskPct: data.riskPct ?? current.riskPct,
       minConfidence: data.minConfidence ?? current.minConfidence,
       maxConcurrentTrades: data.maxConcurrentTrades ?? current.maxConcurrentTrades,
+      maxTradesPerSymbol: data.maxTradesPerSymbol ?? current.maxTradesPerSymbol,
       cooldownSeconds: data.cooldownSeconds ?? current.cooldownSeconds,
-      maxDailyLossUsd: data.maxDailyLossUsd ?? current.maxDailyLossUsd,
-      maxDailyProfitUsd: data.maxDailyProfitUsd ?? current.maxDailyProfitUsd,
-      maxConsecutiveLosses: data.maxConsecutiveLosses ?? current.maxConsecutiveLosses,
+      martingaleEnabled: data.martingaleEnabled ?? current.martingaleEnabled,
+      martingaleMultiplier: data.martingaleMultiplier ?? current.martingaleMultiplier,
+      martingaleMaxSteps: data.martingaleMaxSteps ?? current.martingaleMaxSteps,
+      martingaleScope: data.martingaleScope ?? current.martingaleScope,
+      maxSingleStakeUsd: data.maxSingleStakeUsd ?? current.maxSingleStakeUsd,
+      dailyStopLossType: data.dailyStopLossType ?? current.dailyStopLossType,
+      dailyStopLossValue: data.dailyStopLossValue ?? current.dailyStopLossValue,
+      dailyTakeProfitType: data.dailyTakeProfitType ?? current.dailyTakeProfitType,
+      dailyTakeProfitValue: data.dailyTakeProfitValue ?? current.dailyTakeProfitValue,
+      autoPruneEnabled: data.autoPruneEnabled ?? current.autoPruneEnabled,
+      autoPruneMinWinRate: data.autoPruneMinWinRate ?? current.autoPruneMinWinRate,
+      autoPruneWindow: data.autoPruneWindow ?? current.autoPruneWindow,
     });
 
     return NextResponse.json({
       success: true,
       config: {
         ...updated,
-        derivApiToken: maskApiToken(updated.derivApiToken),
-        hasDerivToken: Boolean(updated.derivApiToken),
+        derivDemoToken: maskApiToken(updated.derivDemoToken),
+        derivRealToken: maskApiToken(updated.derivRealToken),
+        hasDemoToken: Boolean(updated.derivDemoToken),
+        hasRealToken: Boolean(updated.derivRealToken),
       },
     });
   } catch (err: any) {

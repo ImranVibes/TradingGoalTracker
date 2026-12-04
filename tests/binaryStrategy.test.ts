@@ -19,42 +19,46 @@ function generateCandles(closes: number[], wickFactor = 0.2): DerivCandle[] {
   });
 }
 
-describe("Binary Strategy Engine", () => {
+describe("Binary AI 6-Strategy & Regime Engine", () => {
   it("returns NEUTRAL when fewer than 35 candles are provided", () => {
     const candles = generateCandles([100, 101, 102, 101, 100]);
-    const res = analyzeBinarySignal(candles, "AUTO_ENSEMBLE", 2);
+    const res = analyzeBinarySignal(candles, { timeframe: "1m" });
     assert.equal(res.direction, "NEUTRAL");
     assert.equal(res.confidence, 0);
   });
 
-  it("detects CALL on oversold Bollinger + RSI(7) snapback", () => {
-    // Stable range around 100 then sharp drop to 92 with lower rejection wick
-    const flat = Array.from({ length: 45 }, (_, i) => 100 + Math.sin(i) * 0.4);
-    const drop = [99, 97.5, 95.8, 94.0, 92.5];
-    const candles = generateCandles([...flat, ...drop], 0.3);
-    // Add strong lower rejection wick on last candle
+  it("detects CALL on Liquidity Sweep + >= 55% rejection wick", () => {
+    const flat = Array.from({ length: 45 }, (_, i) => 100 + Math.sin(i * 0.5) * 0.3);
+    const candles = generateCandles(flat, 0.15);
+    // Swing low of last 15 bars is ~99.55; make final bar pierce below 99.0 and close back at 100.1
     const last = candles[candles.length - 1];
-    last.low = 91.0;
-    last.close = 92.8;
+    last.open = 99.95;
+    last.high = 100.15;
+    last.low = 98.4; // deep sweep
+    last.close = 100.1; // lower wick = 1.55, total range = 1.75 => 88.5% rejection wick
 
-    const res = analyzeBinarySignal(candles, "SNAPBACK_REVERSAL", 1);
+    const res = analyzeBinarySignal(candles, {
+      enabledStrategies: ["LIQUIDITY_SWEEP"],
+      executionMode: "OR_MODE",
+      timeframe: "1m",
+    });
     assert.equal(res.direction, "CALL");
-    assert.ok(res.confidence >= 52, `Expected confidence >= 52, got ${res.confidence}`);
-    assert.ok(res.indicators.rsi7 < 35, `Expected RSI(7) < 35, got ${res.indicators.rsi7}`);
+    assert.equal(res.strategyUsed, "LIQUIDITY_SWEEP");
+    assert.ok(res.confidence >= 68);
   });
 
-  it("detects PUT on overbought Bollinger + RSI(7) spike", () => {
-    const flat = Array.from({ length: 45 }, (_, i) => 100 + Math.sin(i) * 0.4);
-    const spike = [101, 102.5, 104.2, 106.0, 107.8];
-    const candles = generateCandles([...flat, ...spike], 0.3);
-    const last = candles[candles.length - 1];
-    last.high = 109.2;
-    last.close = 107.4;
-
-    const res = analyzeBinarySignal(candles, "SNAPBACK_REVERSAL", 1);
+  it("detects PUT on Triple-Exhaustion Extreme Bounce above BB(2.5) + RSI(7) > 82", () => {
+    const flat = Array.from({ length: 45 }, () => 100);
+    const surge = [101.2, 103.5, 106.8, 111.0];
+    const candles = generateCandles([...flat, ...surge], 0.05);
+    const res = analyzeBinarySignal(candles, {
+      enabledStrategies: ["TRIPLE_EXHAUSTION"],
+      executionMode: "OR_MODE",
+      timeframe: "1m",
+    });
     assert.equal(res.direction, "PUT");
-    assert.ok(res.confidence >= 52, `Expected confidence >= 52, got ${res.confidence}`);
-    assert.ok(res.indicators.rsi7 > 65, `Expected RSI(7) > 65, got ${res.indicators.rsi7}`);
+    assert.equal(res.strategyUsed, "TRIPLE_EXHAUSTION");
+    assert.ok(res.indicators.rsi7 > 82);
   });
 
   it("computes bounded RSI values between 0 and 100", () => {

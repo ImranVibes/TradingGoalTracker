@@ -4,69 +4,88 @@ import React, { useState, useEffect, useCallback } from "react";
 import { Navbar } from "@/components/layout/Navbar";
 import { Sidebar } from "@/components/layout/Sidebar";
 import { BinaryLiveChart } from "@/components/binary/BinaryLiveChart";
+import { BinaryMarketPickerModal } from "@/components/binary/BinaryMarketPickerModal";
+import { BinaryStrategyAnalytics } from "@/components/binary/BinaryStrategyAnalytics";
+import { BinaryBacktestLab } from "@/components/binary/BinaryBacktestLab";
 import {
   Activity,
+  AlertTriangle,
   ArrowDownRight,
   ArrowUpRight,
-  Bot,
+  Award,
   CheckCircle2,
   Clock,
   Cpu,
+  FlaskConical,
   History,
   KeyRound,
   Pause,
   Play,
+  Radar,
   RefreshCw,
   RotateCcw,
   Settings,
   ShieldCheck,
-  Sparkles,
-  TrendingDown,
-  TrendingUp,
+  Sliders,
+  Terminal,
   Wallet,
-  Zap,
-  AlertTriangle,
+  Wifi,
 } from "lucide-react";
 import type { DerivCandle, DerivMarketSymbol } from "@/lib/derivClient";
-import type { BinarySignalResult, BinaryStrategyId, BinaryStrategyMeta } from "@/lib/binaryStrategy";
+import type {
+  BinaryExecutionMode,
+  BinaryStrategyId,
+  BinaryTimeframe,
+} from "@/lib/binaryStrategy";
 import type {
   BinaryAccountMetrics,
+  BinaryAccountProfile,
   BinaryClosedTrade,
   BinaryOpenContract,
-} from "@/lib/binaryDemoAccount";
+  StrategyPerformanceRow,
+} from "@/lib/binaryDemoMath";
+import type {
+  AiCoreState,
+  BinaryActivityLogEntry,
+  RadarOpportunity,
+  SymbolBinaryConfig,
+} from "@/lib/binaryEngineRunner";
 
 interface BinaryConfigView {
-  accountMode: "LOCAL" | "DERIV";
+  accountMode: BinaryAccountProfile;
   derivAppId: string;
-  derivApiToken: string;
-  hasDerivToken: boolean;
-  derivAccountInfo: {
-    loginid: string;
-    balance: number;
-    currency: string;
-    isVirtual: boolean;
-    fullname?: string;
-  } | null;
+  derivDemoToken: string;
+  derivRealToken: string;
+  hasDemoToken: boolean;
+  hasRealToken: boolean;
+  derivDemoAccountInfo: { loginid: string; balance: number; currency: string; isVirtual: boolean } | null;
+  derivRealAccountInfo: { loginid: string; balance: number; currency: string; isVirtual: boolean } | null;
+  virtualBankrollCapUsd: number;
   autoTradeEnabled: boolean;
-  symbol: string;
-  expiryMinutes: 1 | 2 | 3 | 5;
-  strategy: BinaryStrategyId;
+  executionMode: BinaryExecutionMode;
+  activeSymbol: string;
+  activeTimeframe: BinaryTimeframe;
+  symbolConfigs: SymbolBinaryConfig[];
+  disabledStrategies: BinaryStrategyId[];
+  stakeMode: "FIXED" | "RISK_PCT";
   stakeUsd: number;
-  stakeMode: "FIXED" | "CAPPED_MARTINGALE";
-  martingaleMaxSteps: number;
+  riskPct: number;
   minConfidence: number;
   maxConcurrentTrades: number;
+  maxTradesPerSymbol: number;
   cooldownSeconds: number;
-  maxDailyLossUsd: number;
-  maxDailyProfitUsd: number;
-  maxConsecutiveLosses: number;
-}
-
-interface ActivityLogItem {
-  id: string;
-  timestamp: number;
-  level: "INFO" | "TRADE" | "WARN" | "ERROR";
-  message: string;
+  martingaleEnabled: boolean;
+  martingaleMultiplier: number;
+  martingaleMaxSteps: number;
+  martingaleScope: "GLOBAL" | "PER_SYMBOL";
+  maxSingleStakeUsd: number;
+  dailyStopLossType: "USD" | "PCT";
+  dailyStopLossValue: number;
+  dailyTakeProfitType: "USD" | "PCT";
+  dailyTakeProfitValue: number;
+  autoPruneEnabled: boolean;
+  autoPruneMinWinRate: number;
+  autoPruneWindow: number;
 }
 
 function formatCountdown(expiryTime: number, nowMs: number): string {
@@ -80,98 +99,135 @@ export default function BinaryTradingPage() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [config, setConfig] = useState<BinaryConfigView | null>(null);
+  const [aiState, setAiState] = useState<AiCoreState>("STANDBY");
+  const [wsLatencyMs, setWsLatencyMs] = useState(0);
   const [metrics, setMetrics] = useState<BinaryAccountMetrics | null>(null);
+  const [rawDerivBalance, setRawDerivBalance] = useState(0);
   const [openContracts, setOpenContracts] = useState<BinaryOpenContract[]>([]);
   const [closedTrades, setClosedTrades] = useState<BinaryClosedTrade[]>([]);
+  const [strategyAnalytics, setStrategyAnalytics] = useState<StrategyPerformanceRow[]>([]);
+  const [radar, setRadar] = useState<RadarOpportunity[]>([]);
   const [candles, setCandles] = useState<DerivCandle[]>([]);
-  const [signal, setSignal] = useState<BinarySignalResult | null>(null);
-  const [activityLog, setActivityLog] = useState<ActivityLogItem[]>([]);
+  const [activityLog, setActivityLog] = useState<BinaryActivityLogEntry[]>([]);
   const [symbols, setSymbols] = useState<DerivMarketSymbol[]>([]);
-  const [strategies, setStrategies] = useState<BinaryStrategyMeta[]>([]);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  // UI state
-  const [activeTab, setActiveTab] = useState<"history" | "settings" | "logs">("history");
-  const [manualStake, setManualStake] = useState<number>(10);
-  const [manualExpiry, setManualExpiry] = useState<1 | 2 | 3 | 5>(2);
+  const [activeTab, setActiveTab] = useState<
+    "radar" | "analytics" | "backtest" | "settings" | "history"
+  >("radar");
+  const [pickerOpen, setPickerOpen] = useState(false);
+
+  // Manual trade controls
+  const [manualStake, setManualStake] = useState(1.0);
+  const [manualDurationMin, setManualDurationMin] = useState(1);
   const [placingSide, setPlacingSide] = useState<"CALL" | "PUT" | null>(null);
   const [toast, setToast] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   // Settings form state
-  const [derivAppId, setDerivAppId] = useState("1089");
-  const [derivTokenInput, setDerivTokenInput] = useState("");
-  const [strategyInput, setStrategyInput] = useState<BinaryStrategyId>("AUTO_ENSEMBLE");
-  const [stakeInput, setStakeInput] = useState(10);
-  const [stakeModeInput, setStakeModeInput] = useState<"FIXED" | "CAPPED_MARTINGALE">("FIXED");
-  const [minConfidenceInput, setMinConfidenceInput] = useState(65);
-  const [maxDailyLossInput, setMaxDailyLossInput] = useState(100);
-  const [maxDailyProfitInput, setMaxDailyProfitInput] = useState(250);
-  const [maxConsecLossInput, setMaxConsecLossInput] = useState(4);
+  const [appIdIn, setAppIdIn] = useState("1089");
+  const [demoTokenIn, setDemoTokenIn] = useState("");
+  const [realTokenIn, setRealTokenIn] = useState("");
+  const [virtualCapIn, setVirtualCapIn] = useState(0);
+  const [execModeIn, setExecModeIn] = useState<BinaryExecutionMode>("OR_MODE");
+  const [stakeModeIn, setStakeModeIn] = useState<"FIXED" | "RISK_PCT">("FIXED");
+  const [stakeUsdIn, setStakeUsdIn] = useState(1.0);
+  const [riskPctIn, setRiskPctIn] = useState(2.0);
+  const [minConfIn, setMinConfIn] = useState(68);
+  const [maxConcIn, setMaxConcIn] = useState(3);
+  const [maxPerSymIn, setMaxPerSymIn] = useState(1);
+  const [cooldownIn, setCooldownIn] = useState(45);
+  const [martEnabledIn, setMartEnabledIn] = useState(false);
+  const [martMultIn, setMartMultIn] = useState(2.1);
+  const [martStepsIn, setMartStepsIn] = useState(3);
+  const [martScopeIn, setMartScopeIn] = useState<"GLOBAL" | "PER_SYMBOL">("GLOBAL");
+  const [maxSingleStakeIn, setMaxSingleStakeIn] = useState(25);
+  const [slTypeIn, setSlTypeIn] = useState<"USD" | "PCT">("USD");
+  const [slValIn, setSlValIn] = useState(50);
+  const [tpTypeIn, setTpTypeIn] = useState<"USD" | "PCT">("USD");
+  const [tpValIn, setTpValIn] = useState(100);
   const [savingSettings, setSavingSettings] = useState(false);
-  const [testingDeriv, setTestingDeriv] = useState(false);
+  const [testingAccount, setTestingAccount] = useState<"demo" | "real" | null>(null);
 
   const showToast = useCallback((type: "success" | "error", text: string) => {
     setToast({ type, text });
     setTimeout(() => setToast(null), 4500);
   }, []);
 
-  const fetchStatus = useCallback(async (quiet = false, symbolOverride?: string) => {
-    if (!quiet) setRefreshing(true);
-    try {
-      const qs = symbolOverride ? `?symbol=${encodeURIComponent(symbolOverride)}` : "";
-      const res = await fetch(`/api/binary/status${qs}`);
-      const data = await res.json();
-      if (data.success) {
-        setConfig(data.config);
-        setMetrics(data.metrics);
-        setOpenContracts(data.openContracts || []);
-        setClosedTrades(data.closedTrades || []);
-        setCandles(data.candles || []);
-        setSignal(data.signal || null);
-        setActivityLog(data.activityLog || []);
-        setSymbols(data.symbols || []);
-        setStrategies(data.strategies || []);
+  const fetchStatus = useCallback(
+    async (quiet = false, sym?: string, tf?: BinaryTimeframe) => {
+      if (!quiet) setRefreshing(true);
+      try {
+        const params = new URLSearchParams();
+        if (sym) params.set("symbol", sym);
+        if (tf) params.set("timeframe", tf);
+        const qs = params.toString() ? `?${params.toString()}` : "";
+        const res = await fetch(`/api/binary/status${qs}`);
+        const data = await res.json();
+        if (data.success) {
+          setConfig(data.config);
+          setAiState(data.aiState || "STANDBY");
+          setWsLatencyMs(data.wsLatencyMs || 0);
+          setMetrics(data.metrics);
+          setRawDerivBalance(data.rawDerivBalance || 0);
+          setOpenContracts(data.openContracts || []);
+          setClosedTrades(data.closedTrades || []);
+          setStrategyAnalytics(data.strategyAnalytics || []);
+          setRadar(data.radar || []);
+          setCandles(data.candles || []);
+          setActivityLog(data.activityLog || []);
+          setSymbols(data.symbols || []);
 
-        // Sync form defaults on first load
-        setDerivAppId((prev) => (loading ? data.config.derivAppId : prev));
-        setDerivTokenInput((prev) => (loading ? data.config.derivApiToken : prev));
-        setStrategyInput((prev) => (loading ? data.config.strategy : prev));
-        setStakeInput((prev) => (loading ? data.config.stakeUsd : prev));
-        setManualStake((prev) => (loading ? data.config.stakeUsd : prev));
-        setManualExpiry((prev) => (loading ? data.config.expiryMinutes : prev));
-        setStakeModeInput((prev) => (loading ? data.config.stakeMode : prev));
-        setMinConfidenceInput((prev) => (loading ? data.config.minConfidence : prev));
-        setMaxDailyLossInput((prev) => (loading ? data.config.maxDailyLossUsd : prev));
-        setMaxDailyProfitInput((prev) => (loading ? data.config.maxDailyProfitUsd : prev));
-        setMaxConsecLossInput((prev) => (loading ? data.config.maxConsecutiveLosses : prev));
+          if (loading) {
+            const c: BinaryConfigView = data.config;
+            setAppIdIn(c.derivAppId);
+            setDemoTokenIn(c.derivDemoToken);
+            setRealTokenIn(c.derivRealToken);
+            setVirtualCapIn(c.virtualBankrollCapUsd);
+            setExecModeIn(c.executionMode);
+            setStakeModeIn(c.stakeMode);
+            setStakeUsdIn(c.stakeUsd);
+            setManualStake(c.stakeUsd);
+            setRiskPctIn(c.riskPct);
+            setMinConfIn(c.minConfidence);
+            setMaxConcIn(c.maxConcurrentTrades);
+            setMaxPerSymIn(c.maxTradesPerSymbol);
+            setCooldownIn(c.cooldownSeconds);
+            setMartEnabledIn(c.martingaleEnabled);
+            setMartMultIn(c.martingaleMultiplier);
+            setMartStepsIn(c.martingaleMaxSteps);
+            setMartScopeIn(c.martingaleScope);
+            setMaxSingleStakeIn(c.maxSingleStakeUsd);
+            setSlTypeIn(c.dailyStopLossType);
+            setSlValIn(c.dailyStopLossValue);
+            setTpTypeIn(c.dailyTakeProfitType);
+            setTpValIn(c.dailyTakeProfitValue);
+          }
+        }
+      } catch (err) {
+        console.error("Status fetch error:", err);
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
       }
-    } catch (err) {
-      console.error("Failed to fetch binary status:", err);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, [loading]);
+    },
+    [loading]
+  );
 
   useEffect(() => {
     fetchStatus(false);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Live 1s countdown clock for open contracts
   useEffect(() => {
     const t = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
 
-  // Poll live market + contract status every 6 seconds
   useEffect(() => {
-    const t = setInterval(() => {
-      fetchStatus(true);
-    }, 6000);
+    const t = setInterval(() => fetchStatus(true), 7000);
     return () => clearInterval(t);
   }, [fetchStatus]);
 
-  const updateConfigPatch = async (patch: Record<string, any>, successMessage?: string) => {
+  const patchConfig = async (patch: Record<string, any>, successMsg?: string) => {
     try {
       const res = await fetch("/api/binary/config", {
         method: "POST",
@@ -180,52 +236,57 @@ export default function BinaryTradingPage() {
       });
       const data = await res.json();
       if (!data.success) {
-        showToast("error", data.error || "Failed to update settings");
+        showToast("error", data.error || "Update failed");
         return false;
       }
-      if (successMessage) showToast("success", successMessage);
+      if (successMsg) showToast("success", successMsg);
       await fetchStatus(true);
       return true;
     } catch {
-      showToast("error", "Network error updating binary configuration");
+      showToast("error", "Network error updating config");
       return false;
     }
   };
 
-  const handleToggleAutoBot = async () => {
+  const handleToggleBot = async () => {
     if (!config) return;
-    if (config.accountMode === "DERIV" && !config.hasDerivToken) {
+    if (config.accountMode === "DERIV_DEMO" && !config.hasDemoToken) {
       setActiveTab("settings");
-      showToast("error", "Please connect your Deriv Demo/Live API Token in Settings first.");
+      showToast("error", "Connect your Deriv Demo (VRTC) token in Settings first.");
+      return;
+    }
+    if (config.accountMode === "DERIV_REAL" && !config.hasRealToken) {
+      setActiveTab("settings");
+      showToast("error", "Connect your Deriv Real (CR) token in Settings first.");
       return;
     }
     const next = !config.autoTradeEnabled;
-    await updateConfigPatch(
+    await patchConfig(
       { autoTradeEnabled: next },
-      next ? "Auto-Trading Bot started!" : "Auto-Trading Bot paused."
+      next ? "AI Neural Bot ENGAGED" : "AI Neural Bot DISENGAGED"
     );
   };
 
-  const handleAccountSwitch = async (mode: "LOCAL" | "DERIV") => {
-    if (mode === "DERIV" && !config?.hasDerivToken) {
+  const handleSwitchAccount = async (mode: BinaryAccountProfile) => {
+    if (mode === "DERIV_DEMO" && !config?.hasDemoToken) {
       setActiveTab("settings");
-      showToast("error", "Enter your Deriv API Token below to switch to Deriv Account.");
+      showToast("error", "Enter your Deriv Demo (VRTC) API Token in Settings first.");
       return;
     }
-    await updateConfigPatch({ accountMode: mode }, `Switched to ${mode === "LOCAL" ? "Local Demo" : "Deriv"} Account`);
+    if (mode === "DERIV_REAL" && !config?.hasRealToken) {
+      setActiveTab("settings");
+      showToast("error", "Enter your Deriv Real (CR) API Token in Settings first.");
+      return;
+    }
+    await patchConfig({ accountMode: mode }, `Switched to ${mode.replace("_", " ")}`);
   };
 
-  const handleSymbolChange = async (newSymbol: string) => {
-    await updateConfigPatch({ symbol: newSymbol });
-    await fetchStatus(false, newSymbol);
+  const handleFocusChart = async (sym: string, tf: BinaryTimeframe) => {
+    await patchConfig({ activeSymbol: sym, activeTimeframe: tf });
+    await fetchStatus(false, sym, tf);
   };
 
-  const handleExpiryChange = async (exp: 1 | 2 | 3 | 5) => {
-    setManualExpiry(exp);
-    await updateConfigPatch({ expiryMinutes: exp });
-  };
-
-  const handlePlaceManualTrade = async (direction: "CALL" | "PUT") => {
+  const handleManualTrade = async (direction: "CALL" | "PUT") => {
     if (!config) return;
     setPlacingSide(direction);
     try {
@@ -235,99 +296,102 @@ export default function BinaryTradingPage() {
         body: JSON.stringify({
           action: "place_trade",
           direction,
-          symbol: config.symbol,
-          expiryMinutes: manualExpiry,
+          symbol: config.activeSymbol,
+          timeframe: config.activeTimeframe,
+          durationMinutes: manualDurationMin,
           stakeUsd: manualStake,
         }),
       });
       const data = await res.json();
-      if (!data.success) {
-        showToast("error", data.error || "Order failed");
-      } else {
-        showToast("success", `${direction} ${config.symbol} ($${manualStake}, ${manualExpiry}m) opened!`);
+      if (!data.success) showToast("error", data.error || "Order failed");
+      else {
+        showToast("success", `${direction} ${config.activeSymbol} ($${manualStake.toFixed(2)}, ${manualDurationMin}m) executed`);
         await fetchStatus(true);
       }
     } catch {
-      showToast("error", "Network error placing order");
+      showToast("error", "Network error placing trade");
     } finally {
       setPlacingSide(null);
     }
   };
 
-  const handleResetLocal = async () => {
-    try {
-      const res = await fetch("/api/binary/trade", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "reset_local", startingBalance: 10000 }),
-      });
-      const data = await res.json();
-      if (data.success) {
-        showToast("success", "Local Binary Demo Account reset to $10,000.00");
-        await fetchStatus(true);
-      }
-    } catch {
-      showToast("error", "Failed to reset local account");
-    }
-  };
-
-  const handleTestDerivConnection = async () => {
-    setTestingDeriv(true);
+  const handleTestAccount = async (which: "demo" | "real") => {
+    setTestingAccount(which);
     try {
       const res = await fetch("/api/binary/config", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          action: "test_connection",
-          derivAppId: derivAppId.trim() || "1089",
-          derivApiToken: derivTokenInput.trim(),
+          action: which === "demo" ? "test_demo" : "test_real",
+          derivAppId: appIdIn.trim() || "1089",
+          derivDemoToken: demoTokenIn.trim(),
+          derivRealToken: realTokenIn.trim(),
         }),
       });
       const data = await res.json();
       if (!data.success) {
-        showToast("error", data.error || "Deriv connection failed");
+        showToast("error", data.error || "Connection failed");
       } else {
-        const info = data.accountInfo;
+        const i = data.accountInfo;
         showToast(
           "success",
-          `Connected Deriv ${info.isVirtual ? "Demo" : "Real"} (${info.loginid}) • ${info.currency} ${info.balance.toFixed(2)}`
+          `Verified ${i.isVirtual ? "Demo" : "Real"} (${i.loginid}) • ${i.currency} ${i.balance.toFixed(2)}`
         );
         await fetchStatus(true);
       }
     } catch {
-      showToast("error", "Failed to reach Deriv API");
+      showToast("error", "Failed to verify Deriv credentials");
     } finally {
-      setTestingDeriv(false);
+      setTestingAccount(null);
     }
   };
 
-  const handleSaveAllSettings = async (e: React.FormEvent) => {
+  const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingSettings(true);
-    await updateConfigPatch(
+    await patchConfig(
       {
-        derivAppId: derivAppId.trim() || "1089",
-        derivApiToken: derivTokenInput.trim(),
-        strategy: strategyInput,
-        stakeUsd: Number(stakeInput) || 10,
-        stakeMode: stakeModeInput,
-        minConfidence: Number(minConfidenceInput) || 65,
-        maxDailyLossUsd: Number(maxDailyLossInput) || 100,
-        maxDailyProfitUsd: Number(maxDailyProfitInput) || 250,
-        maxConsecutiveLosses: Number(maxConsecLossInput) || 4,
+        derivAppId: appIdIn.trim() || "1089",
+        derivDemoToken: demoTokenIn.trim(),
+        derivRealToken: realTokenIn.trim(),
+        virtualBankrollCapUsd: Number(virtualCapIn) || 0,
+        executionMode: execModeIn,
+        stakeMode: stakeModeIn,
+        stakeUsd: Number(stakeUsdIn) || 1,
+        riskPct: Number(riskPctIn) || 2,
+        minConfidence: Number(minConfIn) || 68,
+        maxConcurrentTrades: Number(maxConcIn) || 3,
+        maxTradesPerSymbol: Number(maxPerSymIn) || 1,
+        cooldownSeconds: Number(cooldownIn) || 45,
+        martingaleEnabled: martEnabledIn,
+        martingaleMultiplier: Number(martMultIn) || 2.1,
+        martingaleMaxSteps: Number(martStepsIn) || 3,
+        martingaleScope: martScopeIn,
+        maxSingleStakeUsd: Number(maxSingleStakeIn) || 25,
+        dailyStopLossType: slTypeIn,
+        dailyStopLossValue: Number(slValIn) || 50,
+        dailyTakeProfitType: tpTypeIn,
+        dailyTakeProfitValue: Number(tpValIn) || 100,
       },
-      "Binary Bot & Deriv API settings saved!"
+      "All AI & Risk Control settings saved!"
     );
     setSavingSettings(false);
   };
 
-  const latestPrice = candles.length > 0 ? candles[candles.length - 1].close : 0;
-  const prevPrice = candles.length > 1 ? candles[candles.length - 2].close : latestPrice;
-  const priceUp = latestPrice >= prevPrice;
-  const activeContractForChart = openContracts.find((c) => c.symbol === config?.symbol);
+  const activeOpp = radar.find(
+    (r) => r.symbol === config?.activeSymbol && r.timeframe === config?.activeTimeframe
+  );
+  const latestPrice = candles.length > 0 ? candles[candles.length - 1].close : activeOpp?.price ?? 0;
+  const activeOpenOnChart = openContracts.find((c) => c.symbol === config?.activeSymbol);
+
+  const aiStateLabel = !config?.autoTradeEnabled
+    ? "STANDBY"
+    : aiState === "SCANNING"
+    ? `SCANNING ${radar.length} CHARTS`
+    : aiState.replace("_", " ");
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#070b14] text-slate-100">
+    <div className="min-h-screen flex flex-col bg-[#07090E] text-slate-100">
       <Navbar
         onOpenTradeModal={() => {}}
         onOpenCashflowModal={() => {}}
@@ -338,818 +402,963 @@ export default function BinaryTradingPage() {
       <div className="flex-1 flex">
         <Sidebar />
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto w-full space-y-6">
-          {/* Toast Notification */}
+        <main className="flex-1 p-4 sm:p-6 max-w-[1600px] mx-auto w-full space-y-5">
           {toast && (
             <div
-              className={`fixed bottom-5 right-5 z-50 px-4 py-3 rounded-2xl border backdrop-blur-xl shadow-2xl flex items-center gap-2.5 text-sm font-medium transition-all ${
+              className={`fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl border backdrop-blur-xl shadow-2xl flex items-center gap-2 text-xs font-medium ${
                 toast.type === "success"
                   ? "bg-emerald-950/90 border-emerald-500/40 text-emerald-200"
                   : "bg-rose-950/90 border-rose-500/40 text-rose-200"
               }`}
             >
               {toast.type === "success" ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                <CheckCircle2 className="w-4 h-4 text-[#10B981]" />
               ) : (
-                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                <AlertTriangle className="w-4 h-4 text-[#EF4444]" />
               )}
               <span>{toast.text}</span>
             </div>
           )}
 
-          {/* Hero Header */}
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-gradient-to-r from-slate-900/90 via-slate-900/70 to-indigo-950/40 border border-white/10 rounded-3xl p-5 sm:p-6 backdrop-blur-xl shadow-xl">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-2xl bg-gradient-to-br from-cyan-500 to-indigo-600 flex items-center justify-center shadow-lg shadow-cyan-500/20">
-                  <Zap className="w-5 h-5 text-white" />
-                </div>
-                <div>
-                  <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white flex items-center gap-2">
-                    Binary Algorithmic Studio
-                    <span className="text-[11px] font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
-                      1m – 5m Deriv
-                    </span>
+          {/* AI CORE STATUS HEADER */}
+          <header className="bg-[#0D111A]/95 border border-[rgba(56,189,248,0.18)] rounded-2xl p-4 sm:p-5 backdrop-blur-xl shadow-[0_0_40px_rgba(0,240,255,0.05)] flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5">
+              <div className="relative w-11 h-11 rounded-2xl bg-[#07090E] border border-[#00F0FF]/40 flex items-center justify-center shadow-[0_0_20px_rgba(0,240,255,0.2)]">
+                <Cpu className="w-5 h-5 text-[#00F0FF]" />
+                {config?.autoTradeEnabled && (
+                  <span className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-[#10B981] animate-ping" />
+                )}
+                {config?.autoTradeEnabled && (
+                  <span className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-[#10B981]" />
+                )}
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="text-lg sm:text-xl font-bold tracking-tight text-white">
+                    BINARY AI NEURAL COMMAND
                   </h1>
-                  <p className="text-xs sm:text-sm text-slate-400">
-                    Clean, automated 1–5 minute binary options trading on your Local Demo or Deriv Account.
-                  </p>
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold tracking-wider border ${
+                      config?.autoTradeEnabled
+                        ? "bg-emerald-500/15 border-emerald-500/40 text-[#10B981]"
+                        : "bg-slate-800/80 border-white/10 text-slate-400"
+                    }`}
+                  >
+                    {aiStateLabel}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-[#07090E] border border-cyan-500/20 text-[#00F0FF] flex items-center gap-1">
+                    <Wifi className="w-3 h-3" />
+                    {wsLatencyMs > 0 ? `${wsLatencyMs}ms` : "WS READY"}
+                  </span>
                 </div>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Deriv WebSocket Binary Engine • 6 Short-Expiry Strategies • Market Regime Detection
+                </p>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3">
-              {/* Account Mode Switcher */}
-              <div className="inline-flex p-1 rounded-2xl bg-slate-950/80 border border-white/10">
-                <button
-                  onClick={() => handleAccountSwitch("LOCAL")}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-all ${
-                    config?.accountMode !== "DERIV"
-                      ? "bg-gradient-to-r from-cyan-500/20 to-indigo-500/20 text-cyan-200 border border-cyan-500/30 shadow-sm"
-                      : "text-slate-400 hover:text-white"
-                  }`}
-                >
-                  Local Demo
-                </button>
-                <button
-                  onClick={() => handleAccountSwitch("DERIV")}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 ${
-                    config?.accountMode === "DERIV"
-                      ? "bg-gradient-to-r from-emerald-500/20 to-teal-500/20 text-emerald-200 border border-emerald-500/30 shadow-sm"
-                      : "text-slate-400 hover:text-white"
-                  }`}
-                >
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full ${
-                      config?.hasDerivToken ? "bg-emerald-400" : "bg-slate-500"
+            <div className="flex flex-wrap items-center gap-2.5">
+              {/* 3-Way Account Switcher */}
+              <div className="inline-flex p-1 rounded-xl bg-[#07090E] border border-[rgba(56,189,248,0.14)]">
+                {(
+                  [
+                    { id: "LOCAL", label: "Local Virtual" },
+                    { id: "DERIV_DEMO", label: "Deriv Demo (VRTC)" },
+                    { id: "DERIV_REAL", label: "Deriv Real (CR)" },
+                  ] as const
+                ).map((m) => (
+                  <button
+                    key={m.id}
+                    onClick={() => handleSwitchAccount(m.id)}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold transition-all ${
+                      config?.accountMode === m.id
+                        ? m.id === "DERIV_REAL"
+                          ? "bg-rose-500/20 text-rose-300 border border-rose-500/40"
+                          : "bg-[#00F0FF]/15 text-[#00F0FF] border border-[#00F0FF]/35"
+                        : "text-slate-400 hover:text-white"
                     }`}
-                  />
-                  Deriv {config?.derivAccountInfo?.isVirtual === false ? "Real" : "Demo"}
-                </button>
+                  >
+                    {m.label}
+                  </button>
+                ))}
               </div>
 
-              {/* Master Auto-Bot Toggle */}
+              {/* Master Engage Toggle */}
               <button
-                onClick={handleToggleAutoBot}
+                onClick={handleToggleBot}
                 disabled={loading}
-                className={`px-5 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition-all flex items-center gap-2 shadow-lg ${
+                className={`px-5 py-2 rounded-xl text-xs font-bold tracking-wide transition-all flex items-center gap-2 ${
                   config?.autoTradeEnabled
-                    ? "bg-gradient-to-r from-emerald-500 to-teal-500 text-slate-950 shadow-emerald-500/25 hover:brightness-110"
-                    : "bg-white text-slate-950 hover:bg-slate-200 shadow-white/10"
+                    ? "bg-[#10B981] text-slate-950 shadow-[0_0_25px_rgba(16,185,129,0.4)] hover:brightness-110"
+                    : "bg-gradient-to-r from-[#00F0FF] to-[#10B981] text-slate-950 shadow-[0_0_20px_rgba(0,240,255,0.25)] hover:brightness-110"
                 }`}
               >
                 {config?.autoTradeEnabled ? (
                   <>
                     <Pause className="w-4 h-4 fill-current" />
-                    Auto-Bot Running
+                    DISENGAGE AI BOT
                   </>
                 ) : (
                   <>
                     <Play className="w-4 h-4 fill-current" />
-                    Start Auto-Bot
+                    ENGAGE AI BOT
                   </>
                 )}
               </button>
 
               <button
                 onClick={() => fetchStatus(false)}
-                className="p-2.5 rounded-2xl bg-slate-800/70 hover:bg-slate-800 border border-white/10 text-slate-300 transition-colors"
-                title="Refresh Market & Status"
+                className="p-2 rounded-xl bg-[#07090E] border border-[rgba(56,189,248,0.18)] text-cyan-300 hover:bg-cyan-500/10"
+                title="Scan Now"
               >
-                <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin text-cyan-400" : ""}`} />
+                <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} />
               </button>
             </div>
-          </div>
+          </header>
 
-          {/* 4 Clean KPI Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {/* Balance Card */}
-            <div className="bg-slate-900/60 border border-white/10 rounded-2xl p-4 backdrop-blur-md">
-              <div className="flex items-center justify-between text-xs text-slate-400 mb-1.5">
-                <span className="flex items-center gap-1.5 font-medium">
-                  <Wallet className="w-3.5 h-3.5 text-cyan-400" />
-                  {config?.accountMode === "DERIV" ? "Deriv Balance" : "Local Demo Balance"}
+          {/* 4 KPI CARDS */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <div className="bg-[#0D111A] border border-[rgba(56,189,248,0.14)] rounded-2xl p-4">
+              <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1">
+                <span className="flex items-center gap-1.5">
+                  <Wallet className="w-3.5 h-3.5 text-[#00F0FF]" />
+                  Active Bankroll ({config?.accountMode.replace("_", " ")})
                 </span>
-                {config?.accountMode !== "DERIV" ? (
+                {config?.accountMode === "LOCAL" && (
                   <button
-                    onClick={handleResetLocal}
-                    className="text-[11px] text-slate-400 hover:text-cyan-300 flex items-center gap-1 transition-colors"
-                    title="Reset Local Demo to $10,000"
+                    onClick={() =>
+                      fetch("/api/binary/trade", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ action: "reset_local", startingBalance: 10000 }),
+                      }).then(() => fetchStatus(true))
+                    }
+                    className="text-[10px] text-cyan-400 hover:underline flex items-center gap-1"
                   >
-                    <RotateCcw className="w-3 h-3" /> Reset
+                    <RotateCcw className="w-2.5 h-2.5" /> Reset
                   </button>
-                ) : (
-                  <span className="text-[11px] text-emerald-400 font-mono">
-                    {config?.derivAccountInfo?.loginid || "Not Connected"}
-                  </span>
                 )}
               </div>
-              <div className="text-2xl font-bold text-white tracking-tight">
-                ${(metrics?.balance ?? 10000).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              <div className="text-2xl font-mono tabular-nums font-bold text-white">
+                ${(metrics?.balance ?? 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </div>
-              <div className="text-[11px] text-slate-400 mt-1">
-                Open Stake: ${(metrics?.openExposureUsd ?? 0).toFixed(2)}
+              <div className="text-[11px] font-mono text-slate-400 mt-1">
+                {config?.accountMode === "DERIV_DEMO" && config.virtualBankrollCapUsd > 0
+                  ? `Virtual Cap Active (Raw: $${rawDerivBalance.toFixed(2)})`
+                  : `Open Exposure: $${(metrics?.openExposureUsd ?? 0).toFixed(2)}`}
               </div>
             </div>
 
-            {/* Win Rate */}
-            <div className="bg-slate-900/60 border border-white/10 rounded-2xl p-4 backdrop-blur-md">
-              <div className="flex items-center justify-between text-xs text-slate-400 mb-1.5">
-                <span className="flex items-center gap-1.5 font-medium">
-                  <Activity className="w-3.5 h-3.5 text-emerald-400" />
-                  Win Rate
+            <div className="bg-[#0D111A] border border-[rgba(56,189,248,0.14)] rounded-2xl p-4">
+              <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1">
+                <span className="flex items-center gap-1.5">
+                  <Activity className="w-3.5 h-3.5 text-[#10B981]" />
+                  AI Win Rate
                 </span>
-                <span className="text-[11px] text-slate-400">
-                  {metrics?.wins ?? 0}W / {metrics?.losses ?? 0}L
-                </span>
+                <span className="font-mono">{metrics?.wins ?? 0}W / {metrics?.losses ?? 0}L</span>
               </div>
-              <div className="text-2xl font-bold text-white tracking-tight">
+              <div className="text-2xl font-mono tabular-nums font-bold text-[#10B981]">
                 {(metrics?.winRatePct ?? 0).toFixed(1)}%
               </div>
-              <div className="text-[11px] text-slate-400 mt-1">
-                Total Settled: {metrics?.totalTrades ?? 0} contracts
+              <div className="text-[11px] font-mono text-slate-400 mt-1">
+                Settled Contracts: {metrics?.totalTrades ?? 0}
               </div>
             </div>
 
-            {/* Today's PnL */}
-            <div className="bg-slate-900/60 border border-white/10 rounded-2xl p-4 backdrop-blur-md">
-              <div className="flex items-center justify-between text-xs text-slate-400 mb-1.5">
-                <span className="flex items-center gap-1.5 font-medium">
-                  <TrendingUp className="w-3.5 h-3.5 text-indigo-400" />
-                  Today&apos;s Net PnL
-                </span>
-                <span className="text-[11px] text-slate-400">UTC Day</span>
+            <div className="bg-[#0D111A] border border-[rgba(56,189,248,0.14)] rounded-2xl p-4">
+              <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1">
+                <span>Today&apos;s Net PnL</span>
+                <span className="font-mono text-[10px]">UTC DAY</span>
               </div>
               <div
-                className={`text-2xl font-bold tracking-tight ${
-                  (metrics?.todayNetPnl ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"
+                className={`text-2xl font-mono tabular-nums font-bold ${
+                  (metrics?.todayNetPnl ?? 0) >= 0 ? "text-[#10B981]" : "text-[#EF4444]"
                 }`}
               >
                 {(metrics?.todayNetPnl ?? 0) >= 0 ? "+" : ""}${(metrics?.todayNetPnl ?? 0).toFixed(2)}
               </div>
-              <div className="text-[11px] text-slate-400 mt-1">
-                All-time: {(metrics?.totalNetPnl ?? 0) >= 0 ? "+" : ""}${(metrics?.totalNetPnl ?? 0).toFixed(2)}
+              <div className="text-[11px] font-mono text-slate-400 mt-1">
+                All-Time: {(metrics?.totalNetPnl ?? 0) >= 0 ? "+" : ""}${(metrics?.totalNetPnl ?? 0).toFixed(2)}
               </div>
             </div>
 
-            {/* Strategy Status */}
-            <div className="bg-slate-900/60 border border-white/10 rounded-2xl p-4 backdrop-blur-md">
-              <div className="flex items-center justify-between text-xs text-slate-400 mb-1.5">
-                <span className="flex items-center gap-1.5 font-medium">
-                  <Bot className="w-3.5 h-3.5 text-amber-400" />
-                  Active Strategy
-                </span>
-                <span
-                  className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
-                    config?.autoTradeEnabled
-                      ? "bg-emerald-500/15 text-emerald-300"
-                      : "bg-slate-800 text-slate-400"
-                  }`}
-                >
-                  {config?.autoTradeEnabled ? "AUTO ON" : "MANUAL"}
-                </span>
+            <div className="bg-[#0D111A] border border-[rgba(56,189,248,0.14)] rounded-2xl p-4">
+              <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1">
+                <span>Scanner &amp; Risk Mode</span>
+                <span className="font-mono text-[#00F0FF]">{config?.executionMode === "OR_MODE" ? "OR MODE" : "CONFLUENCE"}</span>
               </div>
-              <div className="text-base font-bold text-white truncate">
-                {strategies.find((s) => s.id === config?.strategy)?.name || "Auto Ensemble"}
+              <div className="text-lg font-mono font-bold text-white">
+                {config?.symbolConfigs.length ?? 0} Markets · {radar.length} Charts
               </div>
-              <div className="text-[11px] text-slate-400 mt-1.5">
-                Stake: ${config?.stakeUsd ?? 10} · Expiry: {config?.expiryMinutes ?? 2}m · Min Conf: {config?.minConfidence ?? 65}%
+              <div className="text-[11px] font-mono text-slate-400 mt-1">
+                Martingale: {config?.martingaleEnabled ? `ON (${config.martingaleMultiplier}x)` : "OFF"} • Min {config?.minConfidence ?? 68}%
               </div>
             </div>
           </div>
 
-          {/* Main Workspace: Chart (Left) + Signal & Quick Execution (Right) */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            {/* Left Column: Chart + Active Contracts */}
-            <div className="lg:col-span-8 space-y-4">
-              <div className="bg-slate-900/60 border border-white/10 rounded-3xl p-4 sm:p-5 backdrop-blur-md space-y-4">
-                {/* Market & Expiry Bar */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 flex-wrap">
-                    <select
-                      value={config?.symbol || "R_100"}
-                      onChange={(e) => handleSymbolChange(e.target.value)}
-                      className="bg-slate-950/90 border border-white/15 rounded-xl px-3 py-2 text-sm font-semibold text-white focus:outline-none focus:border-cyan-400"
-                    >
-                      {symbols.map((s) => (
-                        <option key={s.symbol} value={s.symbol}>
-                          {s.label} ({s.symbol})
-                        </option>
-                      ))}
-                    </select>
-
-                    <div className="flex items-center gap-1.5 bg-slate-950/80 border border-white/10 rounded-xl p-1">
-                      {([1, 2, 3, 5] as const).map((m) => (
-                        <button
-                          key={m}
-                          onClick={() => handleExpiryChange(m)}
-                          className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all ${
-                            manualExpiry === m
-                              ? "bg-cyan-500 text-slate-950"
-                              : "text-slate-400 hover:text-white"
-                          }`}
-                        >
-                          {m}m
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="flex items-baseline gap-2">
-                    <span className="text-xs text-slate-400">Live Spot</span>
-                    <span
-                      className={`text-xl font-mono font-bold ${
-                        priceUp ? "text-emerald-400" : "text-rose-400"
-                      }`}
-                    >
-                      {latestPrice > 0 ? latestPrice.toFixed(4) : "—"}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Live Candlestick Chart */}
-                <BinaryLiveChart
-                  candles={candles}
-                  symbol={config?.symbol || "R_100"}
-                  entrySpot={activeContractForChart?.entrySpot}
-                  direction={activeContractForChart?.direction}
-                />
-              </div>
-
-              {/* Active Open Contracts */}
-              {openContracts.length > 0 && (
-                <div className="bg-slate-900/60 border border-cyan-500/25 rounded-3xl p-4 sm:p-5 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                      <Clock className="w-4 h-4 text-cyan-400 animate-pulse" />
-                      Active Contracts ({openContracts.length})
-                    </h3>
-                    <span className="text-[11px] text-slate-400">Auto-settling at expiry</span>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    {openContracts.map((c) => {
-                      const spot = c.symbol === config?.symbol && latestPrice > 0 ? latestPrice : c.currentSpot;
-                      const inMoney =
-                        (c.direction === "CALL" && spot > c.entrySpot) ||
-                        (c.direction === "PUT" && spot < c.entrySpot);
-                      return (
-                        <div
-                          key={c.id}
-                          className={`p-3.5 rounded-2xl border transition-all ${
-                            inMoney
-                              ? "bg-emerald-950/30 border-emerald-500/35"
-                              : "bg-rose-950/25 border-rose-500/30"
-                          }`}
-                        >
-                          <div className="flex items-center justify-between mb-2">
-                            <div className="flex items-center gap-2">
-                              <span
-                                className={`px-2 py-0.5 rounded-lg text-[11px] font-bold ${
-                                  c.direction === "CALL"
-                                    ? "bg-emerald-500/20 text-emerald-300"
-                                    : "bg-rose-500/20 text-rose-300"
-                                }`}
-                              >
-                                {c.direction}
-                              </span>
-                              <span className="text-xs font-bold text-white">{c.symbol}</span>
-                              <span className="text-[11px] text-slate-400">{c.durationMinutes}m</span>
-                            </div>
-                            <span className="font-mono text-sm font-bold text-cyan-300">
-                              {formatCountdown(c.expiryTime, nowMs)}
-                            </span>
-                          </div>
-
-                          <div className="flex items-center justify-between text-xs text-slate-300">
-                            <span>
-                              Entry: <strong className="font-mono">{c.entrySpot.toFixed(4)}</strong>
-                            </span>
-                            <span>
-                              Now: <strong className="font-mono">{spot.toFixed(4)}</strong>
-                            </span>
-                          </div>
-
-                          <div className="flex items-center justify-between mt-2 pt-2 border-t border-white/10 text-[11px]">
-                            <span className="text-slate-400">
-                              Stake ${c.stakeUsd.toFixed(2)} → Payout ${c.potentialPayoutUsd.toFixed(2)}
-                            </span>
-                            <span
-                              className={`font-bold ${
-                                inMoney ? "text-emerald-400" : "text-rose-400"
-                              }`}
-                            >
-                              {inMoney ? "IN THE MONEY" : "OUT OF MONEY"}
-                            </span>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Right Column: Algorithmic Signal + Manual Quick Trade */}
-            <div className="lg:col-span-4 space-y-4">
-              {/* Algorithmic Signal Card */}
-              <div className="bg-slate-900/60 border border-white/10 rounded-3xl p-5 backdrop-blur-md space-y-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
-                    Algorithmic Signal
-                  </span>
-                  <span className="text-[11px] text-slate-400">
-                    {signal?.strategyUsed?.replace("_", " ") || "SCANNING"}
-                  </span>
-                </div>
-
-                {/* Big Direction Verdict */}
-                <div
-                  className={`p-4 rounded-2xl border flex items-center justify-between ${
-                    signal?.direction === "CALL"
-                      ? "bg-emerald-500/10 border-emerald-500/30"
-                      : signal?.direction === "PUT"
-                      ? "bg-rose-500/10 border-rose-500/30"
-                      : "bg-slate-950/60 border-white/10"
+          {/* NAVIGATION TABS */}
+          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            {(
+              [
+                { id: "radar", label: "AI Radar & Charts", icon: Radar },
+                { id: "analytics", label: "Strategy Analytics", icon: Award },
+                { id: "backtest", label: "Backtest Lab", icon: FlaskConical },
+                { id: "settings", label: "Settings & Risk Control", icon: Settings },
+                { id: "history", label: `Trade History (${closedTrades.length})`, icon: History },
+              ] as const
+            ).map((t) => {
+              const Icon = t.icon;
+              return (
+                <button
+                  key={t.id}
+                  onClick={() => setActiveTab(t.id)}
+                  className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 border whitespace-nowrap transition-all ${
+                    activeTab === t.id
+                      ? "bg-[#00F0FF]/15 border-[#00F0FF]/40 text-[#00F0FF] shadow-[0_0_15px_rgba(0,240,255,0.12)]"
+                      : "bg-[#0D111A] border-[rgba(56,189,248,0.1)] text-slate-400 hover:text-white"
                   }`}
                 >
-                  <div className="flex items-center gap-3">
-                    <div
-                      className={`w-11 h-11 rounded-2xl flex items-center justify-center ${
-                        signal?.direction === "CALL"
-                          ? "bg-emerald-500 text-slate-950"
-                          : signal?.direction === "PUT"
-                          ? "bg-rose-500 text-white"
-                          : "bg-slate-800 text-slate-400"
-                      }`}
-                    >
-                      {signal?.direction === "CALL" ? (
-                        <TrendingUp className="w-6 h-6" />
-                      ) : signal?.direction === "PUT" ? (
-                        <TrendingDown className="w-6 h-6" />
-                      ) : (
-                        <Cpu className="w-5 h-5" />
-                      )}
-                    </div>
-                    <div>
-                      <div className="text-lg font-extrabold text-white">
-                        {signal?.direction === "CALL"
-                          ? "RISE (CALL)"
-                          : signal?.direction === "PUT"
-                          ? "FALL (PUT)"
-                          : "SCANNING"}
-                      </div>
-                      <div className="text-xs text-slate-400">
-                        Recommended Expiry: {signal?.recommendedExpiryMinutes ?? manualExpiry}m
-                      </div>
-                    </div>
-                  </div>
-                  <div className="text-right">
-                    <div className="text-2xl font-bold text-white">
-                      {signal?.confidence ?? 0}%
-                    </div>
-                    <div className="text-[10px] uppercase tracking-wider text-slate-400">
-                      Confidence
-                    </div>
-                  </div>
-                </div>
-
-                {/* Indicator Pills */}
-                {signal?.indicators && (
-                  <div className="grid grid-cols-3 gap-2 text-center">
-                    <div className="bg-slate-950/70 border border-white/5 rounded-xl p-2">
-                      <div className="text-[10px] text-slate-400">RSI(7)</div>
-                      <div className="text-xs font-bold font-mono text-white">
-                        {signal.indicators.rsi7}
-                      </div>
-                    </div>
-                    <div className="bg-slate-950/70 border border-white/5 rounded-xl p-2">
-                      <div className="text-[10px] text-slate-400">Stoch K</div>
-                      <div className="text-xs font-bold font-mono text-white">
-                        {signal.indicators.stochK}
-                      </div>
-                    </div>
-                    <div className="bg-slate-950/70 border border-white/5 rounded-xl p-2">
-                      <div className="text-[10px] text-slate-400">Trend</div>
-                      <div className="text-xs font-bold text-cyan-300">
-                        {signal.indicators.emaTrend}
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* Reasons */}
-                <div className="space-y-1.5">
-                  {(signal?.reasons || ["Analyzing 1m market structure..."]).slice(0, 3).map((r, i) => (
-                    <div key={i} className="text-xs text-slate-300 flex items-start gap-2">
-                      <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 mt-1.5 shrink-0" />
-                      <span>{r}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Quick Manual Trade Card */}
-              <div className="bg-slate-900/60 border border-white/10 rounded-3xl p-5 backdrop-blur-md space-y-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                    Quick Manual Execution
-                  </span>
-                  <span className="text-[11px] text-emerald-400 font-medium">
-                    ~{symbols.find((s) => s.symbol === config?.symbol)?.defaultPayoutPct ?? 90}% Payout
-                  </span>
-                </div>
-
-                <div>
-                  <label className="text-xs text-slate-400 block mb-1.5">Stake Amount (USD)</label>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="number"
-                      min={1}
-                      max={10000}
-                      value={manualStake}
-                      onChange={(e) => setManualStake(Math.max(1, Number(e.target.value) || 1))}
-                      className="w-full bg-slate-950/90 border border-white/15 rounded-xl px-3 py-2 text-sm font-mono font-bold text-white focus:outline-none focus:border-cyan-400"
-                    />
-                  </div>
-                  <div className="flex items-center gap-1.5 mt-2">
-                    {[5, 10, 25, 50, 100].map((amt) => (
-                      <button
-                        key={amt}
-                        onClick={() => setManualStake(amt)}
-                        className={`flex-1 py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
-                          manualStake === amt
-                            ? "bg-cyan-500/20 border-cyan-500/40 text-cyan-200"
-                            : "bg-slate-950/60 border-white/10 text-slate-400 hover:text-white"
-                        }`}
-                      >
-                        ${amt}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3 pt-1">
-                  <button
-                    onClick={() => handlePlaceManualTrade("CALL")}
-                    disabled={placingSide !== null}
-                    className="py-3.5 px-4 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-500 hover:brightness-110 text-slate-950 font-bold text-sm flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-500/20 transition-all disabled:opacity-50"
-                  >
-                    <ArrowUpRight className="w-4 h-4 stroke-[2.5]" />
-                    {placingSide === "CALL" ? "Buying..." : "CALL / Rise"}
-                  </button>
-                  <button
-                    onClick={() => handlePlaceManualTrade("PUT")}
-                    disabled={placingSide !== null}
-                    className="py-3.5 px-4 rounded-2xl bg-gradient-to-br from-rose-500 to-pink-600 hover:brightness-110 text-white font-bold text-sm flex items-center justify-center gap-1.5 shadow-lg shadow-rose-500/20 transition-all disabled:opacity-50"
-                  >
-                    <ArrowDownRight className="w-4 h-4 stroke-[2.5]" />
-                    {placingSide === "PUT" ? "Buying..." : "PUT / Fall"}
-                  </button>
-                </div>
-              </div>
-            </div>
+                  <Icon className="w-3.5 h-3.5" />
+                  {t.label}
+                </button>
+              );
+            })}
           </div>
 
-          {/* Clean Bottom Tabs: History | Deriv API & Bot Settings | Activity Log */}
-          <div className="bg-slate-900/60 border border-white/10 rounded-3xl p-5 backdrop-blur-md space-y-4">
-            <div className="flex items-center gap-2 border-b border-white/10 pb-3 overflow-x-auto">
-              <button
-                onClick={() => setActiveTab("history")}
-                className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all whitespace-nowrap ${
-                  activeTab === "history"
-                    ? "bg-cyan-500/15 text-cyan-300 border border-cyan-500/30"
-                    : "text-slate-400 hover:text-white"
-                }`}
-              >
-                <History className="w-3.5 h-3.5" />
-                Trade History ({closedTrades.length})
-              </button>
-              <button
-                onClick={() => setActiveTab("settings")}
-                className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all whitespace-nowrap ${
-                  activeTab === "settings"
-                    ? "bg-cyan-500/15 text-cyan-300 border border-cyan-500/30"
-                    : "text-slate-400 hover:text-white"
-                }`}
-              >
-                <Settings className="w-3.5 h-3.5" />
-                Deriv API & Bot Settings
-              </button>
-              <button
-                onClick={() => setActiveTab("logs")}
-                className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all whitespace-nowrap ${
-                  activeTab === "logs"
-                    ? "bg-cyan-500/15 text-cyan-300 border border-cyan-500/30"
-                    : "text-slate-400 hover:text-white"
-                }`}
-              >
-                <Activity className="w-3.5 h-3.5" />
-                Activity Log ({activityLog.length})
-              </button>
-            </div>
-
-            {/* Tab 1: Trade History */}
-            {activeTab === "history" && (
-              <div className="overflow-x-auto">
-                {closedTrades.length === 0 ? (
-                  <div className="text-center py-10 text-sm text-slate-400">
-                    No settled binary contracts yet. Start the Auto-Bot or place a quick manual CALL/PUT trade above!
-                  </div>
-                ) : (
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="text-slate-400 border-b border-white/10">
-                        <th className="pb-2.5 font-medium">Time</th>
-                        <th className="pb-2.5 font-medium">Symbol</th>
-                        <th className="pb-2.5 font-medium">Type</th>
-                        <th className="pb-2.5 font-medium">Expiry</th>
-                        <th className="pb-2.5 font-medium">Entry → Exit</th>
-                        <th className="pb-2.5 font-medium">Stake</th>
-                        <th className="pb-2.5 font-medium">Strategy</th>
-                        <th className="pb-2.5 font-medium text-right">Result / PnL</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-white/5">
-                      {closedTrades.map((t) => (
-                        <tr key={t.id} className="hover:bg-white/[0.02]">
-                          <td className="py-3 text-slate-400 whitespace-nowrap">
-                            {new Date(t.settledTime).toLocaleTimeString([], {
-                              hour: "2-digit",
-                              minute: "2-digit",
-                              second: "2-digit",
-                            })}
-                          </td>
-                          <td className="py-3 font-semibold text-white">{t.symbol}</td>
-                          <td className="py-3">
-                            <span
-                              className={`px-2 py-0.5 rounded-md font-bold text-[11px] ${
-                                t.direction === "CALL"
-                                  ? "bg-emerald-500/15 text-emerald-300"
-                                  : "bg-rose-500/15 text-rose-300"
-                              }`}
-                            >
-                              {t.direction}
-                            </span>
-                          </td>
-                          <td className="py-3 text-slate-300">{t.durationMinutes}m</td>
-                          <td className="py-3 font-mono text-slate-300">
-                            {t.entrySpot.toFixed(4)} → {t.exitSpot.toFixed(4)}
-                          </td>
-                          <td className="py-3 font-mono text-slate-300">${t.stakeUsd.toFixed(2)}</td>
-                          <td className="py-3 text-slate-400">{t.strategy}</td>
-                          <td className="py-3 text-right font-mono font-bold">
-                            <span
-                              className={
-                                t.result === "WIN"
-                                  ? "text-emerald-400"
-                                  : t.result === "LOSS"
-                                  ? "text-rose-400"
-                                  : "text-slate-300"
-                              }
-                            >
-                              {t.result} ({t.netPnlUsd >= 0 ? "+" : ""}${t.netPnlUsd.toFixed(2)})
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-              </div>
-            )}
-
-            {/* Tab 2: Deriv API & Bot Settings */}
-            {activeTab === "settings" && (
-              <form onSubmit={handleSaveAllSettings} className="space-y-6">
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                  {/* Deriv API Credentials */}
-                  <div className="bg-slate-950/60 border border-white/10 rounded-2xl p-4 sm:p-5 space-y-4">
-                    <div className="flex items-center justify-between">
-                      <h4 className="text-sm font-bold text-white flex items-center gap-2">
-                        <KeyRound className="w-4 h-4 text-cyan-400" />
-                        Deriv API Credentials (Free Demo or Real)
-                      </h4>
-                      {config?.hasDerivToken && (
-                        <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                          Token Saved
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-xs text-slate-400">
-                      Create a free API token on <strong>app.deriv.com/account/api-token</strong> (enable Read + Trade scopes). You can use App ID <code className="text-cyan-300">1089</code> or your own registered Deriv App ID.
-                    </p>
-
-                    <div className="space-y-3">
-                      <div>
-                        <label className="text-xs text-slate-300 block mb-1">Deriv App ID</label>
-                        <input
-                          type="text"
-                          value={derivAppId}
-                          onChange={(e) => setDerivAppId(e.target.value)}
-                          placeholder="1089"
-                          className="w-full bg-slate-900 border border-white/15 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-cyan-400"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-xs text-slate-300 block mb-1">Deriv API Token</label>
-                        <input
-                          type="password"
-                          value={derivTokenInput}
-                          onChange={(e) => setDerivTokenInput(e.target.value)}
-                          placeholder="Paste your Deriv Demo/Real API token"
-                          className="w-full bg-slate-900 border border-white/15 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-cyan-400"
-                        />
-                      </div>
-                      <div className="flex items-center gap-2 pt-1">
-                        <button
-                          type="button"
-                          onClick={handleTestDerivConnection}
-                          disabled={testingDeriv}
-                          className="px-4 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-xs font-semibold transition-colors"
-                        >
-                          {testingDeriv ? "Testing..." : "Test & Connect Deriv"}
-                        </button>
-                        {config?.hasDerivToken && (
-                          <button
-                            type="button"
-                            onClick={() => updateConfigPatch({ action: "disconnect_deriv" }, "Deriv account disconnected")}
-                            className="px-3 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/20 text-xs font-semibold transition-colors"
-                          >
-                            Disconnect
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Algorithmic Strategy & Risk Guards */}
-                  <div className="bg-slate-950/60 border border-white/10 rounded-2xl p-4 sm:p-5 space-y-4">
-                    <h4 className="text-sm font-bold text-white flex items-center gap-2">
-                      <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                      Algorithm & Risk Protection
-                    </h4>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div className="sm:col-span-2">
-                        <label className="text-xs text-slate-300 block mb-1">Binary Strategy</label>
+          {/* TAB 1: AI RADAR & CHARTS */}
+          {activeTab === "radar" && (
+            <div className="space-y-5">
+              <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+                {/* Left: Chart + Open Contracts */}
+                <div className="xl:col-span-8 space-y-4">
+                  <div className="bg-[#0D111A] border border-[rgba(56,189,248,0.14)] rounded-2xl p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5 flex-wrap">
                         <select
-                          value={strategyInput}
-                          onChange={(e) => setStrategyInput(e.target.value as BinaryStrategyId)}
-                          className="w-full bg-slate-900 border border-white/15 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-cyan-400"
+                          value={config?.activeSymbol || "R_100"}
+                          onChange={(e) =>
+                            handleFocusChart(e.target.value, config?.activeTimeframe || "1m")
+                          }
+                          className="bg-[#07090E] border border-cyan-500/25 rounded-xl px-3 py-1.5 text-xs font-mono font-bold text-white"
                         >
-                          {strategies.map((st) => (
-                            <option key={st.id} value={st.id}>
-                              {st.name} ({st.expiryRange})
+                          {(config?.symbolConfigs || []).map((sc) => (
+                            <option key={sc.symbol} value={sc.symbol}>
+                              {sc.symbol} {sc.label ? `(${sc.label})` : ""}
                             </option>
                           ))}
                         </select>
+
+                        <div className="flex items-center gap-1 bg-[#07090E] border border-white/10 rounded-xl p-1">
+                          {(["1m", "2m", "3m", "5m", "1h"] as const).map((tf) => (
+                            <button
+                              key={tf}
+                              onClick={() => handleFocusChart(config?.activeSymbol || "R_100", tf)}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold ${
+                                config?.activeTimeframe === tf
+                                  ? "bg-[#00F0FF] text-slate-950"
+                                  : "text-slate-400 hover:text-white"
+                              }`}
+                            >
+                              {tf}
+                            </button>
+                          ))}
+                        </div>
+
+                        <button
+                          onClick={() => setPickerOpen(true)}
+                          className="px-3 py-1.5 rounded-xl bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-xs font-semibold text-[#00F0FF] flex items-center gap-1.5"
+                        >
+                          <Sliders className="w-3.5 h-3.5" />
+                          Configure Markets ({config?.symbolConfigs.length ?? 0}/25)
+                        </button>
                       </div>
 
+                      <div className="flex items-center gap-3">
+                        {activeOpp && (
+                          <span className="px-2.5 py-1 rounded-lg text-[10px] font-mono font-bold bg-[#07090E] border border-cyan-500/20 text-cyan-300">
+                            REGIME: {activeOpp.regime.replace("_", " ")}
+                          </span>
+                        )}
+                        <span className="text-lg font-mono tabular-nums font-bold text-[#00F0FF]">
+                          {latestPrice > 0 ? latestPrice.toFixed(4) : "—"}
+                        </span>
+                      </div>
+                    </div>
+
+                    <BinaryLiveChart
+                      candles={candles}
+                      symbol={config?.activeSymbol || "R_100"}
+                      entrySpot={activeOpenOnChart?.entrySpot}
+                      direction={activeOpenOnChart?.direction}
+                      signalDirection={activeOpp?.direction}
+                    />
+                  </div>
+
+                  {/* Active Open Contracts */}
+                  {openContracts.length > 0 && (
+                    <div className="bg-[#0D111A] border border-cyan-500/25 rounded-2xl p-4 space-y-3">
+                      <div className="text-xs font-bold text-white flex items-center gap-2">
+                        <Clock className="w-4 h-4 text-[#00F0FF] animate-pulse" />
+                        LIVE OPEN CONTRACTS ({openContracts.length})
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        {openContracts.map((c) => {
+                          const spot =
+                            c.symbol === config?.activeSymbol && latestPrice > 0
+                              ? latestPrice
+                              : c.currentSpot;
+                          const inMoney =
+                            (c.direction === "CALL" && spot > c.entrySpot) ||
+                            (c.direction === "PUT" && spot < c.entrySpot);
+                          return (
+                            <div
+                              key={c.id}
+                              className={`p-3 rounded-xl border ${
+                                inMoney
+                                  ? "bg-emerald-950/25 border-emerald-500/35"
+                                  : "bg-rose-950/25 border-rose-500/35"
+                              }`}
+                            >
+                              <div className="flex items-center justify-between mb-1.5">
+                                <div className="flex items-center gap-2 font-mono text-xs">
+                                  <span
+                                    className={`px-2 py-0.5 rounded font-bold ${
+                                      c.direction === "CALL"
+                                        ? "bg-emerald-500/20 text-[#10B981]"
+                                        : "bg-rose-500/20 text-[#EF4444]"
+                                    }`}
+                                  >
+                                    {c.direction}
+                                  </span>
+                                  <span className="font-bold text-white">{c.symbol}</span>
+                                  <span className="text-slate-400">{c.durationMinutes}m</span>
+                                </div>
+                                <span className="font-mono tabular-nums text-sm font-bold text-[#00F0FF]">
+                                  {formatCountdown(c.expiryTime, nowMs)}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between text-[11px] font-mono text-slate-300">
+                                <span>Entry: {c.entrySpot.toFixed(4)}</span>
+                                <span>Spot: {spot.toFixed(4)}</span>
+                                <span className={inMoney ? "text-[#10B981] font-bold" : "text-[#EF4444] font-bold"}>
+                                  {inMoney ? "ITM" : "OTM"} (${c.stakeUsd.toFixed(2)})
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Right: AI Radar Opportunity Matrix + Manual Execution */}
+                <div className="xl:col-span-4 space-y-4">
+                  {/* AI Radar Matrix */}
+                  <div className="bg-[#0D111A] border border-[rgba(56,189,248,0.14)] rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-[#00F0FF] flex items-center gap-1.5">
+                        <Radar className="w-4 h-4" />
+                        AI Opportunity Matrix
+                      </h3>
+                      <span className="text-[10px] font-mono text-slate-400">
+                        {radar.length} LIVE CHARTS
+                      </span>
+                    </div>
+
+                    <div className="space-y-2 max-h-[290px] overflow-y-auto pr-1">
+                      {radar.map((opp) => (
+                        <div
+                          key={opp.key}
+                          onClick={() => handleFocusChart(opp.symbol, opp.timeframe)}
+                          className={`p-2.5 rounded-xl border cursor-pointer transition-all ${
+                            opp.symbol === config?.activeSymbol && opp.timeframe === config?.activeTimeframe
+                              ? "bg-cyan-500/10 border-[#00F0FF]/45"
+                              : "bg-[#07090E] border-white/5 hover:border-cyan-500/25"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between">
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono text-xs font-bold text-white">
+                                {opp.symbol}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] font-mono text-slate-300">
+                                {opp.timeframe}
+                              </span>
+                              <span className="text-[10px] font-mono text-slate-400">
+                                {opp.regime.replace("_", " ")}
+                              </span>
+                            </div>
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
+                                opp.direction === "CALL"
+                                  ? "bg-emerald-500/20 text-[#10B981]"
+                                  : opp.direction === "PUT"
+                                  ? "bg-rose-500/20 text-[#EF4444]"
+                                  : "bg-slate-800 text-slate-400"
+                              }`}
+                            >
+                              {opp.direction} {opp.confidence}%
+                            </span>
+                          </div>
+                          <div className="mt-1.5 h-1 w-full bg-slate-800 rounded-full overflow-hidden">
+                            <div
+                              className={`h-full transition-all ${
+                                opp.direction === "CALL"
+                                  ? "bg-[#10B981]"
+                                  : opp.direction === "PUT"
+                                  ? "bg-[#EF4444]"
+                                  : "bg-cyan-500/40"
+                              }`}
+                              style={{ width: `${opp.confidence}%` }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Quick Manual Binary Order */}
+                  <div className="bg-[#0D111A] border border-[rgba(56,189,248,0.14)] rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-slate-300">MANUAL BINARY ORDER</span>
+                      <span className="font-mono text-[#10B981]">
+                        ~{activeOpp?.payoutPct ?? 90}% PAYOUT
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5">
                       <div>
-                        <label className="text-xs text-slate-300 block mb-1">Base Stake ($)</label>
+                        <label className="text-[10px] text-slate-400 block mb-1">Stake ($0.35+)</label>
                         <input
                           type="number"
-                          min={1}
-                          max={10000}
-                          value={stakeInput}
-                          onChange={(e) => setStakeInput(Number(e.target.value) || 10)}
-                          className="w-full bg-slate-900 border border-white/15 rounded-xl px-3 py-2 text-sm text-white"
+                          min={0.35}
+                          step={0.5}
+                          value={manualStake}
+                          onChange={(e) => setManualStake(Math.max(0.35, Number(e.target.value) || 0.35))}
+                          className="w-full bg-[#07090E] border border-white/15 rounded-xl px-3 py-2 text-xs font-mono font-bold text-white"
                         />
                       </div>
-
                       <div>
-                        <label className="text-xs text-slate-300 block mb-1">Stake Sizing</label>
+                        <label className="text-[10px] text-slate-400 block mb-1">Duration (Min)</label>
                         <select
-                          value={stakeModeInput}
-                          onChange={(e) => setStakeModeInput(e.target.value as "FIXED" | "CAPPED_MARTINGALE")}
-                          className="w-full bg-slate-900 border border-white/15 rounded-xl px-3 py-2 text-sm text-white"
+                          value={manualDurationMin}
+                          onChange={(e) => setManualDurationMin(Number(e.target.value))}
+                          className="w-full bg-[#07090E] border border-white/15 rounded-xl px-3 py-2 text-xs font-mono font-bold text-white"
                         >
-                          <option value="FIXED">Fixed Stake (Safest)</option>
-                          <option value="CAPPED_MARTINGALE">Capped Recovery (Max 2 Steps)</option>
+                          <option value={1}>1 Min</option>
+                          <option value={2}>2 Min</option>
+                          <option value={3}>3 Min</option>
+                          <option value={5}>5 Min</option>
+                          <option value={15}>15 Min</option>
+                          <option value={60}>60 Min</option>
                         </select>
                       </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <button
+                        onClick={() => handleManualTrade("CALL")}
+                        disabled={placingSide !== null}
+                        className="py-3 rounded-xl bg-[#10B981] hover:brightness-110 text-slate-950 font-bold text-xs flex items-center justify-center gap-1 shadow-[0_0_20px_rgba(16,185,129,0.25)] disabled:opacity-50"
+                      >
+                        <ArrowUpRight className="w-4 h-4 stroke-[2.5]" />
+                        CALL / RISE
+                      </button>
+                      <button
+                        onClick={() => handleManualTrade("PUT")}
+                        disabled={placingSide !== null}
+                        className="py-3 rounded-xl bg-[#EF4444] hover:brightness-110 text-white font-bold text-xs flex items-center justify-center gap-1 shadow-[0_0_20px_rgba(239,68,68,0.25)] disabled:opacity-50"
+                      >
+                        <ArrowDownRight className="w-4 h-4 stroke-[2.5]" />
+                        PUT / FALL
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
 
-                      <div>
-                        <label className="text-xs text-slate-300 block mb-1">Min Signal Confidence (%)</label>
-                        <input
-                          type="number"
-                          min={50}
-                          max={95}
-                          value={minConfidenceInput}
-                          onChange={(e) => setMinConfidenceInput(Number(e.target.value) || 65)}
-                          className="w-full bg-slate-900 border border-white/15 rounded-xl px-3 py-2 text-sm text-white"
-                        />
+              {/* LIVE AI DECISION STREAM ("Neural Thought Feed") */}
+              <div className="bg-[#0D111A] border border-[rgba(56,189,248,0.14)] rounded-2xl p-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-[#00F0FF] flex items-center gap-2">
+                    <Terminal className="w-4 h-4" />
+                    Neural Thought Feed (Live AI Decision Stream)
+                  </h3>
+                  <button
+                    onClick={() =>
+                      fetch("/api/binary/trade", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ action: "clear_logs" }),
+                      }).then(() => fetchStatus(true))
+                    }
+                    className="text-[11px] text-slate-400 hover:text-white"
+                  >
+                    Clear Feed
+                  </button>
+                </div>
+                <div className="bg-[#07090E] border border-white/5 rounded-xl p-3 max-h-52 overflow-y-auto space-y-1.5 font-mono text-[11px]">
+                  {activityLog.length === 0 ? (
+                    <div className="text-slate-500">
+                      [{new Date().toLocaleTimeString()}] Neural engine standing by. Engage AI Bot or run a scan.
+                    </div>
+                  ) : (
+                    activityLog.map((entry) => (
+                      <div key={entry.id} className="flex items-start gap-2.5">
+                        <span className="text-slate-500 shrink-0">
+                          [{new Date(entry.timestamp).toLocaleTimeString()}]
+                        </span>
+                        <span
+                          className={`shrink-0 font-bold ${
+                            entry.level === "AI"
+                              ? "text-[#00F0FF]"
+                              : entry.level === "TRADE"
+                              ? "text-[#10B981]"
+                              : entry.level === "WARN"
+                              ? "text-amber-400"
+                              : entry.level === "ERROR"
+                              ? "text-[#EF4444]"
+                              : "text-slate-400"
+                          }`}
+                        >
+                          [{entry.level}]
+                        </span>
+                        <span className="text-slate-200">{entry.message}</span>
                       </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
 
-                      <div>
-                        <label className="text-xs text-slate-300 block mb-1">Max Consecutive Losses</label>
+          {/* TAB 2: STRATEGY ANALYTICS */}
+          {activeTab === "analytics" && config && (
+            <div className="bg-[#0D111A] border border-[rgba(56,189,248,0.14)] rounded-2xl p-5">
+              <BinaryStrategyAnalytics
+                analytics={strategyAnalytics}
+                disabledStrategies={config.disabledStrategies}
+                onToggleStrategy={async (sid) => {
+                  const exists = config.disabledStrategies.includes(sid);
+                  const next = exists
+                    ? config.disabledStrategies.filter((s) => s !== sid)
+                    : [...config.disabledStrategies, sid];
+                  await patchConfig({ disabledStrategies: next }, `${sid} ${exists ? "enabled" : "disabled"}`);
+                }}
+                autoPruneEnabled={config.autoPruneEnabled}
+                autoPruneMinWinRate={config.autoPruneMinWinRate}
+                autoPruneWindow={config.autoPruneWindow}
+                onUpdateAutoPrune={async (patch) => {
+                  await patchConfig(patch, "Auto-Prune rule updated");
+                }}
+              />
+            </div>
+          )}
+
+          {/* TAB 3: BACKTEST LAB */}
+          {activeTab === "backtest" && (
+            <div className="bg-[#0D111A] border border-[rgba(56,189,248,0.14)] rounded-2xl p-5">
+              <BinaryBacktestLab
+                symbols={symbols}
+                defaultSymbol={config?.activeSymbol || "R_100"}
+              />
+            </div>
+          )}
+
+          {/* TAB 4: SETTINGS & RISK CONTROL */}
+          {activeTab === "settings" && (
+            <form
+              onSubmit={handleSaveSettings}
+              className="bg-[#0D111A] border border-[rgba(56,189,248,0.14)] rounded-2xl p-5 space-y-6"
+            >
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                {/* Dual Deriv Credentials */}
+                <div className="bg-[#07090E] border border-cyan-500/15 rounded-2xl p-4 space-y-4">
+                  <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                    <KeyRound className="w-4 h-4 text-[#00F0FF]" />
+                    Dual Deriv Account Credentials (Demo VRTC &amp; Real CR)
+                  </h4>
+
+                  <div>
+                    <label className="text-xs text-slate-400 block mb-1">Deriv App ID</label>
+                    <input
+                      type="text"
+                      value={appIdIn}
+                      onChange={(e) => setAppIdIn(e.target.value)}
+                      className="w-full bg-[#0D111A] border border-white/15 rounded-xl px-3 py-2 text-xs font-mono text-white"
+                    />
+                  </div>
+
+                  {/* Demo Token */}
+                  <div className="p-3 rounded-xl bg-[#0D111A] border border-white/10 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-[#00F0FF]">Deriv Demo Token (VRTC)</span>
+                      {config?.derivDemoAccountInfo && (
+                        <span className="text-[11px] font-mono text-[#10B981]">
+                          {config.derivDemoAccountInfo.loginid} • ${config.derivDemoAccountInfo.balance.toFixed(2)}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="password"
+                        value={demoTokenIn}
+                        onChange={(e) => setDemoTokenIn(e.target.value)}
+                        placeholder="Paste VRTC Demo API Token"
+                        className="flex-1 bg-[#07090E] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleTestAccount("demo")}
+                        disabled={testingAccount === "demo"}
+                        className="px-3 py-2 rounded-xl bg-cyan-500/15 border border-cyan-500/30 text-xs font-bold text-[#00F0FF]"
+                      >
+                        {testingAccount === "demo" ? "..." : "Connect"}
+                      </button>
+                    </div>
+                    <div>
+                      <label className="text-[11px] text-slate-400 block mb-1">
+                        Simulated Virtual Bankroll Cap for Demo ($ — 0 = full balance)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={5}
+                        value={virtualCapIn}
+                        onChange={(e) => setVirtualCapIn(Number(e.target.value) || 0)}
+                        className="w-full bg-[#07090E] border border-white/15 rounded-xl px-3 py-1.5 text-xs font-mono text-white"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Real Token */}
+                  <div className="p-3 rounded-xl bg-[#0D111A] border border-rose-500/20 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-rose-400">Deriv Real Token (CR)</span>
+                      {config?.derivRealAccountInfo && (
+                        <span className="text-[11px] font-mono text-rose-300">
+                          {config.derivRealAccountInfo.loginid} • ${config.derivRealAccountInfo.balance.toFixed(2)}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="password"
+                        value={realTokenIn}
+                        onChange={(e) => setRealTokenIn(e.target.value)}
+                        placeholder="Paste CR Real API Token"
+                        className="flex-1 bg-[#07090E] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleTestAccount("real")}
+                        disabled={testingAccount === "real"}
+                        className="px-3 py-2 rounded-xl bg-rose-500/15 border border-rose-500/30 text-xs font-bold text-rose-300"
+                      >
+                        {testingAccount === "real" ? "..." : "Connect"}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Risk, Part-Trade & Martingale Engine */}
+                <div className="bg-[#07090E] border border-cyan-500/15 rounded-2xl p-4 space-y-4">
+                  <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-[#10B981]" />
+                    Position Sizing, Part-Trade &amp; Martingale Engine
+                  </h4>
+
+                  <div className="grid grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <label className="text-slate-400 block mb-1">Execution Mode</label>
+                      <select
+                        value={execModeIn}
+                        onChange={(e) => setExecModeIn(e.target.value as BinaryExecutionMode)}
+                        className="w-full bg-[#0D111A] border border-white/15 rounded-xl px-3 py-2 text-white"
+                      >
+                        <option value="OR_MODE">High-Frequency OR Mode</option>
+                        <option value="CONFLUENCE_MODE">AI Confluence Mode (2+ / High Conf)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-slate-400 block mb-1">Min AI Confidence (%)</label>
+                      <input
+                        type="number"
+                        min={50}
+                        max={98}
+                        value={minConfIn}
+                        onChange={(e) => setMinConfIn(Number(e.target.value) || 68)}
+                        className="w-full bg-[#0D111A] border border-white/15 rounded-xl px-3 py-2 font-mono text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-slate-400 block mb-1">Position Sizing</label>
+                      <select
+                        value={stakeModeIn}
+                        onChange={(e) => setStakeModeIn(e.target.value as "FIXED" | "RISK_PCT")}
+                        className="w-full bg-[#0D111A] border border-white/15 rounded-xl px-3 py-2 text-white"
+                      >
+                        <option value="FIXED">Fixed Stake ($)</option>
+                        <option value="RISK_PCT">Risk % of Bankroll</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-slate-400 block mb-1">
+                        {stakeModeIn === "FIXED" ? "Base Stake ($0.35+)" : "Risk Per Trade (%)"}
+                      </label>
+                      <input
+                        type="number"
+                        step={0.1}
+                        min={stakeModeIn === "FIXED" ? 0.35 : 0.2}
+                        value={stakeModeIn === "FIXED" ? stakeUsdIn : riskPctIn}
+                        onChange={(e) =>
+                          stakeModeIn === "FIXED"
+                            ? setStakeUsdIn(Number(e.target.value) || 0.35)
+                            : setRiskPctIn(Number(e.target.value) || 1)
+                        }
+                        className="w-full bg-[#0D111A] border border-white/15 rounded-xl px-3 py-2 font-mono text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-slate-400 block mb-1">Max Concurrent (Part-Trade)</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={15}
+                        value={maxConcIn}
+                        onChange={(e) => setMaxConcIn(Number(e.target.value) || 3)}
+                        className="w-full bg-[#0D111A] border border-white/15 rounded-xl px-3 py-2 font-mono text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-slate-400 block mb-1">Max Per Symbol / Cooldown (s)</label>
+                      <div className="flex gap-1.5">
                         <input
                           type="number"
                           min={1}
-                          max={15}
-                          value={maxConsecLossInput}
-                          onChange={(e) => setMaxConsecLossInput(Number(e.target.value) || 4)}
-                          className="w-full bg-slate-900 border border-white/15 rounded-xl px-3 py-2 text-sm text-white"
+                          max={5}
+                          value={maxPerSymIn}
+                          onChange={(e) => setMaxPerSymIn(Number(e.target.value) || 1)}
+                          className="w-1/2 bg-[#0D111A] border border-white/15 rounded-xl px-2 py-2 font-mono text-white"
                         />
-                      </div>
-
-                      <div>
-                        <label className="text-xs text-slate-300 block mb-1">Daily Loss Limit ($)</label>
                         <input
                           type="number"
-                          min={10}
-                          value={maxDailyLossInput}
-                          onChange={(e) => setMaxDailyLossInput(Number(e.target.value) || 100)}
-                          className="w-full bg-slate-900 border border-white/15 rounded-xl px-3 py-2 text-sm text-white"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="text-xs text-slate-300 block mb-1">Daily Profit Target ($)</label>
-                        <input
-                          type="number"
-                          min={10}
-                          value={maxDailyProfitInput}
-                          onChange={(e) => setMaxDailyProfitInput(Number(e.target.value) || 250)}
-                          className="w-full bg-slate-900 border border-white/15 rounded-xl px-3 py-2 text-sm text-white"
+                          min={5}
+                          max={600}
+                          value={cooldownIn}
+                          onChange={(e) => setCooldownIn(Number(e.target.value) || 45)}
+                          className="w-1/2 bg-[#0D111A] border border-white/15 rounded-xl px-2 py-2 font-mono text-white"
                         />
                       </div>
                     </div>
                   </div>
-                </div>
 
-                <div className="flex justify-end">
-                  <button
-                    type="submit"
-                    disabled={savingSettings}
-                    className="px-6 py-2.5 rounded-2xl bg-gradient-to-r from-cyan-500 to-indigo-500 text-white text-sm font-bold hover:brightness-110 transition-all shadow-lg shadow-cyan-500/20 disabled:opacity-50"
-                  >
-                    {savingSettings ? "Saving..." : "Save Binary Settings"}
-                  </button>
-                </div>
-              </form>
-            )}
-
-            {/* Tab 3: Activity Log */}
-            {activeTab === "logs" && (
-              <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-                {activityLog.length === 0 ? (
-                  <div className="text-center py-8 text-xs text-slate-400">
-                    No bot activity logged yet.
-                  </div>
-                ) : (
-                  activityLog.map((entry) => (
-                    <div
-                      key={entry.id}
-                      className="flex items-start gap-3 text-xs p-2.5 rounded-xl bg-slate-950/60 border border-white/5"
-                    >
-                      <span className="text-slate-500 font-mono shrink-0">
-                        {new Date(entry.timestamp).toLocaleTimeString()}
-                      </span>
-                      <span
-                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${
-                          entry.level === "TRADE"
-                            ? "bg-emerald-500/15 text-emerald-300"
-                            : entry.level === "WARN"
-                            ? "bg-amber-500/15 text-amber-300"
-                            : entry.level === "ERROR"
-                            ? "bg-rose-500/15 text-rose-300"
-                            : "bg-cyan-500/15 text-cyan-300"
+                  {/* Martingale Recovery Module */}
+                  <div className="p-3 rounded-xl bg-[#0D111A] border border-amber-500/20 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-amber-300">Martingale Recovery Module</span>
+                      <button
+                        type="button"
+                        onClick={() => setMartEnabledIn(!martEnabledIn)}
+                        className={`px-3 py-1 rounded-lg text-[11px] font-bold border ${
+                          martEnabledIn
+                            ? "bg-amber-500/20 border-amber-500/40 text-amber-300"
+                            : "bg-slate-800 border-white/10 text-slate-400"
                         }`}
                       >
-                        {entry.level}
-                      </span>
-                      <span className="text-slate-300">{entry.message}</span>
+                        {martEnabledIn ? "ENABLED" : "DISABLED"}
+                      </button>
                     </div>
-                  ))
-                )}
+                    {martEnabledIn && (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                        <div>
+                          <label className="text-[10px] text-slate-400 block mb-1">Multiplier</label>
+                          <input
+                            type="number"
+                            step={0.1}
+                            min={1.1}
+                            max={5}
+                            value={martMultIn}
+                            onChange={(e) => setMartMultIn(Number(e.target.value) || 2.1)}
+                            className="w-full bg-[#07090E] border border-white/15 rounded-lg px-2 py-1.5 font-mono text-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[10px] text-slate-400 block mb-1">Max Steps</label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={5}
+                            value={martStepsIn}
+                            onChange={(e) => setMartStepsIn(Number(e.target.value) || 3)}
+                            className="w-full bg-[#07090E] border border-white/15 rounded-lg px-2 py-1.5 font-mono text-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[10px] text-slate-400 block mb-1">Scope</label>
+                          <select
+                            value={martScopeIn}
+                            onChange={(e) => setMartScopeIn(e.target.value as "GLOBAL" | "PER_SYMBOL")}
+                            className="w-full bg-[#07090E] border border-white/15 rounded-lg px-2 py-1.5 text-white"
+                          >
+                            <option value="GLOBAL">Global</option>
+                            <option value="PER_SYMBOL">Per Symbol</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="text-[10px] text-slate-400 block mb-1">Max Stake ($)</label>
+                          <input
+                            type="number"
+                            min={0.35}
+                            value={maxSingleStakeIn}
+                            onChange={(e) => setMaxSingleStakeIn(Number(e.target.value) || 25)}
+                            className="w-full bg-[#07090E] border border-white/15 rounded-lg px-2 py-1.5 font-mono text-white"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Hard Circuit Breakers */}
+                  <div className="grid grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <label className="text-slate-400 block mb-1">Daily Stop-Loss</label>
+                      <div className="flex gap-1.5">
+                        <select
+                          value={slTypeIn}
+                          onChange={(e) => setSlTypeIn(e.target.value as "USD" | "PCT")}
+                          className="bg-[#0D111A] border border-white/15 rounded-xl px-2 py-2 text-white"
+                        >
+                          <option value="USD">$</option>
+                          <option value="PCT">%</option>
+                        </select>
+                        <input
+                          type="number"
+                          min={1}
+                          value={slValIn}
+                          onChange={(e) => setSlValIn(Number(e.target.value) || 50)}
+                          className="w-full bg-[#0D111A] border border-white/15 rounded-xl px-3 py-2 font-mono text-white"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="text-slate-400 block mb-1">Daily Take-Profit</label>
+                      <div className="flex gap-1.5">
+                        <select
+                          value={tpTypeIn}
+                          onChange={(e) => setTpTypeIn(e.target.value as "USD" | "PCT")}
+                          className="bg-[#0D111A] border border-white/15 rounded-xl px-2 py-2 text-white"
+                        >
+                          <option value="USD">$</option>
+                          <option value="PCT">%</option>
+                        </select>
+                        <input
+                          type="number"
+                          min={1}
+                          value={tpValIn}
+                          onChange={(e) => setTpValIn(Number(e.target.value) || 100)}
+                          className="w-full bg-[#0D111A] border border-white/15 rounded-xl px-3 py-2 font-mono text-white"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
               </div>
-            )}
-          </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={savingSettings}
+                  className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-[#00F0FF] to-[#10B981] text-slate-950 text-xs font-bold hover:brightness-110 disabled:opacity-50"
+                >
+                  {savingSettings ? "Saving..." : "Save All Neural & Risk Settings"}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* TAB 5: TRADE HISTORY */}
+          {activeTab === "history" && (
+            <div className="bg-[#0D111A] border border-[rgba(56,189,248,0.14)] rounded-2xl p-5 overflow-x-auto">
+              {closedTrades.length === 0 ? (
+                <div className="text-center py-10 text-xs text-slate-400">
+                  No settled binary contracts yet.
+                </div>
+              ) : (
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="text-slate-400 border-b border-white/10">
+                      <th className="pb-2.5">Time</th>
+                      <th className="pb-2.5">Symbol</th>
+                      <th className="pb-2.5">TF</th>
+                      <th className="pb-2.5">Side</th>
+                      <th className="pb-2.5">Entry → Exit</th>
+                      <th className="pb-2.5">Stake</th>
+                      <th className="pb-2.5">Strategy</th>
+                      <th className="pb-2.5 text-right">Result / PnL</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5 font-mono tabular-nums">
+                    {closedTrades.map((t) => (
+                      <tr key={t.id} className="hover:bg-white/[0.02]">
+                        <td className="py-2.5 text-slate-400">
+                          {new Date(t.settledTime).toLocaleTimeString()}
+                        </td>
+                        <td className="py-2.5 font-bold text-white">{t.symbol}</td>
+                        <td className="py-2.5 text-slate-300">{t.timeframe || "1m"}</td>
+                        <td className="py-2.5">
+                          <span
+                            className={`px-2 py-0.5 rounded font-bold text-[10px] ${
+                              t.direction === "CALL"
+                                ? "bg-emerald-500/20 text-[#10B981]"
+                                : "bg-rose-500/20 text-[#EF4444]"
+                            }`}
+                          >
+                            {t.direction}
+                          </span>
+                        </td>
+                        <td className="py-2.5 text-slate-300">
+                          {t.entrySpot.toFixed(4)} → {t.exitSpot.toFixed(4)}
+                        </td>
+                        <td className="py-2.5 text-slate-300">${t.stakeUsd.toFixed(2)}</td>
+                        <td className="py-2.5 font-sans text-slate-300">{t.strategy}</td>
+                        <td className="py-2.5 text-right font-bold">
+                          <span
+                            className={
+                              t.result === "WIN"
+                                ? "text-[#10B981]"
+                                : t.result === "LOSS"
+                                ? "text-[#EF4444]"
+                                : "text-slate-300"
+                            }
+                          >
+                            {t.result} ({t.netPnlUsd >= 0 ? "+" : ""}${t.netPnlUsd.toFixed(2)})
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          )}
         </main>
       </div>
+
+      {/* Multi-Market & Timeframe Matrix Modal */}
+      <BinaryMarketPickerModal
+        isOpen={pickerOpen}
+        onClose={() => setPickerOpen(false)}
+        allSymbols={symbols}
+        symbolConfigs={config?.symbolConfigs || []}
+        onSave={async (updated) => {
+          await patchConfig({ symbolConfigs: updated }, "Multi-Market Scanner Matrix updated!");
+        }}
+        onRefreshSymbols={async () => {
+          const res = await fetch("/api/binary/symbols?refresh=1");
+          const data = await res.json();
+          if (data.success && data.symbols) setSymbols(data.symbols);
+        }}
+      />
     </div>
   );
 }

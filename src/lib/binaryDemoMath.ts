@@ -1,15 +1,18 @@
+export type BinaryAccountProfile = "LOCAL" | "DERIV_DEMO" | "DERIV_REAL";
+
 export interface BinaryOpenContract {
   id: string;
-  accountMode: "LOCAL" | "DERIV";
+  accountMode: BinaryAccountProfile;
   contractId?: number;
   symbol: string;
+  timeframe?: string;
   direction: "CALL" | "PUT";
   stakeUsd: number;
   payoutPct: number;
   potentialPayoutUsd: number;
   entrySpot: number;
   currentSpot: number;
-  durationMinutes: 1 | 2 | 3 | 5;
+  durationMinutes: number;
   openTime: number;
   expiryTime: number;
   strategy: string;
@@ -19,15 +22,16 @@ export interface BinaryOpenContract {
 
 export interface BinaryClosedTrade {
   id: string;
-  accountMode: "LOCAL" | "DERIV";
+  accountMode: BinaryAccountProfile;
   contractId?: number;
   symbol: string;
+  timeframe?: string;
   direction: "CALL" | "PUT";
   stakeUsd: number;
   payoutPct: number;
   entrySpot: number;
   exitSpot: number;
-  durationMinutes: 1 | 2 | 3 | 5;
+  durationMinutes: number;
   openTime: number;
   expiryTime: number;
   settledTime: number;
@@ -61,27 +65,50 @@ export interface BinaryAccountMetrics {
   openExposureUsd: number;
 }
 
+export interface StrategyPerformanceRow {
+  strategyId: string;
+  trades: number;
+  wins: number;
+  losses: number;
+  winRatePct: number;
+  netPnlUsd: number;
+  profitFactor: number;
+  currentStreak: number; // positive = win streak, negative = loss streak
+}
+
 const DEFAULT_PAYOUT_BY_SYMBOL: Record<string, number> = {
   R_100: 95,
   R_75: 95,
   R_50: 95,
+  R_25: 95,
+  R_10: 95,
   "1HZ100V": 95,
+  "1HZ75V": 95,
+  "1HZ10V": 95,
   frxEURUSD: 86,
+  frxGBPUSD: 86,
+  frxUSDJPY: 86,
   frxXAUUSD: 85,
   cryBTCUSD: 85,
+  cryETHUSD: 85,
 };
 
 export function getSymbolDefaultPayoutPct(symbol: string): number {
-  return DEFAULT_PAYOUT_BY_SYMBOL[symbol] ?? 88;
+  if (DEFAULT_PAYOUT_BY_SYMBOL[symbol]) return DEFAULT_PAYOUT_BY_SYMBOL[symbol];
+  if (symbol.startsWith("R_") || symbol.startsWith("1HZ")) return 95;
+  if (symbol.startsWith("frxXAU")) return 85;
+  if (symbol.startsWith("frx")) return 86;
+  return 85;
 }
 
 export function openLocalBinaryContract(
   state: LocalBinaryDemoState,
   params: {
     symbol: string;
+    timeframe?: string;
     direction: "CALL" | "PUT";
     stakeUsd: number;
-    durationMinutes: 1 | 2 | 3 | 5;
+    durationMinutes: number;
     entrySpot: number;
     strategy: string;
     confidence: number;
@@ -91,8 +118,8 @@ export function openLocalBinaryContract(
   }
 ): { ok: boolean; error?: string; contract?: BinaryOpenContract } {
   const stake = Number(params.stakeUsd.toFixed(2));
-  if (!Number.isFinite(stake) || stake <= 0) {
-    return { ok: false, error: "Stake must be greater than $0" };
+  if (!Number.isFinite(stake) || stake < 0.35) {
+    return { ok: false, error: "Minimum binary stake is $0.35" };
   }
   if (stake > state.balance) {
     return { ok: false, error: `Insufficient local demo balance ($${state.balance.toFixed(2)})` };
@@ -111,6 +138,7 @@ export function openLocalBinaryContract(
     id: `loc_${now}_${Math.random().toString(36).slice(2, 7)}`,
     accountMode: "LOCAL",
     symbol: params.symbol,
+    timeframe: params.timeframe || "1m",
     direction: params.direction,
     stakeUsd: stake,
     payoutPct,
@@ -171,8 +199,9 @@ export function settleLocalBinaryContracts(
 
     const closed: BinaryClosedTrade = {
       id: contract.id,
-      accountMode: "LOCAL",
+      accountMode: contract.accountMode,
       symbol: contract.symbol,
+      timeframe: contract.timeframe || "1m",
       direction: contract.direction,
       stakeUsd: contract.stakeUsd,
       payoutPct: contract.payoutPct,
@@ -245,4 +274,61 @@ export function computeBinaryAccountMetrics(
     consecutiveLosses,
     openExposureUsd: Number(openExposureUsd.toFixed(2)),
   };
+}
+
+export function computeStrategyAnalytics(
+  closedTrades: BinaryClosedTrade[],
+  strategyIds: string[]
+): StrategyPerformanceRow[] {
+  return strategyIds.map((sid) => {
+    const trades = closedTrades.filter((t) => t.strategy === sid);
+    let wins = 0;
+    let losses = 0;
+    let netPnl = 0;
+    let grossWin = 0;
+    let grossLoss = 0;
+
+    for (const t of trades) {
+      netPnl += t.netPnlUsd;
+      if (t.result === "WIN") {
+        wins += 1;
+        grossWin += t.netPnlUsd;
+      } else if (t.result === "LOSS") {
+        losses += 1;
+        grossLoss += Math.abs(t.netPnlUsd);
+      }
+    }
+
+    // Current streak from newest trade (closedTrades is newest-first)
+    let currentStreak = 0;
+    for (const t of trades) {
+      if (t.result === "TIE") continue;
+      if (currentStreak === 0) {
+        currentStreak = t.result === "WIN" ? 1 : -1;
+      } else if (currentStreak > 0 && t.result === "WIN") {
+        currentStreak += 1;
+      } else if (currentStreak < 0 && t.result === "LOSS") {
+        currentStreak -= 1;
+      } else {
+        break;
+      }
+    }
+
+    const decided = wins + losses;
+    return {
+      strategyId: sid,
+      trades: trades.length,
+      wins,
+      losses,
+      winRatePct: decided > 0 ? Number(((wins / decided) * 100).toFixed(1)) : 0,
+      netPnlUsd: Number(netPnl.toFixed(2)),
+      profitFactor:
+        grossLoss > 0
+          ? Number((grossWin / grossLoss).toFixed(2))
+          : grossWin > 0
+          ? 99
+          : 0,
+      currentStreak,
+    };
+  });
 }

@@ -6,82 +6,179 @@ import {
   DerivCandle,
   fetchDerivCandles,
   fetchDerivContractStatus,
+  getLastDerivLatencyMs,
   verifyDerivCredentials,
 } from "./derivClient";
 import {
+  ALL_BINARY_STRATEGIES,
   analyzeBinarySignal,
+  BinaryExecutionMode,
   BinarySignalResult,
   BinaryStrategyId,
+  BinaryTimeframe,
+  MarketRegime,
+  timeframeToGranularitySec,
+  timeframeToMinutes,
 } from "./binaryStrategy";
 import {
+  BinaryAccountProfile,
   BinaryClosedTrade,
   BinaryOpenContract,
   computeBinaryAccountMetrics,
+  computeStrategyAnalytics,
   getLocalBinaryDemoAccount,
   getSymbolDefaultPayoutPct,
   openLocalBinaryContract,
   saveLocalBinaryDemoAccount,
   settleLocalBinaryContracts,
+  StrategyPerformanceRow,
 } from "./binaryDemoAccount";
 
-export const BINARY_CONFIG_KEY = "binary_bot_config_v1";
-export const BINARY_STATE_KEY = "binary_engine_state_v1";
+export const BINARY_CONFIG_KEY = "binary_bot_config_v2";
+export const BINARY_STATE_KEY = "binary_engine_state_v2";
+
+export interface SymbolBinaryConfig {
+  symbol: string;
+  label?: string;
+  timeframes: BinaryTimeframe[];
+  expiryCandlesOverride?: number; // 0 or undefined = use strategy default
+  enabledStrategies: BinaryStrategyId[];
+}
 
 export interface BinaryBotConfig {
-  accountMode: "LOCAL" | "DERIV";
+  accountMode: BinaryAccountProfile;
   derivAppId: string;
-  derivApiToken: string;
-  derivAccountInfo: DerivAccountInfo | null;
+  derivDemoToken: string;
+  derivRealToken: string;
+  derivDemoAccountInfo: DerivAccountInfo | null;
+  derivRealAccountInfo: DerivAccountInfo | null;
+  virtualBankrollCapUsd: number; // 0 = disabled (use full balance)
+
   autoTradeEnabled: boolean;
-  symbol: string;
-  expiryMinutes: 1 | 2 | 3 | 5;
-  strategy: BinaryStrategyId;
+  executionMode: BinaryExecutionMode;
+  activeSymbol: string; // Currently viewed chart symbol
+  activeTimeframe: BinaryTimeframe; // Currently viewed chart timeframe
+  symbolConfigs: SymbolBinaryConfig[];
+  disabledStrategies: BinaryStrategyId[];
+
+  // Position sizing & part-trade controls
+  stakeMode: "FIXED" | "RISK_PCT";
   stakeUsd: number;
-  stakeMode: "FIXED" | "CAPPED_MARTINGALE";
-  martingaleMaxSteps: number;
+  riskPct: number;
   minConfidence: number;
   maxConcurrentTrades: number;
+  maxTradesPerSymbol: number;
   cooldownSeconds: number;
-  maxDailyLossUsd: number;
-  maxDailyProfitUsd: number;
-  maxConsecutiveLosses: number;
+
+  // Martingale Recovery Module
+  martingaleEnabled: boolean;
+  martingaleMultiplier: number;
+  martingaleMaxSteps: number;
+  martingaleScope: "GLOBAL" | "PER_SYMBOL";
+  maxSingleStakeUsd: number;
+
+  // Hard Circuit Breakers
+  dailyStopLossType: "USD" | "PCT";
+  dailyStopLossValue: number;
+  dailyTakeProfitType: "USD" | "PCT";
+  dailyTakeProfitValue: number;
+
+  // AI Auto-Prune Rule
+  autoPruneEnabled: boolean;
+  autoPruneMinWinRate: number;
+  autoPruneWindow: number;
+}
+
+export interface RadarOpportunity {
+  key: string; // `${symbol}:${timeframe}`
+  symbol: string;
+  timeframe: BinaryTimeframe;
+  price: number;
+  regime: MarketRegime;
+  direction: "CALL" | "PUT" | "NEUTRAL";
+  confidence: number;
+  strategyUsed: BinaryStrategyId;
+  agreeingCount: number;
+  payoutPct: number;
+  recommendedExpiryMinutes: number;
+  reasons: string[];
+  updatedAt: number;
 }
 
 export interface BinaryActivityLogEntry {
   id: string;
   timestamp: number;
-  level: "INFO" | "TRADE" | "WARN" | "ERROR";
+  level: "INFO" | "TRADE" | "WARN" | "ERROR" | "AI";
   message: string;
 }
 
+export type AiCoreState =
+  | "STANDBY"
+  | "SCANNING"
+  | "ANALYZING_CONFLUENCE"
+  | "EXECUTING_ORDER"
+  | "COOLDOWN";
+
 export interface BinaryEngineState {
-  derivOpenContracts: BinaryOpenContract[];
-  derivClosedTrades: BinaryClosedTrade[];
+  aiState: AiCoreState;
+  wsLatencyMs: number;
+  derivDemoOpenContracts: BinaryOpenContract[];
+  derivDemoClosedTrades: BinaryClosedTrade[];
+  derivRealOpenContracts: BinaryOpenContract[];
+  derivRealClosedTrades: BinaryClosedTrade[];
   lastTradeTimeBySymbol: Record<string, number>;
-  lastSignal: BinarySignalResult | null;
-  lastCandles: DerivCandle[];
-  lastCandleSymbol: string;
+  lossStreakGlobal: number;
+  lossStreakBySymbol: Record<string, number>;
+  radarOpportunities: RadarOpportunity[];
+  lastCandlesByKey: Record<string, DerivCandle[]>;
   activityLog: BinaryActivityLogEntry[];
 }
+
+const ALL_STRAT_IDS: BinaryStrategyId[] = ALL_BINARY_STRATEGIES.map((s) => s.id);
 
 export const DEFAULT_BINARY_CONFIG: BinaryBotConfig = {
   accountMode: "LOCAL",
   derivAppId: DEFAULT_DERIV_APP_ID,
-  derivApiToken: "",
-  derivAccountInfo: null,
+  derivDemoToken: "",
+  derivRealToken: "",
+  derivDemoAccountInfo: null,
+  derivRealAccountInfo: null,
+  virtualBankrollCapUsd: 0,
+
   autoTradeEnabled: false,
-  symbol: "R_100",
-  expiryMinutes: 2,
-  strategy: "AUTO_ENSEMBLE",
-  stakeUsd: 10,
+  executionMode: "OR_MODE",
+  activeSymbol: "R_100",
+  activeTimeframe: "1m",
+  symbolConfigs: [
+    { symbol: "R_100", label: "Volatility 100 Index", timeframes: ["1m", "2m"], enabledStrategies: [...ALL_STRAT_IDS] },
+    { symbol: "R_75", label: "Volatility 75 Index", timeframes: ["1m", "3m"], enabledStrategies: [...ALL_STRAT_IDS] },
+    { symbol: "R_50", label: "Volatility 50 Index", timeframes: ["1m", "5m"], enabledStrategies: [...ALL_STRAT_IDS] },
+    { symbol: "1HZ100V", label: "Volatility 100 (1s) Index", timeframes: ["1m"], enabledStrategies: [...ALL_STRAT_IDS] },
+  ],
+  disabledStrategies: [],
+
   stakeMode: "FIXED",
-  martingaleMaxSteps: 2,
-  minConfidence: 65,
-  maxConcurrentTrades: 1,
-  cooldownSeconds: 60,
-  maxDailyLossUsd: 100,
-  maxDailyProfitUsd: 250,
-  maxConsecutiveLosses: 4,
+  stakeUsd: 1.0,
+  riskPct: 2.0,
+  minConfidence: 68,
+  maxConcurrentTrades: 3,
+  maxTradesPerSymbol: 1,
+  cooldownSeconds: 45,
+
+  martingaleEnabled: false,
+  martingaleMultiplier: 2.1,
+  martingaleMaxSteps: 3,
+  martingaleScope: "GLOBAL",
+  maxSingleStakeUsd: 25,
+
+  dailyStopLossType: "USD",
+  dailyStopLossValue: 50,
+  dailyTakeProfitType: "USD",
+  dailyTakeProfitValue: 100,
+
+  autoPruneEnabled: false,
+  autoPruneMinWinRate: 55,
+  autoPruneWindow: 20,
 };
 
 const g = globalThis as unknown as {
@@ -117,35 +214,42 @@ export function maskApiToken(token: string): string {
 
 export async function getBinaryBotConfig(): Promise<BinaryBotConfig> {
   const saved = await getSettingValue<Partial<BinaryBotConfig>>(BINARY_CONFIG_KEY);
-  return {
+  const merged: BinaryBotConfig = {
     ...DEFAULT_BINARY_CONFIG,
     ...(saved || {}),
     derivAppId: (saved?.derivAppId || DEFAULT_DERIV_APP_ID).trim() || DEFAULT_DERIV_APP_ID,
-    derivApiToken: saved?.derivApiToken || "",
+    derivDemoToken: saved?.derivDemoToken || "",
+    derivRealToken: saved?.derivRealToken || "",
+    symbolConfigs:
+      Array.isArray(saved?.symbolConfigs) && saved!.symbolConfigs.length > 0
+        ? saved!.symbolConfigs.slice(0, 25)
+        : DEFAULT_BINARY_CONFIG.symbolConfigs,
+    disabledStrategies: Array.isArray(saved?.disabledStrategies) ? saved!.disabledStrategies : [],
   };
+  return merged;
 }
 
-export async function saveBinaryBotConfig(
-  patch: Partial<BinaryBotConfig>
-): Promise<BinaryBotConfig> {
+export async function saveBinaryBotConfig(patch: Partial<BinaryBotConfig>): Promise<BinaryBotConfig> {
   const current = await getBinaryBotConfig();
   const merged: BinaryBotConfig = {
     ...current,
     ...patch,
     derivAppId: (patch.derivAppId !== undefined ? patch.derivAppId : current.derivAppId).trim() || DEFAULT_DERIV_APP_ID,
-    stakeUsd: Math.min(Math.max(Number(patch.stakeUsd ?? current.stakeUsd) || 10, 1), 10000),
-    minConfidence: Math.min(Math.max(Number(patch.minConfidence ?? current.minConfidence) || 65, 50), 95),
-    maxConcurrentTrades: Math.min(Math.max(Math.round(Number(patch.maxConcurrentTrades ?? current.maxConcurrentTrades) || 1), 1), 5),
-    cooldownSeconds: Math.min(Math.max(Math.round(Number(patch.cooldownSeconds ?? current.cooldownSeconds) || 60), 10), 600),
-    maxDailyLossUsd: Math.max(Number(patch.maxDailyLossUsd ?? current.maxDailyLossUsd) || 100, 10),
-    maxDailyProfitUsd: Math.max(Number(patch.maxDailyProfitUsd ?? current.maxDailyProfitUsd) || 250, 10),
-    maxConsecutiveLosses: Math.min(Math.max(Math.round(Number(patch.maxConsecutiveLosses ?? current.maxConsecutiveLosses) || 4), 1), 15),
-    martingaleMaxSteps: Math.min(Math.max(Math.round(Number(patch.martingaleMaxSteps ?? current.martingaleMaxSteps) || 2), 1), 4),
+    stakeUsd: Math.min(Math.max(Number(patch.stakeUsd ?? current.stakeUsd) || 1, 0.35), 10000),
+    riskPct: Math.min(Math.max(Number(patch.riskPct ?? current.riskPct) || 2, 0.2), 25),
+    minConfidence: Math.min(Math.max(Number(patch.minConfidence ?? current.minConfidence) || 68, 50), 98),
+    maxConcurrentTrades: Math.min(Math.max(Math.round(Number(patch.maxConcurrentTrades ?? current.maxConcurrentTrades) || 3), 1), 15),
+    maxTradesPerSymbol: Math.min(Math.max(Math.round(Number(patch.maxTradesPerSymbol ?? current.maxTradesPerSymbol) || 1), 1), 5),
+    cooldownSeconds: Math.min(Math.max(Math.round(Number(patch.cooldownSeconds ?? current.cooldownSeconds) || 45), 5), 600),
+    martingaleMultiplier: Math.min(Math.max(Number(patch.martingaleMultiplier ?? current.martingaleMultiplier) || 2.1, 1.1), 5),
+    martingaleMaxSteps: Math.min(Math.max(Math.round(Number(patch.martingaleMaxSteps ?? current.martingaleMaxSteps) || 3), 1), 5),
+    maxSingleStakeUsd: Math.max(0.35, Number(patch.maxSingleStakeUsd ?? current.maxSingleStakeUsd) || 25),
+    dailyStopLossValue: Math.max(1, Number(patch.dailyStopLossValue ?? current.dailyStopLossValue) || 50),
+    dailyTakeProfitValue: Math.max(1, Number(patch.dailyTakeProfitValue ?? current.dailyTakeProfitValue) || 100),
+    autoPruneMinWinRate: Math.min(Math.max(Number(patch.autoPruneMinWinRate ?? current.autoPruneMinWinRate) || 55, 30), 85),
+    autoPruneWindow: Math.min(Math.max(Math.round(Number(patch.autoPruneWindow ?? current.autoPruneWindow) || 20), 5), 100),
+    symbolConfigs: (patch.symbolConfigs ?? current.symbolConfigs).slice(0, 25),
   };
-
-  if (![1, 2, 3, 5].includes(Number(merged.expiryMinutes))) {
-    merged.expiryMinutes = 2;
-  }
 
   await setSettingValue(BINARY_CONFIG_KEY, merged);
   return merged;
@@ -154,26 +258,31 @@ export async function saveBinaryBotConfig(
 export async function getBinaryEngineState(): Promise<BinaryEngineState> {
   const saved = await getSettingValue<Partial<BinaryEngineState>>(BINARY_STATE_KEY);
   return {
-    derivOpenContracts: Array.isArray(saved?.derivOpenContracts) ? saved!.derivOpenContracts : [],
-    derivClosedTrades: Array.isArray(saved?.derivClosedTrades) ? saved!.derivClosedTrades : [],
+    aiState: saved?.aiState || "STANDBY",
+    wsLatencyMs: saved?.wsLatencyMs || 0,
+    derivDemoOpenContracts: Array.isArray(saved?.derivDemoOpenContracts) ? saved!.derivDemoOpenContracts : [],
+    derivDemoClosedTrades: Array.isArray(saved?.derivDemoClosedTrades) ? saved!.derivDemoClosedTrades : [],
+    derivRealOpenContracts: Array.isArray(saved?.derivRealOpenContracts) ? saved!.derivRealOpenContracts : [],
+    derivRealClosedTrades: Array.isArray(saved?.derivRealClosedTrades) ? saved!.derivRealClosedTrades : [],
     lastTradeTimeBySymbol: saved?.lastTradeTimeBySymbol || {},
-    lastSignal: saved?.lastSignal || null,
-    lastCandles: Array.isArray(saved?.lastCandles) ? saved!.lastCandles : [],
-    lastCandleSymbol: saved?.lastCandleSymbol || "R_100",
+    lossStreakGlobal: saved?.lossStreakGlobal || 0,
+    lossStreakBySymbol: saved?.lossStreakBySymbol || {},
+    radarOpportunities: Array.isArray(saved?.radarOpportunities) ? saved!.radarOpportunities : [],
+    lastCandlesByKey: saved?.lastCandlesByKey || {},
     activityLog: Array.isArray(saved?.activityLog) ? saved!.activityLog : [],
   };
 }
 
 export async function saveBinaryEngineState(state: BinaryEngineState): Promise<void> {
-  if (state.activityLog.length > 80) {
-    state.activityLog = state.activityLog.slice(0, 80);
+  if (state.activityLog.length > 120) state.activityLog = state.activityLog.slice(0, 120);
+  if (state.derivDemoClosedTrades.length > 300) state.derivDemoClosedTrades = state.derivDemoClosedTrades.slice(0, 300);
+  if (state.derivRealClosedTrades.length > 300) state.derivRealClosedTrades = state.derivRealClosedTrades.slice(0, 300);
+  // Keep only last 120 candles per key to avoid bloating JSON store
+  const trimmedCandles: Record<string, DerivCandle[]> = {};
+  for (const [k, arr] of Object.entries(state.lastCandlesByKey)) {
+    trimmedCandles[k] = arr.slice(-120);
   }
-  if (state.derivClosedTrades.length > 250) {
-    state.derivClosedTrades = state.derivClosedTrades.slice(0, 250);
-  }
-  if (state.lastCandles.length > 150) {
-    state.lastCandles = state.lastCandles.slice(-150);
-  }
+  state.lastCandlesByKey = trimmedCandles;
   await setSettingValue(BINARY_STATE_KEY, state);
 }
 
@@ -190,47 +299,93 @@ function appendLog(
   });
 }
 
-function computeNextStake(config: BinaryBotConfig, consecutiveLosses: number): number {
-  if (config.stakeMode !== "CAPPED_MARTINGALE" || consecutiveLosses <= 0) {
-    return config.stakeUsd;
+function getActiveDerivToken(config: BinaryBotConfig): string {
+  if (config.accountMode === "DERIV_DEMO") return config.derivDemoToken;
+  if (config.accountMode === "DERIV_REAL") return config.derivRealToken;
+  return "";
+}
+
+function getEffectiveBankroll(config: BinaryBotConfig, localBalance: number): number {
+  if (config.accountMode === "LOCAL") return localBalance;
+  const rawBal =
+    config.accountMode === "DERIV_DEMO"
+      ? config.derivDemoAccountInfo?.balance ?? 0
+      : config.derivRealAccountInfo?.balance ?? 0;
+
+  if (config.accountMode === "DERIV_DEMO" && config.virtualBankrollCapUsd > 0) {
+    return Math.min(rawBal, config.virtualBankrollCapUsd);
   }
-  const step = Math.min(consecutiveLosses, config.martingaleMaxSteps);
-  return Number((config.stakeUsd * Math.pow(2.1, step)).toFixed(2));
+  return rawBal;
+}
+
+function computeNextStake(
+  config: BinaryBotConfig,
+  state: BinaryEngineState,
+  symbol: string,
+  bankroll: number
+): number {
+  const base =
+    config.stakeMode === "RISK_PCT"
+      ? Math.max(0.35, Number(((bankroll * config.riskPct) / 100).toFixed(2)))
+      : Math.max(0.35, config.stakeUsd);
+
+  if (!config.martingaleEnabled) {
+    return Math.min(base, config.maxSingleStakeUsd);
+  }
+
+  const streak =
+    config.martingaleScope === "PER_SYMBOL"
+      ? state.lossStreakBySymbol[symbol] || 0
+      : state.lossStreakGlobal || 0;
+
+  if (streak <= 0) return Math.min(base, config.maxSingleStakeUsd);
+  const step = Math.min(streak, config.martingaleMaxSteps);
+  const scaled = Number((base * Math.pow(config.martingaleMultiplier, step)).toFixed(2));
+  return Math.min(scaled, config.maxSingleStakeUsd, bankroll);
 }
 
 export async function executeBinaryTradeNow(params: {
   direction: "CALL" | "PUT";
-  symbol?: string;
-  expiryMinutes?: 1 | 2 | 3 | 5;
+  symbol: string;
+  timeframe?: BinaryTimeframe;
+  durationMinutes: number;
   stakeUsd?: number;
-  strategy?: string;
-  confidence?: number;
-  reasons?: string[];
+  strategy: string;
+  confidence: number;
+  reasons: string[];
   isAuto?: boolean;
 }): Promise<{ ok: boolean; error?: string; contract?: BinaryOpenContract }> {
   const config = await getBinaryBotConfig();
   const state = await getBinaryEngineState();
-  const symbol = params.symbol || config.symbol;
-  const expiryMinutes = params.expiryMinutes || config.expiryMinutes;
-  const stakeUsd = params.stakeUsd ?? config.stakeUsd;
-  const strategy = params.strategy || config.strategy;
-  const confidence = params.confidence ?? 80;
-  const reasons = params.reasons || ["Manual execution"];
+  const localAcc = await getLocalBinaryDemoAccount();
 
-  if (config.accountMode === "DERIV") {
-    if (!config.derivApiToken) {
-      return { ok: false, error: "Deriv API token is not configured in Settings" };
+  const bankroll = getEffectiveBankroll(config, localAcc.balance);
+  const stakeUsd = Math.max(0.35, params.stakeUsd ?? config.stakeUsd);
+  const durationMinutes = Math.min(Math.max(Math.round(params.durationMinutes), 1), 300);
+
+  if (config.accountMode === "DERIV_DEMO" || config.accountMode === "DERIV_REAL") {
+    const token = getActiveDerivToken(config);
+    if (!token) {
+      return { ok: false, error: `No API token configured for ${config.accountMode}` };
     }
     try {
-      const res = await buyDerivContract(config.derivAppId, config.derivApiToken, {
-        symbol,
+      state.aiState = "EXECUTING_ORDER";
+      const res = await buyDerivContract(config.derivAppId, token, {
+        symbol: params.symbol,
         direction: params.direction,
         stakeUsd,
-        durationMinutes: expiryMinutes,
-        currency: config.derivAccountInfo?.currency || "USD",
+        durationMinutes,
+        currency:
+          (config.accountMode === "DERIV_DEMO"
+            ? config.derivDemoAccountInfo?.currency
+            : config.derivRealAccountInfo?.currency) || "USD",
       });
 
-      config.derivAccountInfo = res.account;
+      if (config.accountMode === "DERIV_DEMO") {
+        config.derivDemoAccountInfo = res.account;
+      } else {
+        config.derivRealAccountInfo = res.account;
+      }
       await setSettingValue(BINARY_CONFIG_KEY, config);
 
       const payoutPct =
@@ -238,88 +393,112 @@ export async function executeBinaryTradeNow(params: {
           ? Number((((res.buy.payout - res.buy.buyPrice) / res.buy.buyPrice) * 100).toFixed(1))
           : 85;
 
+      const key = `${params.symbol}:${params.timeframe || "1m"}`;
+      const fallbackSpot = state.lastCandlesByKey[key]?.slice(-1)[0]?.close ?? 0;
+
       const contract: BinaryOpenContract = {
         id: `drv_${res.buy.contractId}`,
-        accountMode: "DERIV",
+        accountMode: config.accountMode,
         contractId: res.buy.contractId,
-        symbol,
+        symbol: params.symbol,
+        timeframe: params.timeframe || "1m",
         direction: params.direction,
         stakeUsd: res.buy.buyPrice,
         payoutPct,
         potentialPayoutUsd: res.buy.payout,
-        entrySpot: res.buy.entrySpot ?? state.lastCandles[state.lastCandles.length - 1]?.close ?? 0,
-        currentSpot: res.buy.entrySpot ?? state.lastCandles[state.lastCandles.length - 1]?.close ?? 0,
-        durationMinutes: expiryMinutes,
+        entrySpot: res.buy.entrySpot ?? fallbackSpot,
+        currentSpot: res.buy.entrySpot ?? fallbackSpot,
+        durationMinutes,
         openTime: res.buy.startTime,
         expiryTime: res.buy.expiryTime,
-        strategy,
-        confidence,
-        reasons,
+        strategy: params.strategy,
+        confidence: params.confidence,
+        reasons: params.reasons,
       };
 
-      state.derivOpenContracts.unshift(contract);
-      state.lastTradeTimeBySymbol[symbol] = Date.now();
+      if (config.accountMode === "DERIV_DEMO") {
+        state.derivDemoOpenContracts.unshift(contract);
+      } else {
+        state.derivRealOpenContracts.unshift(contract);
+      }
+
+      state.lastTradeTimeBySymbol[params.symbol] = Date.now();
       appendLog(
         state,
         "TRADE",
-        `[DERIV ${res.account.isVirtual ? "DEMO" : "REAL"}] ${params.isAuto ? "AUTO " : ""}${params.direction} ${symbol} • $${res.buy.buyPrice.toFixed(2)} • ${expiryMinutes}m • Contract #${res.buy.contractId}`
+        `[${config.accountMode}] ${params.isAuto ? "AI AUTO " : ""}${params.direction} ${params.symbol} (${params.timeframe || "1m"}) • $${res.buy.buyPrice.toFixed(2)} • ${durationMinutes}m • #${res.buy.contractId}`
       );
       await saveBinaryEngineState(state);
       return { ok: true, contract };
     } catch (err: any) {
-      appendLog(state, "ERROR", `Deriv order failed: ${err?.message || "Unknown error"}`);
+      appendLog(state, "ERROR", `Deriv order failed (${params.symbol}): ${err?.message || "Unknown error"}`);
       await saveBinaryEngineState(state);
       return { ok: false, error: err?.message || "Deriv order failed" };
     }
   }
 
   // LOCAL mode
-  const localAcc = await getLocalBinaryDemoAccount();
-  let spot =
-    state.lastCandleSymbol === symbol && state.lastCandles.length > 0
-      ? state.lastCandles[state.lastCandles.length - 1].close
-      : 0;
-
+  const key = `${params.symbol}:${params.timeframe || "1m"}`;
+  let spot = state.lastCandlesByKey[key]?.slice(-1)[0]?.close ?? 0;
   if (!spot || spot <= 0) {
     try {
-      const candles = await fetchDerivCandles(config.derivAppId, symbol, 60, 40);
-      if (candles.length > 0) {
-        spot = candles[candles.length - 1].close;
-      }
+      const candles = await fetchDerivCandles(config.derivAppId, params.symbol, 60, 40);
+      if (candles.length > 0) spot = candles[candles.length - 1].close;
     } catch {}
   }
 
   const opened = openLocalBinaryContract(localAcc, {
-    symbol,
+    symbol: params.symbol,
+    timeframe: params.timeframe || "1m",
     direction: params.direction,
-    stakeUsd,
-    durationMinutes: expiryMinutes,
+    stakeUsd: Math.min(stakeUsd, bankroll),
+    durationMinutes,
     entrySpot: spot,
-    strategy,
-    confidence,
-    reasons,
-    payoutPct: getSymbolDefaultPayoutPct(symbol),
+    strategy: params.strategy,
+    confidence: params.confidence,
+    reasons: params.reasons,
+    payoutPct: getSymbolDefaultPayoutPct(params.symbol),
   });
 
   if (!opened.ok || !opened.contract) {
-    return { ok: false, error: opened.error || "Failed to open local binary contract" };
+    return { ok: false, error: opened.error || "Failed to open local contract" };
   }
 
   await saveLocalBinaryDemoAccount(localAcc);
-  state.lastTradeTimeBySymbol[symbol] = Date.now();
+  state.lastTradeTimeBySymbol[params.symbol] = Date.now();
   appendLog(
     state,
     "TRADE",
-    `[LOCAL DEMO] ${params.isAuto ? "AUTO " : ""}${params.direction} ${symbol} • $${stakeUsd.toFixed(2)} @ ${spot} • ${expiryMinutes}m`
+    `[LOCAL] ${params.isAuto ? "AI AUTO " : ""}${params.direction} ${params.symbol} (${params.timeframe || "1m"}) • $${opened.contract.stakeUsd.toFixed(2)} @ ${spot} • ${durationMinutes}m`
   );
   await saveBinaryEngineState(state);
   return { ok: true, contract: opened.contract };
 }
 
-export async function runBinaryEngineCycle(overrideSymbol?: string): Promise<{
+function recordOutcomeStreaks(
+  state: BinaryEngineState,
+  symbol: string,
+  result: "WIN" | "LOSS" | "TIE",
+  maxSteps: number
+) {
+  if (result === "WIN") {
+    state.lossStreakGlobal = 0;
+    state.lossStreakBySymbol[symbol] = 0;
+  } else if (result === "LOSS") {
+    state.lossStreakGlobal = (state.lossStreakGlobal || 0) + 1;
+    if (state.lossStreakGlobal > maxSteps) state.lossStreakGlobal = 0;
+    const symStreak = (state.lossStreakBySymbol[symbol] || 0) + 1;
+    state.lossStreakBySymbol[symbol] = symStreak > maxSteps ? 0 : symStreak;
+  }
+}
+
+export async function runBinaryEngineCycle(
+  overrideSymbol?: string,
+  overrideTimeframe?: BinaryTimeframe
+): Promise<{
   success: boolean;
   candles: DerivCandle[];
-  signal: BinarySignalResult | null;
+  radar: RadarOpportunity[];
 }> {
   if (g.__binaryCycleInFlight) {
     return g.__binaryCycleInFlight;
@@ -328,77 +507,132 @@ export async function runBinaryEngineCycle(overrideSymbol?: string): Promise<{
   const task = (async () => {
     const config = await getBinaryBotConfig();
     const state = await getBinaryEngineState();
-    const symbol = overrideSymbol || config.symbol;
+    const activeSym = overrideSymbol || config.activeSymbol || "R_100";
+    const activeTf = overrideTimeframe || config.activeTimeframe || "1m";
 
-    // 1. Fetch live 1m candles from Deriv
-    let candles: DerivCandle[] = [];
-    try {
-      candles = await fetchDerivCandles(config.derivAppId, symbol, 60, 120);
-      if (candles.length > 0) {
-        state.lastCandles = candles;
-        state.lastCandleSymbol = symbol;
-      }
-    } catch (err: any) {
-      if (state.lastCandleSymbol === symbol && state.lastCandles.length > 0) {
-        candles = state.lastCandles;
-      } else {
-        appendLog(state, "WARN", `Candle fetch issue (${symbol}): ${err?.message || "timeout"}`);
+    state.aiState = config.autoTradeEnabled ? "SCANNING" : "STANDBY";
+
+    // Build list of (symbol, timeframe) charts to scan
+    const chartTargets: Array<{
+      symbol: string;
+      timeframe: BinaryTimeframe;
+      cfg?: SymbolBinaryConfig;
+    }> = [];
+
+    for (const sc of config.symbolConfigs) {
+      for (const tf of sc.timeframes) {
+        chartTargets.push({ symbol: sc.symbol, timeframe: tf, cfg: sc });
       }
     }
+    if (!chartTargets.some((t) => t.symbol === activeSym && t.timeframe === activeTf)) {
+      chartTargets.unshift({ symbol: activeSym, timeframe: activeTf });
+    }
 
-    const latestSpot = candles.length > 0 ? candles[candles.length - 1].close : 0;
+    // Fetch candles concurrently in batches of 6
+    const radar: RadarOpportunity[] = [];
+    const latestPriceBySymbol: Record<string, number> = {};
 
-    // 2. Settle expired Local Demo contracts
+    for (let i = 0; i < chartTargets.length; i += 6) {
+      const batch = chartTargets.slice(i, i + 6);
+      await Promise.allSettled(
+        batch.map(async (target) => {
+          const key = `${target.symbol}:${target.timeframe}`;
+          const gran = timeframeToGranularitySec(target.timeframe);
+          let candles: DerivCandle[] = [];
+          try {
+            candles = await fetchDerivCandles(config.derivAppId, target.symbol, gran, 110);
+            if (candles.length > 0) {
+              state.lastCandlesByKey[key] = candles;
+            }
+          } catch {
+            candles = state.lastCandlesByKey[key] || [];
+          }
+
+          if (candles.length === 0) return;
+          const lastPrice = candles[candles.length - 1].close;
+          latestPriceBySymbol[target.symbol] = lastPrice;
+
+          const allowedStrats = (target.cfg?.enabledStrategies || ALL_STRAT_IDS).filter(
+            (s) => !config.disabledStrategies.includes(s)
+          );
+
+          const sig = analyzeBinarySignal(candles, {
+            enabledStrategies: allowedStrats,
+            executionMode: config.executionMode,
+            minConfidence: config.minConfidence,
+            timeframe: target.timeframe,
+            expiryCandlesOverride: target.cfg?.expiryCandlesOverride,
+          });
+
+          radar.push({
+            key,
+            symbol: target.symbol,
+            timeframe: target.timeframe,
+            price: lastPrice,
+            regime: sig.regime,
+            direction: sig.direction,
+            confidence: sig.confidence,
+            strategyUsed: sig.strategyUsed,
+            agreeingCount: sig.agreeingStrategies.length,
+            payoutPct: getSymbolDefaultPayoutPct(target.symbol),
+            recommendedExpiryMinutes: sig.recommendedExpiryMinutes,
+            reasons: sig.reasons,
+            updatedAt: Date.now(),
+          });
+        })
+      );
+    }
+
+    state.wsLatencyMs = getLastDerivLatencyMs();
+
+    // Sort radar by confidence descending (actionable signals first)
+    radar.sort((a, b) => {
+      const aAct = a.direction === "NEUTRAL" ? 0 : 1;
+      const bAct = b.direction === "NEUTRAL" ? 0 : 1;
+      if (aAct !== bAct) return bAct - aAct;
+      return b.confidence - a.confidence;
+    });
+    state.radarOpportunities = radar;
+
+    // Settle expired Local Demo contracts
     const localAcc = await getLocalBinaryDemoAccount();
     if (localAcc.openContracts.length > 0) {
-      const priceMap: Record<string, number> = {};
-      if (latestSpot > 0) priceMap[symbol] = latestSpot;
-      // If any open contract is on a different symbol, fetch its latest price too
-      const otherSymbols = Array.from(
-        new Set(localAcc.openContracts.map((c) => c.symbol).filter((s) => s !== symbol))
-      );
-      for (const s of otherSymbols) {
-        try {
-          const c = await fetchDerivCandles(config.derivAppId, s, 60, 5);
-          if (c.length > 0) priceMap[s] = c[c.length - 1].close;
-        } catch {}
-      }
-
-      const settled = settleLocalBinaryContracts(localAcc, priceMap);
-      if (settled.length > 0) {
-        for (const t of settled) {
-          appendLog(
-            state,
-            "TRADE",
-            `[LOCAL DEMO] Settled ${t.direction} ${t.symbol}: ${t.result} (${t.netPnlUsd >= 0 ? "+" : ""}$${t.netPnlUsd.toFixed(2)})`
-          );
-        }
+      const settled = settleLocalBinaryContracts(localAcc, latestPriceBySymbol);
+      for (const t of settled) {
+        recordOutcomeStreaks(state, t.symbol, t.result, config.martingaleMaxSteps);
+        appendLog(
+          state,
+          "TRADE",
+          `[LOCAL] Settled ${t.direction} ${t.symbol} (${t.strategy}): ${t.result} (${t.netPnlUsd >= 0 ? "+" : ""}$${t.netPnlUsd.toFixed(2)})`
+        );
       }
       await saveLocalBinaryDemoAccount(localAcc);
     }
 
-    // 3. Poll open Deriv contracts if token is present
-    if (config.derivApiToken && state.derivOpenContracts.length > 0) {
+    // Poll open Deriv Demo / Real contracts
+    const pollDerivList = async (
+      list: BinaryOpenContract[],
+      closedTarget: BinaryClosedTrade[],
+      token: string,
+      profile: "DERIV_DEMO" | "DERIV_REAL"
+    ): Promise<BinaryOpenContract[]> => {
+      if (!token || list.length === 0) return list;
       const stillOpen: BinaryOpenContract[] = [];
-      for (const oc of state.derivOpenContracts) {
+      for (const oc of list) {
         if (!oc.contractId) continue;
         try {
-          const st = await fetchDerivContractStatus(
-            config.derivAppId,
-            config.derivApiToken,
-            oc.contractId
-          );
+          const st = await fetchDerivContractStatus(config.derivAppId, token, oc.contractId);
           oc.currentSpot = st.currentSpot || oc.currentSpot;
           oc.entrySpot = st.entrySpot || oc.entrySpot;
-
           if (st.isSold) {
             const result: BinaryClosedTrade["result"] =
               st.profit > 0 ? "WIN" : st.profit < 0 ? "LOSS" : "TIE";
             const closed: BinaryClosedTrade = {
               id: oc.id,
-              accountMode: "DERIV",
+              accountMode: profile,
               contractId: oc.contractId,
               symbol: oc.symbol,
+              timeframe: oc.timeframe,
               direction: oc.direction,
               stakeUsd: oc.stakeUsd,
               payoutPct: oc.payoutPct,
@@ -414,18 +648,17 @@ export async function runBinaryEngineCycle(overrideSymbol?: string): Promise<{
               confidence: oc.confidence,
               reasons: oc.reasons,
             };
-            state.derivClosedTrades.unshift(closed);
+            closedTarget.unshift(closed);
+            recordOutcomeStreaks(state, oc.symbol, result, config.martingaleMaxSteps);
             appendLog(
               state,
               "TRADE",
-              `[DERIV] Settled #${oc.contractId} ${oc.direction} ${oc.symbol}: ${result} (${closed.netPnlUsd >= 0 ? "+" : ""}$${closed.netPnlUsd.toFixed(2)})`
+              `[${profile}] Settled #${oc.contractId} ${oc.direction} ${oc.symbol}: ${result} (${closed.netPnlUsd >= 0 ? "+" : ""}$${closed.netPnlUsd.toFixed(2)})`
             );
-            // Refresh Deriv balance
             try {
-              config.derivAccountInfo = await verifyDerivCredentials(
-                config.derivAppId,
-                config.derivApiToken
-              );
+              const info = await verifyDerivCredentials(config.derivAppId, token);
+              if (profile === "DERIV_DEMO") config.derivDemoAccountInfo = info;
+              else config.derivRealAccountInfo = info;
               await setSettingValue(BINARY_CONFIG_KEY, config);
             } catch {}
           } else {
@@ -435,88 +668,167 @@ export async function runBinaryEngineCycle(overrideSymbol?: string): Promise<{
           stillOpen.push(oc);
         }
       }
-      state.derivOpenContracts = stillOpen;
+      return stillOpen;
+    };
+
+    state.derivDemoOpenContracts = await pollDerivList(
+      state.derivDemoOpenContracts,
+      state.derivDemoClosedTrades,
+      config.derivDemoToken,
+      "DERIV_DEMO"
+    );
+    state.derivRealOpenContracts = await pollDerivList(
+      state.derivRealOpenContracts,
+      state.derivRealClosedTrades,
+      config.derivRealToken,
+      "DERIV_REAL"
+    );
+
+    // AI Auto-Prune Check
+    const activeClosed =
+      config.accountMode === "DERIV_DEMO"
+        ? state.derivDemoClosedTrades
+        : config.accountMode === "DERIV_REAL"
+        ? state.derivRealClosedTrades
+        : localAcc.closedTrades;
+
+    if (config.autoPruneEnabled) {
+      for (const sId of ALL_STRAT_IDS) {
+        if (config.disabledStrategies.includes(sId)) continue;
+        const recentForStrat = activeClosed.filter((t) => t.strategy === sId).slice(0, config.autoPruneWindow);
+        if (recentForStrat.length >= config.autoPruneWindow) {
+          const w = recentForStrat.filter((t) => t.result === "WIN").length;
+          const wr = (w / recentForStrat.length) * 100;
+          if (wr < config.autoPruneMinWinRate) {
+            config.disabledStrategies.push(sId);
+            await setSettingValue(BINARY_CONFIG_KEY, config);
+            appendLog(
+              state,
+              "WARN",
+              `AI Auto-Prune disabled ${sId}: rolling ${config.autoPruneWindow}-trade win rate dropped to ${wr.toFixed(1)}% (< ${config.autoPruneMinWinRate}%)`
+            );
+          }
+        }
+      }
     }
 
-    // 4. Compute Algorithmic Binary Signal
-    const signal =
-      candles.length >= 35
-        ? analyzeBinarySignal(candles, config.strategy, config.expiryMinutes)
-        : null;
-    if (signal) {
-      state.lastSignal = signal;
-    }
+    // Auto-Trade Execution
+    if (config.autoTradeEnabled) {
+      const openList =
+        config.accountMode === "DERIV_DEMO"
+          ? state.derivDemoOpenContracts
+          : config.accountMode === "DERIV_REAL"
+          ? state.derivRealOpenContracts
+          : localAcc.openContracts;
 
-    // 5. Auto-Trade Execution if enabled
-    if (config.autoTradeEnabled && signal && signal.direction !== "NEUTRAL") {
-      const isDeriv = config.accountMode === "DERIV";
-      const openList = isDeriv ? state.derivOpenContracts : localAcc.openContracts;
-      const closedList = isDeriv ? state.derivClosedTrades : localAcc.closedTrades;
-      const bal = isDeriv ? config.derivAccountInfo?.balance ?? 0 : localAcc.balance;
-      const startBal = isDeriv ? bal : localAcc.startingBalance;
-      const metrics = computeBinaryAccountMetrics(bal, startBal, openList, closedList);
+      const bankroll = getEffectiveBankroll(config, localAcc.balance);
+      const metrics = computeBinaryAccountMetrics(bankroll, bankroll, openList, activeClosed);
 
-      const lastTradeAt = state.lastTradeTimeBySymbol[symbol] || 0;
-      const elapsedSec = (Date.now() - lastTradeAt) / 1000;
+      const stopLossUsd =
+        config.dailyStopLossType === "PCT"
+          ? (bankroll * config.dailyStopLossValue) / 100
+          : config.dailyStopLossValue;
+      const takeProfitUsd =
+        config.dailyTakeProfitType === "PCT"
+          ? (bankroll * config.dailyTakeProfitValue) / 100
+          : config.dailyTakeProfitValue;
 
-      if (signal.confidence < config.minConfidence) {
-        // Confidence below threshold; wait quietly
-      } else if (openList.length >= config.maxConcurrentTrades) {
-        // Max concurrent open contracts reached
-      } else if (elapsedSec < config.cooldownSeconds) {
-        // Cooldown active
-      } else if (metrics.todayNetPnl <= -Math.abs(config.maxDailyLossUsd)) {
+      if (metrics.todayNetPnl <= -Math.abs(stopLossUsd)) {
         config.autoTradeEnabled = false;
         await setSettingValue(BINARY_CONFIG_KEY, config);
-        appendLog(
-          state,
-          "WARN",
-          `Daily loss limit (-$${config.maxDailyLossUsd}) reached. Auto-trading paused automatically.`
-        );
-      } else if (metrics.todayNetPnl >= Math.abs(config.maxDailyProfitUsd)) {
+        appendLog(state, "WARN", `Daily Stop-Loss (-$${stopLossUsd.toFixed(2)}) hit. AI Bot disengaged.`);
+      } else if (metrics.todayNetPnl >= Math.abs(takeProfitUsd)) {
         config.autoTradeEnabled = false;
         await setSettingValue(BINARY_CONFIG_KEY, config);
-        appendLog(
-          state,
-          "INFO",
-          `Daily profit target (+$${config.maxDailyProfitUsd}) reached! Auto-trading paused to lock gains.`
-        );
-      } else if (metrics.consecutiveLosses >= config.maxConsecutiveLosses) {
-        config.autoTradeEnabled = false;
-        await setSettingValue(BINARY_CONFIG_KEY, config);
-        appendLog(
-          state,
-          "WARN",
-          `Max consecutive losses (${config.maxConsecutiveLosses}) hit. Auto-trading paused for protection.`
-        );
+        appendLog(state, "INFO", `Daily Take-Profit (+$${takeProfitUsd.toFixed(2)}) reached! AI Bot disengaged.`);
       } else {
-        const nextStake = computeNextStake(config, metrics.consecutiveLosses);
-        await saveBinaryEngineState(state);
-        await executeBinaryTradeNow({
-          direction: signal.direction,
-          symbol,
-          expiryMinutes:
-            config.strategy === "AUTO_ENSEMBLE"
-              ? signal.recommendedExpiryMinutes
-              : config.expiryMinutes,
-          stakeUsd: nextStake,
-          strategy: signal.strategyUsed,
-          confidence: signal.confidence,
-          reasons: signal.reasons,
-          isAuto: true,
-        });
-        return { success: true, candles, signal };
+        const bestOpp = radar.find(
+          (o) =>
+            o.direction !== "NEUTRAL" &&
+            o.confidence >= config.minConfidence &&
+            openList.filter((c) => c.symbol === o.symbol).length < config.maxTradesPerSymbol &&
+            (Date.now() - (state.lastTradeTimeBySymbol[o.symbol] || 0)) / 1000 >= config.cooldownSeconds
+        );
+
+        if (bestOpp && openList.length < config.maxConcurrentTrades) {
+          state.aiState = "ANALYZING_CONFLUENCE";
+          appendLog(
+            state,
+            "AI",
+            `${bestOpp.symbol} (${bestOpp.timeframe}) -> ${bestOpp.reasons[0] || bestOpp.strategyUsed} -> Conf ${bestOpp.confidence}% -> Executing ${bestOpp.direction}`
+          );
+          const nextStake = computeNextStake(config, state, bestOpp.symbol, bankroll);
+          await saveBinaryEngineState(state);
+          await executeBinaryTradeNow({
+            direction: bestOpp.direction as "CALL" | "PUT",
+            symbol: bestOpp.symbol,
+            timeframe: bestOpp.timeframe,
+            durationMinutes: bestOpp.recommendedExpiryMinutes,
+            stakeUsd: nextStake,
+            strategy: bestOpp.strategyUsed,
+            confidence: bestOpp.confidence,
+            reasons: bestOpp.reasons,
+            isAuto: true,
+          });
+          const activeKey = `${activeSym}:${activeTf}`;
+          return {
+            success: true,
+            candles: state.lastCandlesByKey[activeKey] || [],
+            radar,
+          };
+        }
       }
     }
 
     await saveBinaryEngineState(state);
-    return { success: true, candles, signal };
+    const activeKey = `${activeSym}:${activeTf}`;
+    return {
+      success: true,
+      candles: state.lastCandlesByKey[activeKey] || [],
+      radar,
+    };
   })().finally(() => {
     g.__binaryCycleInFlight = null;
   });
 
   g.__binaryCycleInFlight = task;
   return task;
+}
+
+export function getActiveAccountView(
+  config: BinaryBotConfig,
+  state: BinaryEngineState,
+  localAcc: Awaited<ReturnType<typeof getLocalBinaryDemoAccount>>
+): {
+  balance: number;
+  rawDerivBalance: number;
+  openContracts: BinaryOpenContract[];
+  closedTrades: BinaryClosedTrade[];
+  strategyAnalytics: StrategyPerformanceRow[];
+} {
+  const isDemo = config.accountMode === "DERIV_DEMO";
+  const isReal = config.accountMode === "DERIV_REAL";
+  const openContracts = isDemo
+    ? state.derivDemoOpenContracts
+    : isReal
+    ? state.derivRealOpenContracts
+    : localAcc.openContracts;
+  const closedTrades = isDemo
+    ? state.derivDemoClosedTrades
+    : isReal
+    ? state.derivRealClosedTrades
+    : localAcc.closedTrades;
+
+  const rawDerivBalance = isDemo
+    ? config.derivDemoAccountInfo?.balance ?? 0
+    : isReal
+    ? config.derivRealAccountInfo?.balance ?? 0
+    : localAcc.balance;
+
+  const balance = getEffectiveBankroll(config, localAcc.balance);
+  const strategyAnalytics = computeStrategyAnalytics(closedTrades, ALL_STRAT_IDS);
+
+  return { balance, rawDerivBalance, openContracts, closedTrades, strategyAnalytics };
 }
 
 export function startBinaryBackgroundWorker(): void {
@@ -536,9 +848,11 @@ export function startBinaryBackgroundWorker(): void {
       const state = await getBinaryEngineState();
       const localAcc = await getLocalBinaryDemoAccount();
 
-      // Run background cycle if auto-trade is ON or there are open contracts to settle/monitor
       const hasOpen =
-        localAcc.openContracts.length > 0 || state.derivOpenContracts.length > 0;
+        localAcc.openContracts.length > 0 ||
+        state.derivDemoOpenContracts.length > 0 ||
+        state.derivRealOpenContracts.length > 0;
+
       if (config.autoTradeEnabled || hasOpen) {
         await runBinaryEngineCycle();
       }
@@ -555,5 +869,5 @@ export function startBinaryBackgroundWorker(): void {
     }
   };
 
-  setInterval(tick, 12000);
+  setInterval(tick, 10000);
 }

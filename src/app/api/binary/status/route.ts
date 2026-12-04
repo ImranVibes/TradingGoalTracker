@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
+  getActiveAccountView,
   getBinaryBackgroundWorkerStatus,
   getBinaryBotConfig,
   getBinaryEngineState,
@@ -11,8 +12,8 @@ import {
   computeBinaryAccountMetrics,
   getLocalBinaryDemoAccount,
 } from "@/lib/binaryDemoAccount";
-import { DERIV_SYMBOLS } from "@/lib/derivClient";
-import { BINARY_STRATEGIES } from "@/lib/binaryStrategy";
+import { ALL_BINARY_STRATEGIES, ALL_TIMEFRAMES, type BinaryTimeframe } from "@/lib/binaryStrategy";
+import { fetchDerivActiveSymbols } from "@/lib/derivClient";
 
 export const dynamic = "force-dynamic";
 
@@ -20,61 +21,58 @@ export async function GET(req: NextRequest) {
   try {
     startBinaryBackgroundWorker();
     const symbolParam = req.nextUrl.searchParams.get("symbol") || undefined;
+    const tfParam = (req.nextUrl.searchParams.get("timeframe") || undefined) as BinaryTimeframe | undefined;
     const skipScan = req.nextUrl.searchParams.get("light") === "1";
 
-    let cycleRes: { candles: any[]; signal: any } = { candles: [], signal: null };
+    let cycleRes: { candles: any[]; radar: any[] } = { candles: [], radar: [] };
     if (!skipScan) {
-      cycleRes = await runBinaryEngineCycle(symbolParam);
+      cycleRes = await runBinaryEngineCycle(symbolParam, tfParam);
     }
 
-    const [config, state, localAcc] = await Promise.all([
+    const [config, state, localAcc, allSymbols] = await Promise.all([
       getBinaryBotConfig(),
       getBinaryEngineState(),
       getLocalBinaryDemoAccount(),
+      fetchDerivActiveSymbols(undefined, false),
     ]);
 
-    const isDeriv = config.accountMode === "DERIV";
-    const openContracts = isDeriv ? state.derivOpenContracts : localAcc.openContracts;
-    const closedTrades = isDeriv ? state.derivClosedTrades : localAcc.closedTrades;
-    const balance = isDeriv
-      ? config.derivAccountInfo?.balance ?? 0
-      : localAcc.balance;
-    const startingBalance = isDeriv ? balance : localAcc.startingBalance;
-
+    const view = getActiveAccountView(config, state, localAcc);
     const metrics = computeBinaryAccountMetrics(
-      balance,
-      startingBalance,
-      openContracts,
-      closedTrades
+      view.balance,
+      config.accountMode === "LOCAL" ? localAcc.startingBalance : view.balance,
+      view.openContracts,
+      view.closedTrades
     );
 
-    const localMetrics = computeBinaryAccountMetrics(
-      localAcc.balance,
-      localAcc.startingBalance,
-      localAcc.openContracts,
-      localAcc.closedTrades
-    );
+    const activeKey = `${symbolParam || config.activeSymbol}:${tfParam || config.activeTimeframe}`;
+    const candles =
+      cycleRes.candles.length > 0
+        ? cycleRes.candles
+        : state.lastCandlesByKey[activeKey] || [];
 
     return NextResponse.json({
       success: true,
       config: {
         ...config,
-        derivApiToken: maskApiToken(config.derivApiToken),
-        hasDerivToken: Boolean(config.derivApiToken),
+        derivDemoToken: maskApiToken(config.derivDemoToken),
+        derivRealToken: maskApiToken(config.derivRealToken),
+        hasDemoToken: Boolean(config.derivDemoToken),
+        hasRealToken: Boolean(config.derivRealToken),
       },
+      aiState: state.aiState,
+      wsLatencyMs: state.wsLatencyMs,
       metrics,
-      localAccount: {
-        ...localAcc,
-        metrics: localMetrics,
-      },
-      openContracts,
-      closedTrades: closedTrades.slice(0, 60),
-      candles: cycleRes.candles.length > 0 ? cycleRes.candles : state.lastCandles,
-      signal: cycleRes.signal || state.lastSignal,
-      activityLog: state.activityLog.slice(0, 40),
+      rawDerivBalance: view.rawDerivBalance,
+      openContracts: view.openContracts,
+      closedTrades: view.closedTrades.slice(0, 80),
+      strategyAnalytics: view.strategyAnalytics,
+      radar: cycleRes.radar.length > 0 ? cycleRes.radar : state.radarOpportunities,
+      candles,
+      activityLog: state.activityLog.slice(0, 60),
       workerStatus: getBinaryBackgroundWorkerStatus(),
-      symbols: DERIV_SYMBOLS,
-      strategies: BINARY_STRATEGIES,
+      symbols: allSymbols,
+      strategies: ALL_BINARY_STRATEGIES,
+      timeframes: ALL_TIMEFRAMES,
     });
   } catch (err: any) {
     return NextResponse.json(

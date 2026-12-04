@@ -9,6 +9,7 @@ interface BinaryLiveChartProps {
   symbol: string;
   entrySpot?: number;
   direction?: "CALL" | "PUT";
+  signalDirection?: "CALL" | "PUT" | "NEUTRAL";
 }
 
 export function BinaryLiveChart({
@@ -16,6 +17,7 @@ export function BinaryLiveChart({
   symbol,
   entrySpot,
   direction,
+  signalDirection,
 }: BinaryLiveChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -29,34 +31,34 @@ export function BinaryLiveChart({
       layout: {
         background: { type: ColorType.Solid, color: "transparent" },
         textColor: "#94a3b8",
-        fontFamily: "Inter, system-ui, sans-serif",
+        fontFamily: "JetBrains Mono, ui-monospace, monospace",
       },
       grid: {
-        vertLines: { color: "rgba(148, 163, 184, 0.06)" },
-        horzLines: { color: "rgba(148, 163, 184, 0.06)" },
+        vertLines: { color: "rgba(56, 189, 248, 0.05)" },
+        horzLines: { color: "rgba(56, 189, 248, 0.05)" },
       },
       rightPriceScale: {
-        borderColor: "rgba(148, 163, 184, 0.12)",
+        borderColor: "rgba(56, 189, 248, 0.14)",
       },
       timeScale: {
-        borderColor: "rgba(148, 163, 184, 0.12)",
+        borderColor: "rgba(56, 189, 248, 0.14)",
         timeVisible: true,
         secondsVisible: false,
       },
       crosshair: {
-        vertLine: { color: "rgba(56, 189, 248, 0.35)", width: 1, style: 2 },
-        horzLine: { color: "rgba(56, 189, 248, 0.35)", width: 1, style: 2 },
+        vertLine: { color: "rgba(0, 240, 255, 0.4)", width: 1, style: 2 },
+        horzLine: { color: "rgba(0, 240, 255, 0.4)", width: 1, style: 2 },
       },
       handleScroll: true,
       handleScale: true,
     });
 
     const series = chart.addCandlestickSeries({
-      upColor: "#10b981",
-      downColor: "#f43f5e",
+      upColor: "#10B981",
+      downColor: "#EF4444",
       borderVisible: false,
-      wickUpColor: "#10b981",
-      wickDownColor: "#f43f5e",
+      wickUpColor: "#10B981",
+      wickDownColor: "#EF4444",
     });
 
     chartRef.current = chart;
@@ -93,8 +95,25 @@ export function BinaryLiveChart({
       close: c.close,
     }));
     candleSeriesRef.current.setData(formatted);
+
+    // Add signal marker on latest candle if active signal
+    if (signalDirection && signalDirection !== "NEUTRAL") {
+      const last = candles[candles.length - 1];
+      candleSeriesRef.current.setMarkers([
+        {
+          time: last.time as Time,
+          position: signalDirection === "CALL" ? "belowBar" : "aboveBar",
+          color: signalDirection === "CALL" ? "#10B981" : "#EF4444",
+          shape: signalDirection === "CALL" ? "arrowUp" : "arrowDown",
+          text: signalDirection,
+        },
+      ]);
+    } else {
+      candleSeriesRef.current.setMarkers([]);
+    }
+
     chartRef.current?.timeScale().fitContent();
-  }, [candles, symbol]);
+  }, [candles, symbol, signalDirection]);
 
   useEffect(() => {
     const series = candleSeriesRef.current;
@@ -110,7 +129,7 @@ export function BinaryLiveChart({
     if (entrySpot && entrySpot > 0) {
       priceLineRef.current = series.createPriceLine({
         price: entrySpot,
-        color: direction === "CALL" ? "#10b981" : "#f43f5e",
+        color: direction === "CALL" ? "#10B981" : "#EF4444",
         lineWidth: 2,
         lineStyle: 2,
         axisLabelVisible: true,
@@ -120,11 +139,11 @@ export function BinaryLiveChart({
   }, [entrySpot, direction]);
 
   return (
-    <div className="relative w-full h-[320px] sm:h-[360px]">
+    <div className="relative w-full h-[340px] sm:h-[380px]">
       <div ref={containerRef} className="w-full h-full" />
       {candles.length === 0 && (
-        <div className="absolute inset-0 flex items-center justify-center text-xs text-slate-500">
-          Connecting to Deriv live market feed...
+        <div className="absolute inset-0 flex items-center justify-center text-xs font-mono text-cyan-400/70">
+          Establishing Deriv WebSocket candle stream for {symbol}...
         </div>
       )}
     </div>

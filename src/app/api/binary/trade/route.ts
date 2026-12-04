@@ -2,20 +2,24 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import {
   executeBinaryTradeNow,
+  getBinaryEngineState,
   runBinaryEngineCycle,
+  saveBinaryEngineState,
   startBinaryBackgroundWorker,
 } from "@/lib/binaryEngineRunner";
 import { resetLocalBinaryDemoAccount } from "@/lib/binaryDemoAccount";
+import type { BinaryTimeframe } from "@/lib/binaryStrategy";
 
 export const dynamic = "force-dynamic";
 
 const TradeActionSchema = z.object({
-  action: z.enum(["place_trade", "reset_local", "run_cycle"]),
+  action: z.enum(["place_trade", "reset_local", "run_cycle", "clear_logs"]),
   direction: z.enum(["CALL", "PUT"]).optional(),
-  symbol: z.string().min(2).max(24).optional(),
-  expiryMinutes: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(5)]).optional(),
-  stakeUsd: z.number().min(1).max(10000).optional(),
-  startingBalance: z.number().min(100).max(1000000).optional(),
+  symbol: z.string().min(2).max(32).optional(),
+  timeframe: z.enum(["1m", "2m", "3m", "5m", "1h"]).optional(),
+  durationMinutes: z.number().int().min(1).max(300).optional(),
+  stakeUsd: z.number().min(0.35).max(10000).optional(),
+  startingBalance: z.number().min(10).max(1000000).optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -37,8 +41,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, localAccount });
     }
 
+    if (data.action === "clear_logs") {
+      const state = await getBinaryEngineState();
+      state.activityLog = [];
+      await saveBinaryEngineState(state);
+      return NextResponse.json({ success: true });
+    }
+
     if (data.action === "run_cycle") {
-      const result = await runBinaryEngineCycle(data.symbol);
+      const result = await runBinaryEngineCycle(data.symbol, data.timeframe as BinaryTimeframe);
       return NextResponse.json(result);
     }
 
@@ -51,12 +62,13 @@ export async function POST(req: NextRequest) {
 
     const res = await executeBinaryTradeNow({
       direction: data.direction,
-      symbol: data.symbol,
-      expiryMinutes: data.expiryMinutes,
+      symbol: data.symbol || "R_100",
+      timeframe: (data.timeframe as BinaryTimeframe) || "1m",
+      durationMinutes: data.durationMinutes || 1,
       stakeUsd: data.stakeUsd,
       strategy: "MANUAL",
       confidence: 100,
-      reasons: ["Manual 1-click order"],
+      reasons: ["Manual neural terminal execution"],
       isAuto: false,
     });
 

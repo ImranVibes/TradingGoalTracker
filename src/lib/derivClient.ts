@@ -7,61 +7,32 @@ export interface DerivMarketSymbol {
   symbol: string;
   label: string;
   category: "Synthetic" | "Forex" | "Crypto" | "Commodities";
-  description: string;
+  market: string;
+  submarket?: string;
+  pip?: number;
+  isOpen?: boolean;
   defaultPayoutPct: number;
 }
 
-export const DERIV_SYMBOLS: DerivMarketSymbol[] = [
-  {
-    symbol: "R_100",
-    label: "Volatility 100 Index",
-    category: "Synthetic",
-    description: "24/7 high-volatility synthetic index (100% simulated volatility)",
-    defaultPayoutPct: 95,
-  },
-  {
-    symbol: "R_75",
-    label: "Volatility 75 Index",
-    category: "Synthetic",
-    description: "24/7 popular synthetic index with smooth 1m-5m swings",
-    defaultPayoutPct: 95,
-  },
-  {
-    symbol: "R_50",
-    label: "Volatility 50 Index",
-    category: "Synthetic",
-    description: "24/7 balanced synthetic index",
-    defaultPayoutPct: 95,
-  },
-  {
-    symbol: "1HZ100V",
-    label: "Volatility 100 (1s) Index",
-    category: "Synthetic",
-    description: "Fast 1-second tick synthetic index for 1m-3m binary",
-    defaultPayoutPct: 95,
-  },
-  {
-    symbol: "frxEURUSD",
-    label: "EUR / USD",
-    category: "Forex",
-    description: "Major forex pair (market hours Mon-Fri)",
-    defaultPayoutPct: 86,
-  },
-  {
-    symbol: "frxXAUUSD",
-    label: "Gold / USD",
-    category: "Commodities",
-    description: "Spot Gold binary contracts (market hours Mon-Fri)",
-    defaultPayoutPct: 85,
-  },
-  {
-    symbol: "cryBTCUSD",
-    label: "Bitcoin / USD",
-    category: "Crypto",
-    description: "24/7 Crypto binary contracts",
-    defaultPayoutPct: 85,
-  },
+export const FALLBACK_DERIV_SYMBOLS: DerivMarketSymbol[] = [
+  { symbol: "R_100", label: "Volatility 100 Index", category: "Synthetic", market: "synthetic_index", defaultPayoutPct: 95, isOpen: true },
+  { symbol: "R_75", label: "Volatility 75 Index", category: "Synthetic", market: "synthetic_index", defaultPayoutPct: 95, isOpen: true },
+  { symbol: "R_50", label: "Volatility 50 Index", category: "Synthetic", market: "synthetic_index", defaultPayoutPct: 95, isOpen: true },
+  { symbol: "R_25", label: "Volatility 25 Index", category: "Synthetic", market: "synthetic_index", defaultPayoutPct: 95, isOpen: true },
+  { symbol: "R_10", label: "Volatility 10 Index", category: "Synthetic", market: "synthetic_index", defaultPayoutPct: 95, isOpen: true },
+  { symbol: "1HZ100V", label: "Volatility 100 (1s) Index", category: "Synthetic", market: "synthetic_index", defaultPayoutPct: 95, isOpen: true },
+  { symbol: "1HZ75V", label: "Volatility 75 (1s) Index", category: "Synthetic", market: "synthetic_index", defaultPayoutPct: 95, isOpen: true },
+  { symbol: "1HZ10V", label: "Volatility 10 (1s) Index", category: "Synthetic", market: "synthetic_index", defaultPayoutPct: 95, isOpen: true },
+  { symbol: "frxEURUSD", label: "EUR / USD", category: "Forex", market: "forex", defaultPayoutPct: 86, isOpen: true },
+  { symbol: "frxGBPUSD", label: "GBP / USD", category: "Forex", market: "forex", defaultPayoutPct: 86, isOpen: true },
+  { symbol: "frxUSDJPY", label: "USD / JPY", category: "Forex", market: "forex", defaultPayoutPct: 86, isOpen: true },
+  { symbol: "frxXAUUSD", label: "Gold / USD", category: "Commodities", market: "commodities", defaultPayoutPct: 85, isOpen: true },
+  { symbol: "cryBTCUSD", label: "Bitcoin / USD", category: "Crypto", market: "cryptocurrency", defaultPayoutPct: 85, isOpen: true },
+  { symbol: "cryETHUSD", label: "Ethereum / USD", category: "Crypto", market: "cryptocurrency", defaultPayoutPct: 85, isOpen: true },
 ];
+
+// Alias for backward compatibility
+export const DERIV_SYMBOLS = FALLBACK_DERIV_SYMBOLS;
 
 export interface DerivCandle {
   time: number; // unix seconds
@@ -106,6 +77,16 @@ export interface DerivContractStatus {
   dateExpiry: number;
 }
 
+const symbolsCache: { items: DerivMarketSymbol[]; fetchedAt: number } = {
+  items: [],
+  fetchedAt: 0,
+};
+
+let lastMeasuredLatencyMs = 0;
+export function getLastDerivLatencyMs(): number {
+  return lastMeasuredLatencyMs;
+}
+
 function sanitizeAppId(appId?: string): string {
   const cleaned = (appId || "").trim().replace(/[^0-9]/g, "");
   return cleaned.length > 0 ? cleaned : DEFAULT_DERIV_APP_ID;
@@ -114,20 +95,23 @@ function sanitizeAppId(appId?: string): string {
 async function derivRpc<T = any>(
   appId: string | undefined,
   requests: Array<Record<string, any>>,
-  timeoutMs = 12000
+  timeoutMs = 15000
 ): Promise<T[]> {
   const safeAppId = sanitizeAppId(appId);
   const url = `${DERIV_WS_BASE}?app_id=${encodeURIComponent(safeAppId)}`;
+  const startedAt = Date.now();
 
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
     const results: T[] = new Array(requests.length);
     let currentIndex = 0;
     let settled = false;
+    let heartbeat: ReturnType<typeof setInterval> | null = null;
 
     const timer = setTimeout(() => {
       if (!settled) {
         settled = true;
+        if (heartbeat) clearInterval(heartbeat);
         try {
           ws.close();
         } catch {}
@@ -139,6 +123,7 @@ async function derivRpc<T = any>(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (heartbeat) clearInterval(heartbeat);
       try {
         ws.close();
       } catch {}
@@ -147,6 +132,15 @@ async function derivRpc<T = any>(
     };
 
     ws.on("open", () => {
+      lastMeasuredLatencyMs = Math.max(1, Date.now() - startedAt);
+      heartbeat = setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN) {
+          try {
+            ws.send(JSON.stringify({ ping: 1 }));
+          } catch {}
+        }
+      }, 25000);
+
       if (requests.length === 0) {
         finish();
         return;
@@ -157,6 +151,7 @@ async function derivRpc<T = any>(
     ws.on("message", (raw) => {
       try {
         const data = JSON.parse(raw.toString());
+        if (data.msg_type === "ping") return;
         if (data.error) {
           finish(new Error(data.error.message || `Deriv API error: ${data.error.code || "unknown"}`));
           return;
@@ -166,6 +161,7 @@ async function derivRpc<T = any>(
         if (currentIndex < requests.length) {
           ws.send(JSON.stringify({ ...requests[currentIndex], req_id: currentIndex + 1 }));
         } else {
+          lastMeasuredLatencyMs = Math.max(1, Date.now() - startedAt);
           finish();
         }
       } catch (e: any) {
@@ -183,6 +179,66 @@ async function derivRpc<T = any>(
       }
     });
   });
+}
+
+function mapCategory(market: string): DerivMarketSymbol["category"] {
+  const m = (market || "").toLowerCase();
+  if (m === "forex") return "Forex";
+  if (m === "cryptocurrency") return "Crypto";
+  if (m === "commodities") return "Commodities";
+  return "Synthetic";
+}
+
+function defaultPayoutForMarket(market: string): number {
+  const m = (market || "").toLowerCase();
+  if (m === "synthetic_index") return 95;
+  if (m === "forex") return 86;
+  return 85;
+}
+
+export async function fetchDerivActiveSymbols(
+  appId?: string,
+  forceRefresh = false
+): Promise<DerivMarketSymbol[]> {
+  if (!forceRefresh && symbolsCache.items.length > 0 && Date.now() - symbolsCache.fetchedAt < 10 * 60 * 1000) {
+    return symbolsCache.items;
+  }
+
+  try {
+    const [res] = await derivRpc<any>(appId, [
+      { active_symbols: "brief", product_type: "basic" },
+    ], 12000);
+
+    const raw = res?.active_symbols;
+    if (!Array.isArray(raw) || raw.length === 0) {
+      return FALLBACK_DERIV_SYMBOLS;
+    }
+
+    const mapped: DerivMarketSymbol[] = raw
+      .filter((s: any) => s.symbol && s.display_name)
+      .map((s: any) => ({
+        symbol: String(s.symbol),
+        label: String(s.display_name),
+        category: mapCategory(String(s.market || "")),
+        market: String(s.market || "synthetic_index"),
+        submarket: s.submarket ? String(s.submarket) : undefined,
+        pip: s.pip ? Number(s.pip) : undefined,
+        isOpen: s.exchange_is_open !== 0,
+        defaultPayoutPct: defaultPayoutForMarket(String(s.market || "")),
+      }));
+
+    // Sort open markets first, synthetics & majors prioritized
+    mapped.sort((a, b) => {
+      if (a.isOpen !== b.isOpen) return a.isOpen ? -1 : 1;
+      return a.label.localeCompare(b.label);
+    });
+
+    symbolsCache.items = mapped;
+    symbolsCache.fetchedAt = Date.now();
+    return mapped;
+  } catch {
+    return symbolsCache.items.length > 0 ? symbolsCache.items : FALLBACK_DERIV_SYMBOLS;
+  }
 }
 
 export async function verifyDerivCredentials(
@@ -212,19 +268,23 @@ export async function fetchDerivCandles(
   appId: string | undefined,
   symbol: string,
   granularitySec = 60,
-  count = 120
+  count = 150
 ): Promise<DerivCandle[]> {
-  const safeCount = Math.min(Math.max(count, 20), 500);
-  const [res] = await derivRpc<any>(appId, [
-    {
-      ticks_history: symbol,
-      adjust_start_time: 1,
-      count: safeCount,
-      end: "latest",
-      granularity: granularitySec,
-      style: "candles",
-    },
-  ]);
+  const safeCount = Math.min(Math.max(count, 20), 5000);
+  const [res] = await derivRpc<any>(
+    appId,
+    [
+      {
+        ticks_history: symbol,
+        adjust_start_time: 1,
+        count: safeCount,
+        end: "latest",
+        granularity: granularitySec,
+        style: "candles",
+      },
+    ],
+    safeCount > 1000 ? 25000 : 12000
+  );
 
   const rawCandles = res?.candles;
   if (!Array.isArray(rawCandles)) {
@@ -239,50 +299,6 @@ export async function fetchDerivCandles(
       close: Number(c.close),
     }))
     .filter((c: DerivCandle) => Number.isFinite(c.time) && Number.isFinite(c.close));
-}
-
-export async function getDerivProposal(
-  appId: string | undefined,
-  apiToken: string,
-  params: {
-    symbol: string;
-    direction: "CALL" | "PUT";
-    stakeUsd: number;
-    durationMinutes: number;
-    currency?: string;
-  }
-): Promise<{ proposalId: string; askPrice: number; payout: number; payoutPct: number }> {
-  const token = (apiToken || "").trim();
-  const requests: Array<Record<string, any>> = [];
-  if (token) {
-    requests.push({ authorize: token });
-  }
-  requests.push({
-    proposal: 1,
-    amount: Number(params.stakeUsd.toFixed(2)),
-    basis: "stake",
-    contract_type: params.direction,
-    currency: params.currency || "USD",
-    duration: Math.min(Math.max(Math.round(params.durationMinutes), 1), 5),
-    duration_unit: "m",
-    symbol: params.symbol,
-  });
-
-  const responses = await derivRpc<any>(appId, requests);
-  const propRes = responses[responses.length - 1];
-  const p = propRes?.proposal;
-  if (!p?.id) {
-    throw new Error("Failed to get Deriv contract proposal");
-  }
-  const askPrice = Number(p.ask_price ?? params.stakeUsd);
-  const payout = Number(p.payout ?? askPrice * 1.85);
-  const payoutPct = askPrice > 0 ? ((payout - askPrice) / askPrice) * 100 : 85;
-  return {
-    proposalId: String(p.id),
-    askPrice,
-    payout,
-    payoutPct: Number(payoutPct.toFixed(2)),
-  };
 }
 
 export async function buyDerivContract(
@@ -301,8 +317,8 @@ export async function buyDerivContract(
     throw new Error("Deriv API token is required to place trades");
   }
 
-  const duration = Math.min(Math.max(Math.round(params.durationMinutes), 1), 5);
-  const amount = Number(params.stakeUsd.toFixed(2));
+  const duration = Math.min(Math.max(Math.round(params.durationMinutes), 1), 300);
+  const amount = Math.max(0.35, Number(params.stakeUsd.toFixed(2)));
 
   const [authRes, propRes] = await derivRpc<any>(appId, [
     { authorize: token },
@@ -324,12 +340,11 @@ export async function buyDerivContract(
     throw new Error("Failed to authorize or price Deriv contract");
   }
 
-  // Buy using the proposal ID
   const [, buyRes] = await derivRpc<any>(appId, [
     { authorize: token },
     {
       buy: proposal.id,
-      price: Number(proposal.ask_price ?? amount) * 1.05, // small slippage buffer
+      price: Number(proposal.ask_price ?? amount) * 1.05,
     },
   ]);
 
