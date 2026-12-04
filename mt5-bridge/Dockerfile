@@ -3,7 +3,9 @@ FROM gmag11/metatrader5_vnc:latest
 USER root
 
 # Upgrade WineHQ to latest stable (fixes NtRaiseHardError 0x50000018 on modern MT5 builds)
-RUN apt-get update && \
+RUN mkdir -pm755 /etc/apt/keyrings && \
+    curl -fsSL https://dl.winehq.org/wine-builds/winehq.key -o /etc/apt/keyrings/winehq-archive.key && \
+    apt-get update && \
     apt-get install -y --install-recommends --allow-downgrades winehq-stable && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
