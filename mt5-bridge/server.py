@@ -169,13 +169,13 @@ def debug_info():
 @app.get("/test-mt5")
 def test_mt5():
     mt5, conn = get_mt5(reconnect=True)
-    ok = mt5.initialize(timeout=15000)
+    ok = mt5.initialize(path=r"C:\Program Files\MetaTrader 5\terminal64.exe", timeout=15000)
     err = mt5.last_error() if not ok else None
     info = str(mt5.terminal_info()) if ok else None
-    wins = subprocess.getoutput("DISPLAY=:1 xwininfo -root -tree 2>&1 | grep '\"' | head -n 40")
+    wins = subprocess.getoutput("DISPLAY=:1 xwininfo -root -tree 2>&1 | grep '\"' | tail -n 15")
     logs = subprocess.getoutput(
         "python3 -c \"import glob; files=sorted(glob.glob('/config/.wine/drive_c/Program Files/MetaTrader 5/**/*.[lL][oO][gG]', recursive=True) + glob.glob('/config/.wine/drive_c/users/abc/AppData/Roaming/MetaQuotes/**/*.[lL][oO][gG]', recursive=True)); "
-        "print('\\n---\\n'.join(f + ':\\n' + open(f,'rb').read().decode('utf-16-le', errors='ignore')[-1500:] for f in files[-3:]))\" 2>&1"
+        "print('\\n---\\n'.join(f + ':\\n' + open(f,'rb').read().decode('utf-16-le', errors='ignore')[-2000:] for f in files[-4:]))\" 2>&1"
     )
     return {"ok": ok, "err": str(err), "info": info, "wins": wins, "logs": logs}
 
