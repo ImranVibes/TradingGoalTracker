@@ -1,6 +1,7 @@
 #!/bin/bash
 set -e
 
+export WINEDLLOVERRIDES="mscoree,mshtml="
 rm -f /tmp/.X99-lock
 Xvfb :99 -screen 0 1024x768x16 -ac &
 sleep 2

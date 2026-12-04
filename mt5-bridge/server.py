@@ -157,14 +157,15 @@ def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)
     check_auth(authorization)
     mt5_exe = resolve_mt5_path()
     print(f"[mt5-bridge] /connect starting: login={req.login} server={req.server} path={mt5_exe}", flush=True)
-    mt5.shutdown()
+    if mt5.terminal_info() is not None:
+        mt5.shutdown()
     ok = mt5.initialize(
         path=mt5_exe,
         portable=True,
         login=int(req.login),
         password=req.password,
         server=req.server,
-        timeout=25000,
+        timeout=20000,
     )
     print(f"[mt5-bridge] /connect mt5.initialize returned ok={ok}", flush=True)
     if not ok:
