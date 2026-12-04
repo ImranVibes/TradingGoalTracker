@@ -6,6 +6,7 @@ from typing import Optional
 from fastapi import FastAPI, Header, HTTPException
 from mt5linux import MetaTrader5
 from pydantic import BaseModel
+import rpyc
 
 app = FastAPI(title="MT5 Headless Bridge", version="2.0.0")
 
@@ -23,8 +24,35 @@ STATE = {
 }
 
 
+_numpy_checked = False
+
+
+def ensure_wine_numpy_lt2():
+    global _numpy_checked
+    if _numpy_checked:
+        return
+    conn = rpyc.classic.connect(MT5_HOST, MT5_PORT)
+    try:
+        ver = str(conn.modules.numpy.__version__)
+        if int(ver.split(".")[0]) >= 2:
+            print(f"[mt5-bridge] Downgrading Wine numpy {ver} -> 1.26.4 via RPyC...", flush=True)
+            conn.modules.subprocess.check_call([
+                conn.modules.sys.executable,
+                "-m",
+                "pip",
+                "install",
+                "--no-cache-dir",
+                "--force-reinstall",
+                "numpy==1.26.4",
+            ])
+        _numpy_checked = True
+    finally:
+        conn.close()
+
+
 def get_mt5(reconnect: bool = False) -> MetaTrader5:
     global _mt5_client
+    ensure_wine_numpy_lt2()
     if reconnect or _mt5_client is None:
         _mt5_client = MetaTrader5(host=MT5_HOST, port=MT5_PORT)
     return _mt5_client
