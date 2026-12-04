@@ -132,16 +132,26 @@ def ensure_bridge_ea_compiled(term_dir: str):
     win_mq5 = dst_mq5.replace("/config/.wine/drive_c", "C:").replace("/", "\\")
     win_editor = os.path.join(term_dir, "MetaEditor64.exe").replace("/config/.wine/drive_c", "C:").replace("/", "\\")
 
-    subprocess.run(
+    res = subprocess.run(
         [
             "su", "-s", "/bin/bash", "abc", "-c",
             f'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" '
-            f'timeout 30 wine "{win_editor}" /compile:"{win_mq5}" /log'
+            f'timeout 30 wine "{win_editor}" /portable /compile:"{win_mq5}" /log'
         ],
+        capture_output=True,
+        text=True,
         check=False,
     )
     if not os.path.isfile(dst_ex5):
-        raise HTTPException(status_code=500, detail="Failed to compile BridgeEA.mq5 into BridgeEA.ex5")
+        log_path = os.path.join(experts_dir, "BridgeEA.log")
+        log_txt = ""
+        if os.path.isfile(log_path):
+            with open(log_path, "rb") as lf:
+                log_txt = lf.read().decode("utf-16-le", errors="ignore")[-1500:]
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to compile BridgeEA.mq5 into BridgeEA.ex5 | rc={res.returncode} | log={log_txt} | err={res.stderr[-400:]}",
+        )
 
 
 class ConnectReq(BaseModel):
