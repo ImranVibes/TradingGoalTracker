@@ -210,11 +210,12 @@ def debug_info():
     ps_out = subprocess.getoutput("ps aux | grep -i -E 'terminal64|wine|MetaEditor|fpmarkets' | head -n 25")
     xwin = subprocess.getoutput("DISPLAY=:1 xwininfo -root -tree 2>&1 | grep '\"' | tail -n 20")
     snap = read_snapshot(max_age_sec=3600.0)
+    bridge_ls = subprocess.getoutput(f"ls -la '{COMMON_BRIDGE_DIR}' 2>&1")
     mt5_logs = subprocess.getoutput(
-        "python3 -c \"import glob; files=sorted(glob.glob('/config/.wine/drive_c/Program Files*/**/[lL]ogs/*.log', recursive=True) + glob.glob('/config/.wine/drive_c/users/abc/AppData/Roaming/MetaQuotes/**/*.[lL][oO][gG]', recursive=True)); "
+        "python3 -c \"import glob; files=sorted(glob.glob('/config/.wine/drive_c/Program Files/FP Markets MetaTrader 5/**/[lL]ogs/*.log', recursive=True)); "
         "print('\\n---\\n'.join(f + ':\\n' + open(f,'rb').read().decode('utf-16-le', errors='ignore')[-2000:] for f in files[-4:]))\" 2>&1"
     )
-    return {"ps": ps_out, "xwin": xwin, "snap": snap, "mt5_logs": mt5_logs}
+    return {"ps": ps_out, "xwin": xwin, "snap": snap, "bridge_ls": bridge_ls, "mt5_logs": mt5_logs}
 
 
 @app.post("/connect")
@@ -263,7 +264,7 @@ def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)
             f"Account={int(req.login)}\n"
             f"[StartUp]\n"
             f"Expert=BridgeEA\n"
-            f"Symbol=EURUSD\n"
+            f"Symbol={req.symbol.strip() if req.symbol else 'XAUUSD'}\n"
             f"Period=M1\n"
         )
 
