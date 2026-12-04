@@ -168,15 +168,16 @@ def debug_info():
 
 @app.get("/test-mt5")
 def test_mt5():
-    subprocess.run(["pkill", "-9", "-f", "terminal64.exe"], check=False)
-    time.sleep(0.5)
-    out = subprocess.getoutput(
-        "su -s /bin/bash abc -c 'WINEPREFIX=/config/.wine DISPLAY=:1 "
-        "WINEDEBUG=+msgbox,+dialog,fixme+ntdll WINEDLLOVERRIDES=\"mscoree,mshtml=\" "
-        "timeout 5 wine \"C:\\Program Files\\MetaTrader 5\\terminal64.exe\"' 2>&1 | tail -n 60"
+    mt5, conn = get_mt5(reconnect=True)
+    ok = mt5.initialize(timeout=15000)
+    err = mt5.last_error() if not ok else None
+    info = str(mt5.terminal_info()) if ok else None
+    wins = subprocess.getoutput("DISPLAY=:1 xwininfo -root -tree 2>&1 | grep '\"' | head -n 40")
+    logs = subprocess.getoutput(
+        "python3 -c \"import glob; files=sorted(glob.glob('/config/.wine/drive_c/Program Files/MetaTrader 5/**/*.[lL][oO][gG]', recursive=True) + glob.glob('/config/.wine/drive_c/users/abc/AppData/Roaming/MetaQuotes/**/*.[lL][oO][gG]', recursive=True)); "
+        "print('\\n---\\n'.join(f + ':\\n' + open(f,'rb').read().decode('utf-16-le', errors='ignore')[-1500:] for f in files[-3:]))\" 2>&1"
     )
-    xwin = subprocess.getoutput("DISPLAY=:1 xwininfo -root -tree 2>&1 | head -n 30")
-    return {"out": out, "xwin": xwin}
+    return {"ok": ok, "err": str(err), "info": info, "wins": wins, "logs": logs}
 
 
 @app.post("/connect")
