@@ -171,7 +171,7 @@ def test_mt5():
         "su -s /bin/bash abc -c 'WINEPREFIX=/config/.wine DISPLAY=:1 "
         "WINEDEBUG=+relay,+msgbox WINEDLLOVERRIDES=\"mscoree,mshtml=\" "
         "timeout 5 wine \"C:\\Program Files\\MetaTrader 5\\terminal64.exe\"' 2>&1 "
-        "| grep -i -E 'MessageBox|NtRaiseHardError|DialogBox|Fatal|debugger|cannot|error' | head -n 50"
+        "| grep -i -E 'MessageBox|NtRaiseHardError|DialogBox|Fatal|debugger' | head -n 50"
     )
     return {"out": out}
 
