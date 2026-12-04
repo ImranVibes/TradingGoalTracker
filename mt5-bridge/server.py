@@ -165,15 +165,13 @@ def debug_info():
 
 @app.get("/test-mt5")
 def test_mt5():
-    subprocess.run(["pkill", "-9", "-f", "terminal64.exe"], check=False)
-    time.sleep(0.5)
     out = subprocess.getoutput(
-        "su -s /bin/bash abc -c 'WINEPREFIX=/config/.wine DISPLAY=:1 "
-        "WINEDEBUG=+msgbox,+dialog,fixme+ntdll WINEDLLOVERRIDES=\"mscoree,mshtml=\" "
-        "timeout 5 wine \"C:\\Program Files\\MetaTrader 5\\terminal64.exe\"' 2>&1 | tail -n 60"
+        "mkdir -pm755 /etc/apt/keyrings && "
+        "curl -fsSL https://dl.winehq.org/wine-builds/winehq.key -o /etc/apt/keyrings/winehq-archive.key && "
+        "apt-get update -qq >/dev/null 2>&1 && "
+        "apt-cache madison winehq-stable winehq-staging winehq-devel | head -n 40"
     )
-    info = subprocess.getoutput("uname -a; cat /Metatrader/start.sh 2>/dev/null || ls -la /")
-    return {"out": out, "info": info}
+    return {"out": out}
 
 
 @app.post("/connect")
