@@ -2,9 +2,17 @@ FROM gmag11/metatrader5_vnc:latest
 
 USER root
 
-# Pre-install mt5linux==0.1.9 (no-deps for Python 3.11) + FastAPI bridge deps
+# Pre-install mt5linux==0.1.9 (no-deps) + FastAPI bridge deps for Linux Python
 RUN pip3 install --no-cache-dir --break-system-packages --no-deps "mt5linux==0.1.9" && \
     pip3 install --no-cache-dir --break-system-packages rpyc numpy fastapi uvicorn pydantic
+
+# Pre-download 64-bit Windows embeddable Python 3.11.9 + get-pip.py (for modern 64-bit MetaTrader5 wheel)
+RUN mkdir -p /opt/winpy64 && \
+    curl -fsSL https://www.python.org/ftp/python/3.11.9/python-3.11.9-embed-amd64.zip -o /tmp/winpy64.zip && \
+    unzip -q /tmp/winpy64.zip -d /opt/winpy64 && \
+    rm -f /tmp/winpy64.zip && \
+    sed -i 's/^#import site/import site/' /opt/winpy64/python311._pth && \
+    curl -fsSL https://bootstrap.pypa.io/get-pip.py -o /opt/winpy64/get-pip.py
 
 WORKDIR /app
 COPY server.py /app/server.py

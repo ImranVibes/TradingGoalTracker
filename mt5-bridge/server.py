@@ -14,7 +14,7 @@ app = FastAPI(title="MT5 Headless Bridge", version="2.0.0")
 
 BRIDGE_TOKEN = os.environ.get("MT5_BRIDGE_TOKEN", "").strip()
 MT5_HOST = os.environ.get("MT5_HOST", "127.0.0.1").strip()
-MT5_PORT = int(os.environ.get("MT5_PORT", "8001"))
+MT5_PORT = int(os.environ.get("MT5_PORT", "8002"))
 
 _mt5_client: Optional[MetaTrader5] = None
 
@@ -26,35 +26,8 @@ STATE = {
 }
 
 
-_numpy_checked = False
-
-
-def ensure_wine_numpy_lt2():
-    global _numpy_checked
-    if _numpy_checked:
-        return
-    conn = rpyc.classic.connect(MT5_HOST, MT5_PORT)
-    try:
-        ver = str(conn.modules.numpy.__version__)
-        if int(ver.split(".")[0]) >= 2:
-            print(f"[mt5-bridge] Downgrading Wine numpy {ver} -> 1.26.4 via RPyC...", flush=True)
-            conn.modules.subprocess.check_call([
-                conn.modules.sys.executable,
-                "-m",
-                "pip",
-                "install",
-                "--no-cache-dir",
-                "--force-reinstall",
-                "numpy==1.26.4",
-            ])
-        _numpy_checked = True
-    finally:
-        conn.close()
-
-
 def get_mt5(reconnect: bool = False) -> MetaTrader5:
     global _mt5_client
-    ensure_wine_numpy_lt2()
     if reconnect or _mt5_client is None:
         _mt5_client = MetaTrader5(host=MT5_HOST, port=MT5_PORT)
     return _mt5_client
@@ -179,7 +152,8 @@ def health():
 def debug_info():
     ps_out = subprocess.getoutput("ps aux | grep -i -E 'terminal64|wine|python|rpyc' | head -n 25")
     ls_out = subprocess.getoutput("ls -la '/config/.wine/drive_c/Program Files/MetaTrader 5' 2>&1")
-    return {"ps": ps_out, "ls": ls_out}
+    winpy_log = subprocess.getoutput("tail -n 30 /tmp/winpy64.log 2>&1")
+    return {"ps": ps_out, "ls": ls_out, "winpy64_log": winpy_log}
 
 
 @app.post("/connect")

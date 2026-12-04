@@ -1,28 +1,27 @@
 #!/bin/bash
 set -e
 
-# Ensure mt5linux 0.1.9 stays pinned and Wine Python uses numpy<2 (required by MetaTrader5 C extension)
+# Wait for gmag11/metatrader5_vnc to finish installing MT5, then launch 64-bit Wine Python RPyC on port 8002
 (
-  for i in $(seq 1 60); do
-    if [ -f /config/.local/lib/python3.11/site-packages/mt5linux/metatrader5.py ]; then
-      if grep -q "code = f'mt5.copy_rates_from" /config/.local/lib/python3.11/site-packages/mt5linux/metatrader5.py 2>/dev/null; then
-        echo "[mt5-bridge] Downgrading broken mt5linux 1.1.1 -> 0.1.9 in /config/.local..."
-        pip3 install --no-cache-dir --break-system-packages --no-deps --force-reinstall "mt5linux==0.1.9" || true
-      fi
-    fi
-
-    WINE_PY="/config/.wine/drive_c/Program Files (x86)/Python39-32/python.exe"
-    if [ -f "$WINE_PY" ] && [ -d "/config/.wine/drive_c/Program Files (x86)/Python39-32/lib/site-packages/MetaTrader5" ]; then
-      if WINEPREFIX=/config/.wine wine "$WINE_PY" -c "import numpy; assert int(numpy.__version__.split('.')[0]) < 2" 2>/dev/null; then
-        echo "[mt5-bridge] Wine Python numpy<2 OK."
-      else
-        echo "[mt5-bridge] Pinning Wine Python numpy==1.26.4 for MetaTrader5..."
-        WINEPREFIX=/config/.wine wine "$WINE_PY" -m pip install --no-cache-dir --force-reinstall "numpy==1.26.4" || true
-      fi
+  for i in $(seq 1 90); do
+    if [ -f "/config/.wine/drive_c/Program Files/MetaTrader 5/terminal64.exe" ] && pgrep -u abc terminal64.exe >/dev/null 2>&1; then
       break
     fi
     sleep 3
   done
+
+  echo "[mt5-bridge] Setting up 64-bit Wine Python 3.11 + MetaTrader5..."
+  su -s /bin/bash abc -c '
+    export WINEPREFIX=/config/.wine WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
+    if [ ! -d "/config/.wine/drive_c/Python311/Lib/site-packages/MetaTrader5" ]; then
+      mkdir -p /config/.wine/drive_c/Python311
+      cp -r /opt/winpy64/* /config/.wine/drive_c/Python311/
+      wine "C:\Python311\python.exe" "C:\Python311\get-pip.py" --no-warn-script-location
+      wine "C:\Python311\python.exe" -m pip install --no-cache-dir "numpy==1.26.4" MetaTrader5 rpyc
+    fi
+    echo "[mt5-bridge] Starting 64-bit Wine Python RPyC server on port 8002..."
+    exec wine "C:\Python311\python.exe" -m rpyc.utils.classic_server --host 0.0.0.0 --port 8002
+  ' >> /tmp/winpy64.log 2>&1
 ) &
 
 echo "[mt5-bridge] Starting FastAPI MT5 bridge on port 8000..."
