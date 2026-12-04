@@ -34,7 +34,7 @@ def get_mt5(reconnect: bool = False):
             except Exception:
                 pass
         _rpyc_conn = rpyc.classic.connect(MT5_HOST, MT5_PORT)
-        _rpyc_conn._config["sync_request_timeout"] = 30
+        _rpyc_conn._config["sync_request_timeout"] = 60
     return _rpyc_conn.modules.MetaTrader5, _rpyc_conn
 
 
@@ -159,7 +159,7 @@ def debug_info():
     ps_out = subprocess.getoutput("ps aux | grep -i -E 'terminal64|wine|python|rpyc' | head -n 25")
     xwin = subprocess.getoutput("DISPLAY=:1 xwininfo -root -tree 2>&1 | head -n 30")
     winpy_log = subprocess.getoutput("tail -n 20 /tmp/winpy64.log 2>&1")
-    mt5_logs = subprocess.getoutput("find /config/.wine -iname '*.log' -exec tail -n 15 {} + 2>&1 | tail -n 30")
+    mt5_logs = subprocess.getoutput("find '/config/.wine/drive_c/Program Files/MetaTrader 5' /config/.wine/drive_c/users/abc/AppData/Roaming/MetaQuotes -iname '*.log' -exec tail -n 20 {} + 2>&1 | tail -n 40")
     return {"ps": ps_out, "xwin": xwin, "winpy64_log": winpy_log, "mt5_logs": mt5_logs}
 
 
@@ -199,18 +199,18 @@ def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)
                 [
                     "su", "-s", "/bin/bash", "abc", "-c",
                     'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" '
-                    'wine "C:\\Program Files\\MetaTrader 5\\terminal64.exe" /config:C:\\mt5_autologin.ini'
+                    'wine "C:\\Program Files\\MetaTrader 5\\terminal64.exe" "/config:C:\\\\mt5_autologin.ini"'
                 ],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-            time.sleep(8.0)
+            time.sleep(15.0)
 
         mt5, conn = get_mt5(reconnect=True)
         mt5_path = r"C:\Program Files\MetaTrader 5\terminal64.exe"
-        ok = mt5.initialize(path=mt5_path, login=int(req.login), password=req.password, server=req.server, timeout=15000)
+        ok = mt5.initialize(path=mt5_path, login=int(req.login), password=req.password, server=req.server, timeout=30000)
         if not ok:
-            ok = mt5.initialize(timeout=15000)
+            ok = mt5.initialize(timeout=30000)
         if not ok:
             err = mt5.last_error()
             raise HTTPException(status_code=503, detail=f"MT5 initialize failed: {err}")
