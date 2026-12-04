@@ -184,37 +184,42 @@ def test_mt5():
 def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
     try:
-        # Write headless MT5 auto-login config so terminal64.exe bypasses the first-run wizard
-        ini_path = "/config/.wine/drive_c/mt5_autologin.ini"
-        if os.path.isdir("/config/.wine/drive_c"):
-            with open(ini_path, "w", encoding="utf-8") as f:
-                f.write(
-                    f"[Common]\n"
-                    f"Login={int(req.login)}\n"
-                    f"Password={req.password}\n"
-                    f"Server={req.server}\n"
-                    f"KeepPrivate=1\n"
-                    f"NewsEnable=0\n"
-                )
-            # Restart terminal64.exe with /config:C:\mt5_autologin.ini so it logs in headlessly
-            subprocess.run(["pkill", "-9", "-u", "abc", "-f", "terminal64.exe"], check=False)
-            time.sleep(1.5)
-            subprocess.Popen(
-                [
-                    "su", "-s", "/bin/bash", "abc", "-c",
-                    'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" '
-                    'wine "C:\\Program Files\\MetaTrader 5\\terminal64.exe" "/config:C:\\\\mt5_autologin.ini"'
-                ],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            time.sleep(15.0)
-
         mt5, conn = get_mt5(reconnect=True)
         mt5_path = r"C:\Program Files\MetaTrader 5\terminal64.exe"
-        ok = mt5.initialize(path=mt5_path, login=int(req.login), password=req.password, server=req.server, timeout=30000)
+
+        # Fast path: try connecting to already-running terminal64.exe first
+        ok = mt5.initialize(path=mt5_path, login=int(req.login), password=req.password, server=req.server, timeout=25000)
+
         if not ok:
-            ok = mt5.initialize(timeout=30000)
+            # Write headless MT5 auto-login config so terminal64.exe bypasses the first-run wizard
+            ini_path = "/config/.wine/drive_c/mt5_autologin.ini"
+            if os.path.isdir("/config/.wine/drive_c"):
+                with open(ini_path, "w", encoding="utf-8") as f:
+                    f.write(
+                        f"[Common]\n"
+                        f"Login={int(req.login)}\n"
+                        f"Password={req.password}\n"
+                        f"Server={req.server}\n"
+                        f"KeepPrivate=1\n"
+                        f"NewsEnable=0\n"
+                        f"LiveUpdate=0\n"
+                    )
+                subprocess.run(["pkill", "-9", "-u", "abc", "-f", "terminal64.exe"], check=False)
+                time.sleep(1.5)
+                subprocess.Popen(
+                    [
+                        "su", "-s", "/bin/bash", "abc", "-c",
+                        'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" '
+                        'wine "C:\\Program Files\\MetaTrader 5\\terminal64.exe" "/config:C:\\\\mt5_autologin.ini"'
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                time.sleep(20.0)
+
+            ok = mt5.initialize(path=mt5_path, login=int(req.login), password=req.password, server=req.server, timeout=30000)
+            if not ok:
+                ok = mt5.initialize(timeout=30000)
         if not ok:
             err = mt5.last_error()
             raise HTTPException(status_code=503, detail=f"MT5 initialize failed: {err}")
