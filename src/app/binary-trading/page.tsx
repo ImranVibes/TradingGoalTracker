@@ -38,12 +38,13 @@ import type {
   BinaryStrategyId,
   BinaryTimeframe,
 } from "@/lib/binaryStrategy";
-import type {
-  BinaryAccountMetrics,
-  BinaryAccountProfile,
-  BinaryClosedTrade,
-  BinaryOpenContract,
-  StrategyPerformanceRow,
+import {
+  simulateWhatIfMartingale,
+  type BinaryAccountMetrics,
+  type BinaryAccountProfile,
+  type BinaryClosedTrade,
+  type BinaryOpenContract,
+  type StrategyPerformanceRow,
 } from "@/lib/binaryDemoMath";
 import type {
   AiCoreState,
@@ -131,6 +132,8 @@ export default function BinaryTradingPage() {
   const [virtualCapIn, setVirtualCapIn] = useState(0);
   const [localInitBalIn, setLocalInitBalIn] = useState(100);
   const [editingLocalBal, setEditingLocalBal] = useState(false);
+  const [whatIfMult, setWhatIfMult] = useState(2.1);
+  const [whatIfSteps, setWhatIfSteps] = useState(3);
   const [execModeIn, setExecModeIn] = useState<BinaryExecutionMode>("OR_MODE");
   const [stakeModeIn, setStakeModeIn] = useState<"FIXED" | "RISK_PCT">("FIXED");
   const [stakeUsdIn, setStakeUsdIn] = useState(1.0);
@@ -895,7 +898,18 @@ export default function BinaryTradingPage() {
                                   >
                                     {c.direction}
                                   </span>
-                                  <span className="font-bold text-white">{c.symbol}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setActiveTab("radar");
+                                      void handleFocusChart(c.symbol, (c.timeframe as BinaryTimeframe) || "1m");
+                                      window.scrollTo({ top: 0, behavior: "smooth" });
+                                    }}
+                                    className="font-bold text-white hover:text-[#00F0FF] underline underline-offset-2 decoration-cyan-500/40 cursor-pointer"
+                                    title={`Open ${c.symbol} chart`}
+                                  >
+                                    {c.symbol}
+                                  </button>
                                   <span className="text-slate-400">{c.durationMinutes}m</span>
                                 </div>
                                 <span className="font-mono tabular-nums text-sm font-bold text-[#00F0FF]">
@@ -1479,71 +1493,180 @@ export default function BinaryTradingPage() {
             </form>
           )}
 
-          {/* TAB 5: TRADE HISTORY */}
-          {activeTab === "history" && (
-            <div className="bg-[#0D111A] border border-[rgba(56,189,248,0.14)] rounded-2xl p-5 overflow-x-auto">
-              {closedTrades.length === 0 ? (
-                <div className="text-center py-10 text-xs text-slate-400">
-                  No settled binary contracts yet.
+          {/* TAB 5: TRADE HISTORY + WHAT-IF MTG SHADOW SIMULATOR */}
+          {activeTab === "history" && (() => {
+            const mtgSim = simulateWhatIfMartingale(closedTrades, {
+              baseStakeUsd: config?.stakeUsd || 1,
+              multiplier: whatIfMult,
+              maxSteps: whatIfSteps,
+              scope: config?.martingaleScope || "GLOBAL",
+              maxSingleStakeUsd: config?.maxSingleStakeUsd || 25,
+            });
+            return (
+              <div className="space-y-4">
+                {/* What-If Martingale Shadow Simulator */}
+                <div className="bg-[#0D111A] border border-amber-500/25 rounded-2xl p-4 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                        What-If Martingale (MTG) Shadow Simulator
+                      </h4>
+                      <p className="text-[11px] text-slate-400">
+                        Preview what your PnL would be if Martingale were ON (even while MTG is disabled on your bot).
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-3 text-xs">
+                      <span className="flex items-center gap-1.5 text-slate-300">
+                        Mult:
+                        <NumericInput
+                          min={1.1}
+                          max={5}
+                          value={whatIfMult}
+                          onChangeValue={setWhatIfMult}
+                          className="w-14 bg-[#07090E] border border-white/15 rounded-lg px-2 py-1 font-mono text-white text-center"
+                        />
+                      </span>
+                      <span className="flex items-center gap-1.5 text-slate-300">
+                        Steps:
+                        <NumericInput
+                          min={1}
+                          max={5}
+                          allowDecimal={false}
+                          value={whatIfSteps}
+                          onChangeValue={setWhatIfSteps}
+                          className="w-12 bg-[#07090E] border border-white/15 rounded-lg px-2 py-1 font-mono text-white text-center"
+                        />
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono tabular-nums">
+                    <div className="bg-[#07090E] border border-white/10 rounded-xl p-2.5">
+                      <div className="text-[10px] text-slate-400">Actual PnL</div>
+                      <div className={`text-sm font-bold ${mtgSim.actualTotalPnl >= 0 ? "text-[#10B981]" : "text-[#EF4444]"}`}>
+                        {mtgSim.actualTotalPnl >= 0 ? "+" : ""}${mtgSim.actualTotalPnl.toFixed(2)}
+                      </div>
+                    </div>
+                    <div className="bg-[#07090E] border border-amber-500/20 rounded-xl p-2.5">
+                      <div className="text-[10px] text-amber-300">With MTG PnL</div>
+                      <div className={`text-sm font-bold ${mtgSim.mtgTotalPnl >= 0 ? "text-[#10B981]" : "text-[#EF4444]"}`}>
+                        {mtgSim.mtgTotalPnl >= 0 ? "+" : ""}${mtgSim.mtgTotalPnl.toFixed(2)}
+                      </div>
+                    </div>
+                    <div className="bg-[#07090E] border border-white/10 rounded-xl p-2.5">
+                      <div className="text-[10px] text-slate-400">MTG Difference</div>
+                      <div className={`text-sm font-bold ${mtgSim.pnlDelta >= 0 ? "text-[#00F0FF]" : "text-[#EF4444]"}`}>
+                        {mtgSim.pnlDelta >= 0 ? "+" : ""}${mtgSim.pnlDelta.toFixed(2)}
+                      </div>
+                    </div>
+                    <div className="bg-[#07090E] border border-white/10 rounded-xl p-2.5">
+                      <div className="text-[10px] text-slate-400">Peak MTG Stake / Step</div>
+                      <div className="text-sm font-bold text-white">
+                        ${mtgSim.peakMtgStake.toFixed(2)} (Step {mtgSim.maxStepReached})
+                      </div>
+                    </div>
+                  </div>
                 </div>
-              ) : (
-                <table className="w-full text-left text-xs">
-                  <thead>
-                    <tr className="text-slate-400 border-b border-white/10">
-                      <th className="pb-2.5">Time</th>
-                      <th className="pb-2.5">Symbol</th>
-                      <th className="pb-2.5">TF</th>
-                      <th className="pb-2.5">Side</th>
-                      <th className="pb-2.5">Entry → Exit</th>
-                      <th className="pb-2.5">Stake</th>
-                      <th className="pb-2.5">Strategy</th>
-                      <th className="pb-2.5 text-right">Result / PnL</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-white/5 font-mono tabular-nums">
-                    {closedTrades.map((t) => (
-                      <tr key={t.id} className="hover:bg-white/[0.02]">
-                        <td className="py-2.5 text-slate-400">
-                          {new Date(t.settledTime).toLocaleTimeString()}
-                        </td>
-                        <td className="py-2.5 font-bold text-white">{t.symbol}</td>
-                        <td className="py-2.5 text-slate-300">{t.timeframe || "1m"}</td>
-                        <td className="py-2.5">
-                          <span
-                            className={`px-2 py-0.5 rounded font-bold text-[10px] ${
-                              t.direction === "CALL"
-                                ? "bg-emerald-500/20 text-[#10B981]"
-                                : "bg-rose-500/20 text-[#EF4444]"
-                            }`}
-                          >
-                            {t.direction}
-                          </span>
-                        </td>
-                        <td className="py-2.5 text-slate-300">
-                          {t.entrySpot.toFixed(4)} → {t.exitSpot.toFixed(4)}
-                        </td>
-                        <td className="py-2.5 text-slate-300">${t.stakeUsd.toFixed(2)}</td>
-                        <td className="py-2.5 font-sans text-slate-300">{t.strategy}</td>
-                        <td className="py-2.5 text-right font-bold">
-                          <span
-                            className={
-                              t.result === "WIN"
-                                ? "text-[#10B981]"
-                                : t.result === "LOSS"
-                                ? "text-[#EF4444]"
-                                : "text-slate-300"
-                            }
-                          >
-                            {t.result} ({t.netPnlUsd >= 0 ? "+" : ""}${t.netPnlUsd.toFixed(2)})
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          )}
+
+                {/* Trade History Table */}
+                <div className="bg-[#0D111A] border border-[rgba(56,189,248,0.14)] rounded-2xl p-5 overflow-x-auto">
+                  {closedTrades.length === 0 ? (
+                    <div className="text-center py-10 text-xs text-slate-400">
+                      No settled binary contracts yet.
+                    </div>
+                  ) : (
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="text-slate-400 border-b border-white/10">
+                          <th className="pb-2.5">Time</th>
+                          <th className="pb-2.5">Symbol</th>
+                          <th className="pb-2.5">TF</th>
+                          <th className="pb-2.5">Side</th>
+                          <th className="pb-2.5">Entry → Exit</th>
+                          <th className="pb-2.5">Actual Stake / PnL</th>
+                          <th className="pb-2.5 text-amber-300">With MTG (Step · Stake · PnL)</th>
+                          <th className="pb-2.5">Strategy</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/5 font-mono tabular-nums">
+                        {closedTrades.map((t) => {
+                          const sim = mtgSim.byTradeId[t.id];
+                          return (
+                            <tr key={t.id} className="hover:bg-white/[0.02]">
+                              <td className="py-2.5 text-slate-400">
+                                {new Date(t.settledTime).toLocaleTimeString()}
+                              </td>
+                              <td className="py-2.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setActiveTab("radar");
+                                    void handleFocusChart(t.symbol, (t.timeframe as BinaryTimeframe) || "1m");
+                                    window.scrollTo({ top: 0, behavior: "smooth" });
+                                  }}
+                                  className="font-bold text-white hover:text-[#00F0FF] underline underline-offset-2 decoration-cyan-500/40 cursor-pointer"
+                                  title={`Open ${t.symbol} chart`}
+                                >
+                                  {t.symbol}
+                                </button>
+                              </td>
+                              <td className="py-2.5 text-slate-300">{t.timeframe || "1m"}</td>
+                              <td className="py-2.5">
+                                <span
+                                  className={`px-2 py-0.5 rounded font-bold text-[10px] ${
+                                    t.direction === "CALL"
+                                      ? "bg-emerald-500/20 text-[#10B981]"
+                                      : "bg-rose-500/20 text-[#EF4444]"
+                                  }`}
+                                >
+                                  {t.direction}
+                                </span>
+                              </td>
+                              <td className="py-2.5 text-slate-300">
+                                {t.entrySpot.toFixed(4)} → {t.exitSpot.toFixed(4)}
+                              </td>
+                              <td className="py-2.5">
+                                <span className="text-slate-400 mr-1.5">${t.stakeUsd.toFixed(2)}</span>
+                                <span
+                                  className={`font-bold ${
+                                    t.result === "WIN"
+                                      ? "text-[#10B981]"
+                                      : t.result === "LOSS"
+                                      ? "text-[#EF4444]"
+                                      : "text-slate-300"
+                                  }`}
+                                >
+                                  {t.result} ({t.netPnlUsd >= 0 ? "+" : ""}${t.netPnlUsd.toFixed(2)})
+                                </span>
+                              </td>
+                              <td className="py-2.5">
+                                {sim && (
+                                  <span className="inline-flex items-center gap-1.5">
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[10px]">
+                                      S{sim.mtgStep}
+                                    </span>
+                                    <span className="text-slate-300">${sim.mtgStakeUsd.toFixed(2)}</span>
+                                    <span
+                                      className={`font-bold ${
+                                        sim.mtgNetPnlUsd >= 0 ? "text-[#10B981]" : "text-[#EF4444]"
+                                      }`}
+                                    >
+                                      ({sim.mtgNetPnlUsd >= 0 ? "+" : ""}${sim.mtgNetPnlUsd.toFixed(2)})
+                                    </span>
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-2.5 font-sans text-slate-300">{t.strategy}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
         </main>
 
       {/* Multi-Market & Timeframe Matrix Modal */}

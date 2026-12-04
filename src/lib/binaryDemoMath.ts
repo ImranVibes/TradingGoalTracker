@@ -332,3 +332,86 @@ export function computeStrategyAnalytics(
     };
   });
 }
+
+export interface WhatIfMtgTradeInfo {
+  mtgStep: number;
+  mtgStakeUsd: number;
+  mtgNetPnlUsd: number;
+}
+
+export interface WhatIfMtgSummary {
+  actualTotalPnl: number;
+  mtgTotalPnl: number;
+  pnlDelta: number;
+  peakMtgStake: number;
+  maxStepReached: number;
+  byTradeId: Record<string, WhatIfMtgTradeInfo>;
+}
+
+export function simulateWhatIfMartingale(
+  closedTrades: BinaryClosedTrade[],
+  options: {
+    baseStakeUsd: number;
+    multiplier: number;
+    maxSteps: number;
+    scope: "GLOBAL" | "PER_SYMBOL";
+    maxSingleStakeUsd: number;
+  }
+): WhatIfMtgSummary {
+  const chronological = [...closedTrades].sort((a, b) => a.settledTime - b.settledTime);
+  const base = Math.max(0.35, options.baseStakeUsd || 1);
+  const mult = Math.max(1.1, options.multiplier || 2.1);
+  const maxSteps = Math.max(1, Math.round(options.maxSteps || 3));
+  const cap = Math.max(0.35, options.maxSingleStakeUsd || 25);
+
+  let globalStep = 0;
+  const symbolSteps: Record<string, number> = {};
+  let actualTotalPnl = 0;
+  let mtgTotalPnl = 0;
+  let peakMtgStake = 0;
+  let maxStepReached = 0;
+  const byTradeId: Record<string, WhatIfMtgTradeInfo> = {};
+
+  for (const t of chronological) {
+    const step = options.scope === "PER_SYMBOL" ? symbolSteps[t.symbol] || 0 : globalStep;
+    const rawStake = step > 0 ? base * Math.pow(mult, step) : base;
+    const mtgStakeUsd = Math.min(cap, Number(rawStake.toFixed(2)));
+    const payoutFrac = (t.payoutPct || 85) / 100;
+
+    let mtgNetPnlUsd = 0;
+    if (t.result === "WIN") {
+      mtgNetPnlUsd = Number((mtgStakeUsd * payoutFrac).toFixed(2));
+    } else if (t.result === "LOSS") {
+      mtgNetPnlUsd = Number((-mtgStakeUsd).toFixed(2));
+    }
+
+    actualTotalPnl += t.netPnlUsd;
+    mtgTotalPnl += mtgNetPnlUsd;
+    if (mtgStakeUsd > peakMtgStake) peakMtgStake = mtgStakeUsd;
+    if (step > maxStepReached) maxStepReached = step;
+
+    byTradeId[t.id] = {
+      mtgStep: step,
+      mtgStakeUsd,
+      mtgNetPnlUsd,
+    };
+
+    if (t.result === "WIN") {
+      globalStep = 0;
+      symbolSteps[t.symbol] = 0;
+    } else if (t.result === "LOSS") {
+      globalStep = globalStep + 1 > maxSteps ? 0 : globalStep + 1;
+      const nextSym = (symbolSteps[t.symbol] || 0) + 1;
+      symbolSteps[t.symbol] = nextSym > maxSteps ? 0 : nextSym;
+    }
+  }
+
+  return {
+    actualTotalPnl: Number(actualTotalPnl.toFixed(2)),
+    mtgTotalPnl: Number(mtgTotalPnl.toFixed(2)),
+    pnlDelta: Number((mtgTotalPnl - actualTotalPnl).toFixed(2)),
+    peakMtgStake: Number(peakMtgStake.toFixed(2)),
+    maxStepReached,
+    byTradeId,
+  };
+}

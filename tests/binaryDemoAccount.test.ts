@@ -4,6 +4,7 @@ import {
   computeBinaryAccountMetrics,
   openLocalBinaryContract,
   settleLocalBinaryContracts,
+  simulateWhatIfMartingale,
   type LocalBinaryDemoState,
 } from "../src/lib/binaryDemoMath.ts";
 
@@ -107,5 +108,44 @@ describe("Local Binary Demo Account", () => {
     });
     assert.equal(opened.ok, false);
     assert.equal(state.balance, 50);
+  });
+
+  it("simulates What-If Martingale PnL across LOSS -> WIN sequence", () => {
+    const baseTrade = {
+      accountMode: "LOCAL" as const,
+      symbol: "R_100",
+      direction: "CALL" as const,
+      stakeUsd: 1,
+      payoutPct: 90,
+      entrySpot: 100,
+      exitSpot: 101,
+      durationMinutes: 1,
+      openTime: 1000,
+      expiryTime: 2000,
+      strategy: "LIQUIDITY_SWEEP",
+      confidence: 80,
+      reasons: [],
+    };
+    const trades = [
+      { ...baseTrade, id: "t1", settledTime: 2000, result: "LOSS" as const, netPnlUsd: -1 },
+      { ...baseTrade, id: "t2", settledTime: 3000, result: "WIN" as const, netPnlUsd: 0.9 },
+    ];
+
+    const sim = simulateWhatIfMartingale(trades, {
+      baseStakeUsd: 1,
+      multiplier: 2.2,
+      maxSteps: 3,
+      scope: "GLOBAL",
+      maxSingleStakeUsd: 25,
+    });
+
+    assert.equal(sim.actualTotalPnl, -0.1);
+    assert.equal(sim.byTradeId["t1"].mtgStep, 0);
+    assert.equal(sim.byTradeId["t1"].mtgStakeUsd, 1);
+    assert.equal(sim.byTradeId["t2"].mtgStep, 1);
+    assert.equal(sim.byTradeId["t2"].mtgStakeUsd, 2.2);
+    assert.equal(sim.byTradeId["t2"].mtgNetPnlUsd, 1.98);
+    assert.equal(sim.mtgTotalPnl, 0.98);
+    assert.equal(sim.maxStepReached, 1);
   });
 });
