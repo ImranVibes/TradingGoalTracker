@@ -281,7 +281,7 @@ def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)
         [
             "su", "-s", "/bin/bash", "abc", "-c",
             f'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" '
-            f'wine "{win_term}" "/config:C:\\\\mt5_autologin.ini"'
+            f'wine "{win_term}" /portable "/config:C:\\\\mt5_autologin.ini"'
         ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
