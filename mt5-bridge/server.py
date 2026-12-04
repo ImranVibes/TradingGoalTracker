@@ -56,11 +56,12 @@ def ensure_connected():
         return True
     if STATE["login"] and STATE["password"] and STATE["server"]:
         ok = mt5.initialize(
-            path=MT5_PATH,
+            path=resolve_mt5_path(),
+            portable=True,
             login=int(STATE["login"]),
             password=str(STATE["password"]),
             server=str(STATE["server"]),
-            timeout=30000,
+            timeout=25000,
         )
         return bool(ok)
     return False
@@ -154,14 +155,18 @@ def health():
 @app.post("/connect")
 def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
+    mt5_exe = resolve_mt5_path()
+    print(f"[mt5-bridge] /connect starting: login={req.login} server={req.server} path={mt5_exe}", flush=True)
     mt5.shutdown()
     ok = mt5.initialize(
-        path=resolve_mt5_path(),
+        path=mt5_exe,
+        portable=True,
         login=int(req.login),
         password=req.password,
         server=req.server,
-        timeout=45000,
+        timeout=25000,
     )
+    print(f"[mt5-bridge] /connect mt5.initialize returned ok={ok}", flush=True)
     if not ok:
         err = mt5.last_error()
         print(f"[mt5-bridge] /connect failed for login={req.login} server={req.server}: {err}", flush=True)

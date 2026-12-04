@@ -26,8 +26,7 @@ find_mt5_exe() {
   fi
 
   if [ -n "$MT5_EXE" ]; then
-    echo "[mt5-bridge] Launching $MT5_EXE..."
-    wine "$MT5_EXE" /portable &
+    echo "[mt5-bridge] MT5 terminal ready at: $MT5_EXE (will be managed by Python MetaTrader5.initialize)"
   else
     echo "[mt5-bridge] ERROR: terminal64.exe not found after installer."
   fi
