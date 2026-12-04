@@ -313,7 +313,9 @@ async function getDerivOtpWsUrl(
   const otp = otpJson?.otp || otpJson?.data?.otp;
   const wsUrl =
     otpJson?.url ||
+    otpJson?.data?.url ||
     otpJson?.ws_url ||
+    otpJson?.data?.ws_url ||
     `wss://api.derivws.com/trading/v1/options/ws/${isVirtual ? "demo" : "real"}?otp=${encodeURIComponent(otp)}`;
 
   return {
@@ -562,35 +564,82 @@ export async function buyDerivContract(
     symbol: params.symbol,
   };
 
-  let auth: any = otpAccount;
-  let proposal: any;
+  // Run authorize (if legacy), proposal, and buy on ONE single WebSocket connection
+  // so single-use OTP URLs are never consumed before the buy step.
+  const wsUrl = overrideUrl || `${DERIV_WS_BASE}?app_id=${encodeURIComponent(sanitizeAppId(appId))}`;
+  const { auth, proposal, b } = await new Promise<{ auth: any; proposal: any; b: any }>((resolve, reject) => {
+    const ws = new WebSocket(wsUrl, { perMessageDeflate: false });
+    let settled = false;
+    let step: "AUTH" | "PROPOSAL" | "BUY" = overrideUrl ? "PROPOSAL" : "AUTH";
+    let authData: any = otpAccount;
+    let proposalData: any = null;
 
-  if (overrideUrl) {
-    const [propRes] = await derivAuthRpc<any>(appId, [proposalReq], 15000, overrideUrl);
-    proposal = propRes?.proposal;
-  } else {
-    const [authRes, propRes] = await derivAuthRpc<any>(appId, [{ authorize: token }, proposalReq]);
-    auth = authRes?.authorize;
-    proposal = propRes?.proposal;
-  }
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        try { ws.close(); } catch {}
+        reject(new Error("Deriv buy WebSocket timed out"));
+      }
+    }, 15000);
 
-  if (!proposal?.id) {
-    throw new Error("Failed to price Deriv contract");
-  }
+    const finish = (err?: Error, res?: { auth: any; proposal: any; b: any }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { ws.close(); } catch {}
+      if (err) reject(err);
+      else resolve(res!);
+    };
 
-  const buyReq = {
-    buy: proposal.id,
-    price: Number(proposal.ask_price ?? amount) * 1.05,
-  };
+    ws.on("open", () => {
+      if (step === "AUTH") {
+        ws.send(JSON.stringify({ authorize: token, req_id: 1 }));
+      } else {
+        ws.send(JSON.stringify({ ...proposalReq, req_id: 2 }));
+      }
+    });
 
-  let b: any;
-  if (overrideUrl) {
-    const [buyRes] = await derivAuthRpc<any>(appId, [buyReq], 15000, overrideUrl);
-    b = buyRes?.buy;
-  } else {
-    const [, buyRes] = await derivAuthRpc<any>(appId, [{ authorize: token }, buyReq]);
-    b = buyRes?.buy;
-  }
+    ws.on("message", (raw) => {
+      try {
+        const data = JSON.parse(raw.toString());
+        if (data.error) {
+          finish(new Error(data.error.message || `Deriv API error: ${data.error.code || "unknown"}`));
+          return;
+        }
+        if (step === "AUTH") {
+          authData = data.authorize;
+          step = "PROPOSAL";
+          ws.send(JSON.stringify({ ...proposalReq, req_id: 2 }));
+        } else if (step === "PROPOSAL") {
+          proposalData = data.proposal;
+          if (!proposalData?.id) {
+            finish(new Error("Failed to price Deriv contract"));
+            return;
+          }
+          step = "BUY";
+          ws.send(
+            JSON.stringify({
+              buy: proposalData.id,
+              price: Number(proposalData.ask_price ?? amount) * 1.05,
+              req_id: 3,
+            })
+          );
+        } else if (step === "BUY") {
+          finish(undefined, { auth: authData, proposal: proposalData, b: data.buy });
+        }
+      } catch (e: any) {
+        finish(new Error(e?.message || "Failed to parse Deriv buy response"));
+      }
+    });
+
+    ws.on("error", (err) => {
+      finish(new Error(err?.message || "Deriv buy WebSocket error"));
+    });
+
+    ws.on("close", () => {
+      if (!settled) finish(new Error("Deriv buy WebSocket closed unexpectedly"));
+    });
+  });
 
   if (!b?.contract_id) {
     throw new Error("Deriv buy order did not return a contract_id");
