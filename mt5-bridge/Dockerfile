@@ -2,6 +2,18 @@ FROM gmag11/metatrader5_vnc:latest
 
 USER root
 
+# Switch to Wine Staging 11.10 (latest anti-debug/ntdll fixes for 2026 MT5 builds)
+RUN mkdir -pm755 /etc/apt/keyrings && \
+    curl -fsSL https://dl.winehq.org/wine-builds/winehq.key -o /etc/apt/keyrings/winehq-archive.key && \
+    apt-get update && \
+    apt-get remove -y winehq-stable wine-stable wine-stable-amd64 wine-stable-i386 && \
+    apt-get install -y --install-recommends \
+      winehq-staging=11.10~bookworm-1 \
+      wine-staging=11.10~bookworm-1 \
+      wine-staging-amd64=11.10~bookworm-1 \
+      wine-staging-i386=11.10~bookworm-1 && \
+    apt-get clean && rm -rf /var/lib/apt/lists/*
+
 # Pre-install mt5linux==0.1.9 (no-deps) + FastAPI bridge deps for Linux Python
 RUN pip3 install --no-cache-dir --break-system-packages --no-deps "mt5linux==0.1.9" && \
     pip3 install --no-cache-dir --break-system-packages rpyc numpy fastapi uvicorn pydantic
