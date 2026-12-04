@@ -492,6 +492,63 @@ function recordOutcomeStreaks(
   }
 }
 
+export async function fetchSingleChartFast(
+  symbol: string,
+  timeframe: BinaryTimeframe
+): Promise<{ candles: DerivCandle[]; opportunity: RadarOpportunity | null }> {
+  const config = await getBinaryBotConfig();
+  const state = await getBinaryEngineState();
+  const key = `${symbol}:${timeframe}`;
+  const gran = timeframeToGranularitySec(timeframe);
+
+  let candles: DerivCandle[] = [];
+  try {
+    candles = await fetchDerivCandles(config.derivAppId, symbol, gran, 110);
+    if (candles.length > 0) {
+      state.lastCandlesByKey[key] = candles;
+    }
+  } catch {
+    candles = state.lastCandlesByKey[key] || [];
+  }
+
+  let opportunity: RadarOpportunity | null = null;
+  if (candles.length > 0) {
+    const cfg = config.symbolConfigs.find((s) => s.symbol === symbol);
+    const allowedStrats = (cfg?.enabledStrategies || ALL_STRAT_IDS).filter(
+      (s) => !config.disabledStrategies.includes(s)
+    );
+    const sig = analyzeBinarySignal(candles, {
+      enabledStrategies: allowedStrats,
+      executionMode: config.executionMode,
+      minConfidence: config.minConfidence,
+      timeframe,
+      expiryCandlesOverride: cfg?.expiryCandlesOverride,
+    });
+    opportunity = {
+      key,
+      symbol,
+      timeframe,
+      price: candles[candles.length - 1].close,
+      regime: sig.regime,
+      direction: sig.direction,
+      confidence: sig.confidence,
+      strategyUsed: sig.strategyUsed,
+      agreeingCount: sig.agreeingStrategies.length,
+      payoutPct: getSymbolDefaultPayoutPct(symbol),
+      recommendedExpiryMinutes: sig.recommendedExpiryMinutes,
+      reasons: sig.reasons,
+      updatedAt: Date.now(),
+    };
+    const idx = state.radarOpportunities.findIndex((r) => r.key === key);
+    if (idx >= 0) state.radarOpportunities[idx] = opportunity;
+    else state.radarOpportunities.unshift(opportunity);
+    state.wsLatencyMs = getLastDerivLatencyMs();
+    await saveBinaryEngineState(state);
+  }
+
+  return { candles, opportunity };
+}
+
 export async function runBinaryEngineCycle(
   overrideSymbol?: string,
   overrideTimeframe?: BinaryTimeframe

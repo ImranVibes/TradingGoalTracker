@@ -157,12 +157,13 @@ export default function BinaryTradingPage() {
   }, []);
 
   const fetchStatus = useCallback(
-    async (quiet = false, sym?: string, tf?: BinaryTimeframe) => {
+    async (quiet = false, sym?: string, tf?: BinaryTimeframe, focusOnly = false) => {
       if (!quiet) setRefreshing(true);
       try {
         const params = new URLSearchParams();
         if (sym) params.set("symbol", sym);
         if (tf) params.set("timeframe", tf);
+        if (focusOnly) params.set("focusOnly", "1");
         const qs = params.toString() ? `?${params.toString()}` : "";
         const res = await fetch(`/api/binary/status${qs}`);
         const data = await res.json();
@@ -242,8 +243,9 @@ export default function BinaryTradingPage() {
         showToast("error", data.error || "Update failed");
         return false;
       }
+      if (data.config) setConfig(data.config);
       if (successMsg) showToast("success", successMsg);
-      await fetchStatus(true);
+      void fetchStatus(true);
       return true;
     } catch {
       showToast("error", "Network error updating config");
@@ -285,8 +287,55 @@ export default function BinaryTradingPage() {
   };
 
   const handleFocusChart = async (sym: string, tf: BinaryTimeframe) => {
-    await patchConfig({ activeSymbol: sym, activeTimeframe: tf });
-    await fetchStatus(false, sym, tf);
+    setConfig((prev) => (prev ? { ...prev, activeSymbol: sym, activeTimeframe: tf } : prev));
+    void fetch("/api/binary/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ activeSymbol: sym, activeTimeframe: tf }),
+    });
+    await fetchStatus(false, sym, tf, true);
+  };
+
+  const handleQuickAddMarket = async (sym: string) => {
+    if (!config || !sym) return;
+    if (config.symbolConfigs.some((s) => s.symbol === sym)) {
+      await handleFocusChart(sym, config.activeTimeframe);
+      return;
+    }
+    if (config.symbolConfigs.length >= 25) {
+      showToast("error", "Max 25 markets allowed");
+      return;
+    }
+    const meta = symbols.find((s) => s.symbol === sym);
+    const next = [
+      ...config.symbolConfigs,
+      {
+        symbol: sym,
+        label: meta?.label || sym,
+        timeframes: ["1m", "3m"] as BinaryTimeframe[],
+        enabledStrategies: [
+          "LIQUIDITY_SWEEP",
+          "SQUEEZE_POP",
+          "TRIPLE_EXHAUSTION",
+          "VWAP_EMA_PULLBACK",
+          "FVG_ENGULFING",
+          "MICRO_BOX_RETEST",
+        ] as BinaryStrategyId[],
+      },
+    ];
+    await patchConfig({ symbolConfigs: next, activeSymbol: sym }, `Added ${sym} to scanner`);
+    await fetchStatus(false, sym, config.activeTimeframe, true);
+  };
+
+  const handleQuickRemoveMarket = async (sym: string) => {
+    if (!config) return;
+    if (config.symbolConfigs.length <= 1) {
+      showToast("error", "Keep at least 1 active market");
+      return;
+    }
+    const next = config.symbolConfigs.filter((s) => s.symbol !== sym);
+    const nextActive = config.activeSymbol === sym ? next[0].symbol : config.activeSymbol;
+    await patchConfig({ symbolConfigs: next, activeSymbol: nextActive }, `Removed ${sym}`);
   };
 
   const handleManualTrade = async (direction: "CALL" | "PUT") => {
@@ -671,22 +720,67 @@ export default function BinaryTradingPage() {
                 {/* Left: Chart + Open Contracts */}
                 <div className="xl:col-span-8 space-y-4">
                   <div className="bg-[#0D111A] border border-[rgba(56,189,248,0.14)] rounded-2xl p-4 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-2.5 flex-wrap">
-                        <select
-                          value={config?.activeSymbol || "R_100"}
-                          onChange={(e) =>
-                            handleFocusChart(e.target.value, config?.activeTimeframe || "1m")
-                          }
-                          className="bg-[#07090E] border border-cyan-500/25 rounded-xl px-3 py-1.5 text-xs font-mono font-bold text-white"
-                        >
-                          {(config?.symbolConfigs || []).map((sc) => (
-                            <option key={sc.symbol} value={sc.symbol}>
-                              {sc.symbol} {sc.label ? `(${sc.label})` : ""}
+                    {/* Quick Market Chips + 1-Click Add/Remove */}
+                    <div className="flex flex-wrap items-center gap-1.5 pb-2 border-b border-white/5">
+                      {(config?.symbolConfigs || []).map((sc) => {
+                        const isFocused = sc.symbol === config?.activeSymbol;
+                        return (
+                          <div
+                            key={sc.symbol}
+                            className={`inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-lg text-[11px] font-mono font-bold border transition-all ${
+                              isFocused
+                                ? "bg-[#00F0FF]/15 border-[#00F0FF]/45 text-[#00F0FF]"
+                                : "bg-[#07090E] border-white/10 text-slate-300 hover:border-cyan-500/30"
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleFocusChart(sc.symbol, config?.activeTimeframe || "1m")}
+                            >
+                              {sc.symbol}
+                            </button>
+                            {(config?.symbolConfigs.length || 0) > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => handleQuickRemoveMarket(sc.symbol)}
+                                className="text-slate-500 hover:text-[#EF4444] px-0.5"
+                                title={`Remove ${sc.symbol}`}
+                              >
+                                ×
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+
+                      <select
+                        value=""
+                        onChange={(e) => {
+                          if (e.target.value) handleQuickAddMarket(e.target.value);
+                        }}
+                        className="bg-[#07090E] border border-dashed border-cyan-500/35 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-[#00F0FF] cursor-pointer"
+                      >
+                        <option value="">+ Add Market...</option>
+                        {symbols
+                          .filter((s) => !config?.symbolConfigs.some((sc) => sc.symbol === s.symbol))
+                          .map((s) => (
+                            <option key={s.symbol} value={s.symbol}>
+                              {s.symbol} — {s.label} ({s.category})
                             </option>
                           ))}
-                        </select>
+                      </select>
 
+                      <button
+                        onClick={() => setPickerOpen(true)}
+                        className="ml-auto px-2.5 py-1 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-[11px] font-semibold text-[#00F0FF] flex items-center gap-1"
+                      >
+                        <Sliders className="w-3 h-3" />
+                        Matrix ({config?.symbolConfigs.length ?? 0}/25)
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5 flex-wrap">
                         <div className="flex items-center gap-1 bg-[#07090E] border border-white/10 rounded-xl p-1">
                           {(["1m", "2m", "3m", "5m", "1h"] as const).map((tf) => (
                             <button
@@ -702,14 +796,6 @@ export default function BinaryTradingPage() {
                             </button>
                           ))}
                         </div>
-
-                        <button
-                          onClick={() => setPickerOpen(true)}
-                          className="px-3 py-1.5 rounded-xl bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-xs font-semibold text-[#00F0FF] flex items-center gap-1.5"
-                        >
-                          <Sliders className="w-3.5 h-3.5" />
-                          Configure Markets ({config?.symbolConfigs.length ?? 0}/25)
-                        </button>
                       </div>
 
                       <div className="flex items-center gap-3">
@@ -723,6 +809,46 @@ export default function BinaryTradingPage() {
                         </span>
                       </div>
                     </div>
+
+                    {/* Clear Live Signal Banner */}
+                    {activeOpp && (
+                      <div
+                        className={`px-3.5 py-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${
+                          activeOpp.direction === "CALL"
+                            ? "bg-emerald-500/10 border-emerald-500/35"
+                            : activeOpp.direction === "PUT"
+                            ? "bg-rose-500/10 border-rose-500/35"
+                            : "bg-[#07090E] border-white/10"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <span
+                            className={`px-2.5 py-0.5 rounded-md font-mono font-extrabold text-[11px] ${
+                              activeOpp.direction === "CALL"
+                                ? "bg-[#10B981] text-slate-950"
+                                : activeOpp.direction === "PUT"
+                                ? "bg-[#EF4444] text-white"
+                                : "bg-slate-800 text-slate-300"
+                            }`}
+                          >
+                            {activeOpp.direction === "CALL"
+                              ? "SIGNAL: CALL ↑"
+                              : activeOpp.direction === "PUT"
+                              ? "SIGNAL: PUT ↓"
+                              : "SCANNING"}
+                          </span>
+                          <span className="font-mono font-bold text-white">
+                            {activeOpp.confidence}% Conf
+                          </span>
+                          <span className="text-slate-300 truncate max-w-md">
+                            {activeOpp.reasons[0]}
+                          </span>
+                        </div>
+                        <span className="font-mono text-[11px] text-cyan-300">
+                          Expiry: {activeOpp.recommendedExpiryMinutes}m · {activeOpp.strategyUsed}
+                        </span>
+                      </div>
+                    )}
 
                     <BinaryLiveChart
                       candles={candles}

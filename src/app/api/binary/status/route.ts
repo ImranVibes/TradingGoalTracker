@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
+  fetchSingleChartFast,
   getActiveAccountView,
   getBinaryBackgroundWorkerStatus,
   getBinaryBotConfig,
@@ -23,10 +24,30 @@ export async function GET(req: NextRequest) {
     const symbolParam = req.nextUrl.searchParams.get("symbol") || undefined;
     const tfParam = (req.nextUrl.searchParams.get("timeframe") || undefined) as BinaryTimeframe | undefined;
     const skipScan = req.nextUrl.searchParams.get("light") === "1";
+    const focusOnly = req.nextUrl.searchParams.get("focusOnly") === "1";
+
+    const initialConfig = await getBinaryBotConfig();
+    const activeSym = symbolParam || initialConfig.activeSymbol || "R_100";
+    const activeTf = tfParam || initialConfig.activeTimeframe || "1m";
 
     let cycleRes: { candles: any[]; radar: any[] } = { candles: [], radar: [] };
-    if (!skipScan) {
-      cycleRes = await runBinaryEngineCycle(symbolParam, tfParam);
+    if (focusOnly) {
+      const fast = await fetchSingleChartFast(activeSym, activeTf);
+      cycleRes.candles = fast.candles;
+    } else if (!skipScan) {
+      // If we already have cached radar & candles, return fast and refresh in background;
+      // otherwise fetch the active chart immediately and kick off full scan in background
+      const preState = await getBinaryEngineState();
+      const activeKey = `${activeSym}:${activeTf}`;
+      if ((preState.lastCandlesByKey[activeKey]?.length || 0) > 0 && preState.radarOpportunities.length > 0) {
+        cycleRes.candles = preState.lastCandlesByKey[activeKey];
+        cycleRes.radar = preState.radarOpportunities;
+        void runBinaryEngineCycle(activeSym, activeTf);
+      } else {
+        const fast = await fetchSingleChartFast(activeSym, activeTf);
+        cycleRes.candles = fast.candles;
+        void runBinaryEngineCycle(activeSym, activeTf);
+      }
     }
 
     const [config, state, localAcc, allSymbols] = await Promise.all([
@@ -44,7 +65,7 @@ export async function GET(req: NextRequest) {
       view.closedTrades
     );
 
-    const activeKey = `${symbolParam || config.activeSymbol}:${tfParam || config.activeTimeframe}`;
+    const activeKey = `${activeSym}:${activeTf}`;
     const candles =
       cycleRes.candles.length > 0
         ? cycleRes.candles
