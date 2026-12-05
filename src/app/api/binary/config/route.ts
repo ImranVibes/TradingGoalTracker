@@ -37,7 +37,7 @@ const ConfigUpdateSchema = z.object({
   executionMode: z.enum(["OR_MODE", "CONFLUENCE_MODE"]).optional(),
   activeSymbol: z.string().min(2).max(32).optional(),
   activeTimeframe: z.enum(["1m", "2m", "3m", "5m", "1h"]).optional(),
-  symbolConfigs: z.array(SymbolConfigSchema).max(25).optional(),
+  symbolConfigs: z.array(SymbolConfigSchema).max(100).optional(),
   disabledStrategies: z.array(z.string()).optional(),
 
   stakeMode: z.enum(["FIXED", "RISK_PCT"]).optional(),

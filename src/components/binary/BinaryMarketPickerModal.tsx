@@ -72,7 +72,7 @@ export function BinaryMarketPickerModal({
         setEditingSymbol(next[0]?.symbol || null);
       }
     } else {
-      if (draft.length >= 25) return;
+      if (draft.length >= 100) return;
       const newEntry: SymbolBinaryConfig = {
         symbol: symObj.symbol,
         label: symObj.label,

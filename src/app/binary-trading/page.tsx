@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
 import Link from "next/link";
 import { BinaryLiveChart } from "@/components/binary/BinaryLiveChart";
 import { BinaryMarketPickerModal } from "@/components/binary/BinaryMarketPickerModal";
@@ -15,24 +15,30 @@ import {
   ArrowLeft,
   ArrowUpRight,
   Award,
+  Check,
   CheckCircle2,
   Clock,
   Cpu,
   FlaskConical,
   History,
   KeyRound,
+  Loader2,
   Pause,
   Play,
+  Plus,
   Radar,
   RefreshCw,
   RotateCcw,
+  Search,
   Settings,
   ShieldCheck,
   Sliders,
+  Sparkles,
   Terminal,
   Trash2,
   Wallet,
   Wifi,
+  X,
 } from "lucide-react";
 import type { DerivCandle, DerivMarketSymbol } from "@/lib/derivClient";
 import type {
@@ -145,6 +151,31 @@ export default function BinaryTradingPage() {
   const [testingTg, setTestingTg] = useState(false);
   const [selectedTradeIds, setSelectedTradeIds] = useState<string[]>([]);
   const [deletingTrades, setDeletingTrades] = useState(false);
+  const [marketSearch, setMarketSearch] = useState("");
+  const [marketCategory, setMarketCategory] = useState<
+    "All" | "Synthetic" | "Forex" | "Commodities" | "Crypto"
+  >("All");
+  const [calibratingSyms, setCalibratingSyms] = useState<string[]>([]);
+  const [bulkAdding, setBulkAdding] = useState(false);
+
+  const filteredExplorerSymbols = useMemo(() => {
+    const q = marketSearch.trim().toLowerCase();
+    const activeSet = new Set((config?.symbolConfigs || []).map((s) => s.symbol));
+    const list = symbols.filter((s) => {
+      if (marketCategory !== "All" && s.category !== marketCategory) return false;
+      if (q && !s.symbol.toLowerCase().includes(q) && !s.label.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+    // Sort active markets first, then alphabetically by label
+    return [...list].sort((a, b) => {
+      const aAct = activeSet.has(a.symbol) ? 0 : 1;
+      const bAct = activeSet.has(b.symbol) ? 0 : 1;
+      if (aAct !== bAct) return aAct - bAct;
+      return a.label.localeCompare(b.label);
+    });
+  }, [symbols, marketSearch, marketCategory, config?.symbolConfigs]);
   const [execModeIn, setExecModeIn] = useState<BinaryExecutionMode>("OR_MODE");
   const [stakeModeIn, setStakeModeIn] = useState<"FIXED" | "RISK_PCT">("FIXED");
   const [stakeUsdIn, setStakeUsdIn] = useState(1.0);
@@ -319,8 +350,8 @@ export default function BinaryTradingPage() {
       await handleFocusChart(sym, config.activeTimeframe);
       return;
     }
-    if (config.symbolConfigs.length >= 25) {
-      showToast("error", "Max 25 markets allowed");
+    if (config.symbolConfigs.length >= 100) {
+      showToast("error", "Max 100 markets allowed");
       return;
     }
     const meta = symbols.find((s) => s.symbol === sym);
@@ -346,11 +377,12 @@ export default function BinaryTradingPage() {
     ];
     await patchConfig(
       { symbolConfigs: next, activeSymbol: sym },
-      `Added ${sym} — auto-backtesting 5,000 candles across 1m–5m...`
+      `Added ${sym} — auto-calibrating 5,000 candles (1m–5m)...`
     );
     void fetchStatus(false, sym, config.activeTimeframe, true);
 
     // Automatically run 5,000-candle backtest & assign best strategies per timeframe
+    setCalibratingSyms((prev) => (prev.includes(sym) ? prev : [...prev, sym]));
     try {
       const res = await fetch("/api/binary/matrix", {
         method: "POST",
@@ -372,7 +404,79 @@ export default function BinaryTradingPage() {
         );
         await fetchStatus(true);
       }
-    } catch {}
+    } catch {
+      // keep added market even if background calibration fails
+    } finally {
+      setCalibratingSyms((prev) => prev.filter((s) => s !== sym));
+    }
+  };
+
+  const handleBulkAddMarkets = async (candidates: DerivMarketSymbol[]) => {
+    if (!config || bulkAdding) return;
+    const activeSet = new Set(config.symbolConfigs.map((s) => s.symbol));
+    const availableSlots = Math.max(0, 100 - config.symbolConfigs.length);
+    if (availableSlots === 0) {
+      showToast("error", "Max 100 markets already active");
+      return;
+    }
+    const toAdd = candidates.filter((c) => !activeSet.has(c.symbol)).slice(0, Math.min(20, availableSlots));
+    if (toAdd.length === 0) {
+      showToast("success", "All filtered markets are already active");
+      return;
+    }
+    setBulkAdding(true);
+    const addedSyms = toAdd.map((s) => s.symbol);
+    const next = [
+      ...config.symbolConfigs,
+      ...toAdd.map((meta) => ({
+        symbol: meta.symbol,
+        label: meta.label || meta.symbol,
+        timeframes: ["1m", "2m", "3m", "5m"] as BinaryTimeframe[],
+        enabledStrategies: [
+          "LIQUIDITY_SWEEP",
+          "SQUEEZE_POP",
+          "TRIPLE_EXHAUSTION",
+          "VWAP_EMA_PULLBACK",
+          "FVG_ENGULFING",
+          "MICRO_BOX_RETEST",
+          "STOCH_RSI_SNAP",
+          "MACD_ZERO_CROSS",
+          "PINBAR_REJECTION",
+          "RSI_DIVERGENCE",
+        ] as BinaryStrategyId[],
+      })),
+    ];
+    await patchConfig(
+      { symbolConfigs: next },
+      `Added ${toAdd.length} markets — auto-calibrating winning strategies...`
+    );
+    setCalibratingSyms((prev) => Array.from(new Set([...prev, ...addedSyms])));
+    try {
+      const res = await fetch("/api/binary/matrix", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "calibrate_all",
+          symbols: addedSyms,
+          candleCount: 5000,
+          minWinRate: 56,
+          autoApply: true,
+        }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        showToast(
+          "success",
+          `Calibrated ${addedSyms.length} markets — top strategies auto-enabled per timeframe`
+        );
+        await fetchStatus(true);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setCalibratingSyms((prev) => prev.filter((s) => !addedSyms.includes(s)));
+      setBulkAdding(false);
+    }
   };
 
   const handleQuickRemoveMarket = async (sym: string) => {
@@ -980,69 +1084,167 @@ export default function BinaryTradingPage() {
                   )}
                 </div>
 
-                {/* Right: AI Radar Opportunity Matrix + Manual Execution */}
+                {/* Right: 1-Click Market Explorer & Manual Execution */}
                 <div className="xl:col-span-4 space-y-4">
-                  {/* AI Radar Matrix */}
+                  {/* 1-Click Live Market Explorer & Auto-Calibrator */}
                   <div className="bg-[#0D111A] border border-[rgba(56,189,248,0.14)] rounded-2xl p-4 space-y-3">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <h3 className="text-xs font-bold uppercase tracking-wider text-[#00F0FF] flex items-center gap-1.5">
-                        <Radar className="w-4 h-4" />
-                        AI Opportunity Matrix
+                        <Sparkles className="w-4 h-4" />
+                        Market Explorer
                       </h3>
-                      <span className="text-[10px] font-mono text-slate-400">
-                        {radar.length} LIVE CHARTS
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] font-mono text-slate-400">
+                          {config?.symbolConfigs.length ?? 0}/100 ACTIVE
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleBulkAddMarkets(filteredExplorerSymbols)}
+                          disabled={bulkAdding || (config?.symbolConfigs.length ?? 0) >= 100}
+                          title="Add up to 20 filtered markets & auto-calibrate winning strategies"
+                          className="px-2 py-1 rounded-lg text-[10px] font-bold bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-[#00F0FF] disabled:opacity-40 transition-all flex items-center gap-1"
+                        >
+                          {bulkAdding ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Plus className="w-3 h-3" />
+                          )}
+                          Add 20
+                        </button>
+                      </div>
                     </div>
 
-                    <div className="space-y-2 max-h-[290px] overflow-y-auto pr-1">
-                      {radar.map((opp) => (
-                        <div
-                          key={opp.key}
-                          onClick={() => handleFocusChart(opp.symbol, opp.timeframe)}
-                          className={`p-2.5 rounded-xl border cursor-pointer transition-all ${
-                            opp.symbol === config?.activeSymbol && opp.timeframe === config?.activeTimeframe
-                              ? "bg-cyan-500/10 border-[#00F0FF]/45"
-                              : "bg-[#07090E] border-white/5 hover:border-cyan-500/25"
-                          }`}
-                        >
-                          <div className="flex items-center justify-between">
-                            <div className="flex items-center gap-2">
-                              <span className="font-mono text-xs font-bold text-white">
-                                {opp.symbol}
-                              </span>
-                              <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] font-mono text-slate-300">
-                                {opp.timeframe}
-                              </span>
-                              <span className="text-[10px] font-mono text-slate-400">
-                                {opp.regime.replace("_", " ")}
-                              </span>
-                            </div>
-                            <span
-                              className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
-                                opp.direction === "CALL"
-                                  ? "bg-emerald-500/20 text-[#10B981]"
-                                  : opp.direction === "PUT"
-                                  ? "bg-rose-500/20 text-[#EF4444]"
-                                  : "bg-slate-800 text-slate-400"
+                    {/* Search & Category Filters */}
+                    <div className="space-y-2">
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={marketSearch}
+                          onChange={(e) => setMarketSearch(e.target.value)}
+                          placeholder="Search Deriv markets (R_100, EURUSD, Gold...)"
+                          className="w-full pl-8 pr-7 py-1.5 rounded-lg bg-[#07090E] border border-white/10 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-500/40"
+                        />
+                        {marketSearch && (
+                          <button
+                            type="button"
+                            onClick={() => setMarketSearch("")}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-white"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {(["All", "Synthetic", "Forex", "Commodities", "Crypto"] as const).map(
+                          (cat) => (
+                            <button
+                              key={cat}
+                              type="button"
+                              onClick={() => setMarketCategory(cat)}
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-semibold transition-all ${
+                                marketCategory === cat
+                                  ? "bg-cyan-500/20 text-[#00F0FF] border border-cyan-500/40"
+                                  : "bg-[#07090E] text-slate-400 border border-white/5 hover:text-white"
                               }`}
                             >
-                              {opp.direction} {opp.confidence}%
-                            </span>
-                          </div>
-                          <div className="mt-1.5 h-1 w-full bg-slate-800 rounded-full overflow-hidden">
-                            <div
-                              className={`h-full transition-all ${
-                                opp.direction === "CALL"
-                                  ? "bg-[#10B981]"
-                                  : opp.direction === "PUT"
-                                  ? "bg-[#EF4444]"
-                                  : "bg-cyan-500/40"
-                              }`}
-                              style={{ width: `${opp.confidence}%` }}
-                            />
-                          </div>
+                              {cat}
+                            </button>
+                          )
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Scrollable Market List with 1-Click Add / Auto-Calibrate */}
+                    <div className="space-y-1.5 max-h-[270px] overflow-y-auto pr-1">
+                      {filteredExplorerSymbols.length === 0 ? (
+                        <div className="text-center py-6 text-xs text-slate-500">
+                          No markets match &ldquo;{marketSearch}&rdquo;
                         </div>
-                      ))}
+                      ) : (
+                        filteredExplorerSymbols.map((symObj) => {
+                          const activeCfg = config?.symbolConfigs.find(
+                            (s) => s.symbol === symObj.symbol
+                          );
+                          const isAdded = Boolean(activeCfg);
+                          const isFocused = config?.activeSymbol === symObj.symbol;
+                          const isCalibrating = calibratingSyms.includes(symObj.symbol);
+
+                          return (
+                            <div
+                              key={symObj.symbol}
+                              className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border transition-all ${
+                                isFocused
+                                  ? "bg-cyan-500/10 border-[#00F0FF]/45"
+                                  : isAdded
+                                  ? "bg-emerald-500/[0.04] border-emerald-500/20 hover:border-emerald-500/40"
+                                  : "bg-[#07090E] border-white/5 hover:border-cyan-500/25"
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  isAdded
+                                    ? handleFocusChart(
+                                        symObj.symbol,
+                                        config?.activeTimeframe || "1m"
+                                      )
+                                    : handleQuickAddMarket(symObj.symbol)
+                                }
+                                className="flex-1 min-w-0 text-left"
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-mono text-xs font-bold text-white truncate">
+                                    {symObj.symbol}
+                                  </span>
+                                  <span className="text-[9px] px-1.5 py-0.2 rounded bg-slate-800/80 text-slate-400 font-mono">
+                                    {symObj.category}
+                                  </span>
+                                </div>
+                                <div className="text-[10px] text-slate-400 truncate">
+                                  {symObj.label}
+                                </div>
+                              </button>
+
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {isCalibrating ? (
+                                  <span className="px-2 py-1 rounded-lg bg-cyan-500/15 border border-cyan-500/30 text-[10px] font-mono text-[#00F0FF] flex items-center gap-1">
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                    Calibrating
+                                  </span>
+                                ) : isAdded ? (
+                                  <>
+                                    <span
+                                      title="Active & calibrated strategies"
+                                      className="px-2 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-mono font-bold text-[#10B981] flex items-center gap-1"
+                                    >
+                                      <Check className="w-3 h-3" />
+                                      {activeCfg?.enabledStrategies.length ?? 0} strats
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleQuickRemoveMarket(symObj.symbol)}
+                                      title={`Remove ${symObj.symbol}`}
+                                      className="p-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/25 border border-rose-500/20 text-rose-400 transition-all"
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleQuickAddMarket(symObj.symbol)}
+                                    className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-[10px] font-bold text-[#00F0FF] transition-all flex items-center gap-1"
+                                  >
+                                    <Plus className="w-3 h-3" />
+                                    Add
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
                     </div>
                   </div>
 
@@ -1100,6 +1302,77 @@ export default function BinaryTradingPage() {
                     </div>
                   </div>
                 </div>
+              </div>
+
+              {/* AI OPPORTUNITY MATRIX (Moved below Chart & Market Explorer) */}
+              <div className="bg-[#0D111A] border border-[rgba(56,189,248,0.14)] rounded-2xl p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-[#00F0FF] flex items-center gap-1.5">
+                    <Radar className="w-4 h-4" />
+                    AI Opportunity Matrix
+                  </h3>
+                  <span className="text-[10px] font-mono text-slate-400">
+                    {radar.length} LIVE CHARTS
+                  </span>
+                </div>
+
+                {radar.length === 0 ? (
+                  <div className="text-center py-4 text-xs text-slate-500">
+                    Scanning active markets for setups...
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 max-h-[280px] overflow-y-auto pr-1">
+                    {radar.map((opp) => (
+                      <div
+                        key={opp.key}
+                        onClick={() => handleFocusChart(opp.symbol, opp.timeframe)}
+                        className={`p-2.5 rounded-xl border cursor-pointer transition-all ${
+                          opp.symbol === config?.activeSymbol &&
+                          opp.timeframe === config?.activeTimeframe
+                            ? "bg-cyan-500/10 border-[#00F0FF]/45"
+                            : "bg-[#07090E] border-white/5 hover:border-cyan-500/25"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="font-mono text-xs font-bold text-white truncate">
+                              {opp.symbol}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] font-mono text-slate-300">
+                              {opp.timeframe}
+                            </span>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold shrink-0 ${
+                              opp.direction === "CALL"
+                                ? "bg-emerald-500/20 text-[#10B981]"
+                                : opp.direction === "PUT"
+                                ? "bg-rose-500/20 text-[#EF4444]"
+                                : "bg-slate-800 text-slate-400"
+                            }`}
+                          >
+                            {opp.direction} {opp.confidence}%
+                          </span>
+                        </div>
+                        <div className="mt-1 text-[10px] font-mono text-slate-400 truncate">
+                          {opp.regime.replace("_", " ")}
+                        </div>
+                        <div className="mt-1.5 h-1 w-full bg-slate-800 rounded-full overflow-hidden">
+                          <div
+                            className={`h-full transition-all ${
+                              opp.direction === "CALL"
+                                ? "bg-[#10B981]"
+                                : opp.direction === "PUT"
+                                ? "bg-[#EF4444]"
+                                : "bg-cyan-500/40"
+                            }`}
+                            style={{ width: `${opp.confidence}%` }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* LIVE AI DECISION STREAM ("Neural Thought Feed") */}

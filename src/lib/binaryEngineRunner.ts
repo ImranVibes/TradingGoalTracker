@@ -237,7 +237,7 @@ export async function getBinaryBotConfig(): Promise<BinaryBotConfig> {
     derivRealToken: saved?.derivRealToken || "",
     symbolConfigs:
       Array.isArray(saved?.symbolConfigs) && saved!.symbolConfigs.length > 0
-        ? saved!.symbolConfigs.slice(0, 25)
+        ? saved!.symbolConfigs.slice(0, 100)
         : DEFAULT_BINARY_CONFIG.symbolConfigs,
     disabledStrategies: Array.isArray(saved?.disabledStrategies) ? saved!.disabledStrategies : [],
   };
@@ -263,7 +263,7 @@ export async function saveBinaryBotConfig(patch: Partial<BinaryBotConfig>): Prom
     dailyTakeProfitValue: Math.max(1, Number(patch.dailyTakeProfitValue ?? current.dailyTakeProfitValue) || 100),
     autoPruneMinWinRate: Math.min(Math.max(Number(patch.autoPruneMinWinRate ?? current.autoPruneMinWinRate) || 55, 30), 85),
     autoPruneWindow: Math.min(Math.max(Math.round(Number(patch.autoPruneWindow ?? current.autoPruneWindow) || 20), 5), 100),
-    symbolConfigs: (patch.symbolConfigs ?? current.symbolConfigs).slice(0, 25),
+    symbolConfigs: (patch.symbolConfigs ?? current.symbolConfigs).slice(0, 100),
   };
 
   await setSettingValue(BINARY_CONFIG_KEY, merged);

@@ -50,7 +50,7 @@ export async function POST(req: NextRequest) {
     const config = await getBinaryBotConfig();
     const targets = symbol
       ? [symbol]
-      : config.symbolConfigs.map((s) => s.symbol).slice(0, 10);
+      : config.symbolConfigs.map((s) => s.symbol).slice(0, 40);
 
     const results = [];
     for (const sym of targets) {
