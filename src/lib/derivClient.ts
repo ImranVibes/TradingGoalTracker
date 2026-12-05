@@ -871,7 +871,13 @@ export async function fetchDerivContractStatus(
     throw new Error(`Contract ${contractId} not found`);
   }
 
-  const isSold = Boolean(c.is_sold);
+  const isSold = Boolean(
+    c.is_sold ||
+      c.is_expired ||
+      c.status === "won" ||
+      c.status === "lost" ||
+      c.status === "sold"
+  );
   const profit = Number(c.profit ?? 0);
   let status: DerivContractStatus["status"] = "open";
   if (isSold) {

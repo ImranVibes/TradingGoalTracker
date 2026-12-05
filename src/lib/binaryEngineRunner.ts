@@ -766,8 +766,9 @@ export async function runBinaryEngineCycle(
       const stillOpen: BinaryOpenContract[] = [];
       for (const oc of list) {
         if (!oc.contractId) continue;
+        const hint = profile === "DERIV_DEMO" ? "demo" : "real";
         try {
-          const st = await fetchDerivContractStatus(config.derivAppId, token, oc.contractId);
+          const st = await fetchDerivContractStatus(config.derivAppId, token, oc.contractId, hint);
           oc.currentSpot = st.currentSpot || oc.currentSpot;
           oc.entrySpot = st.entrySpot || oc.entrySpot;
           if (st.isSold) {
@@ -802,7 +803,7 @@ export async function runBinaryEngineCycle(
               `[${profile}] Settled #${oc.contractId} ${oc.direction} ${oc.symbol}: ${result} (${closed.netPnlUsd >= 0 ? "+" : ""}$${closed.netPnlUsd.toFixed(2)})`
             );
             try {
-              const info = await verifyDerivCredentials(config.derivAppId, token);
+              const info = await verifyDerivCredentials(config.derivAppId, token, hint);
               if (profile === "DERIV_DEMO") config.derivDemoAccountInfo = info;
               else config.derivRealAccountInfo = info;
               await setSettingValue(BINARY_CONFIG_KEY, config);
@@ -811,7 +812,48 @@ export async function runBinaryEngineCycle(
             stillOpen.push(oc);
           }
         } catch {
-          stillOpen.push(oc);
+          // If contract is >60s past expiry and status polling failed, settle via spot fallback so UI never sticks at 00:00
+          if (Date.now() > oc.expiryTime + 60_000) {
+            const spot = latestPriceBySymbol[oc.symbol] || oc.currentSpot || oc.entrySpot;
+            const won =
+              oc.direction === "CALL" ? spot > oc.entrySpot : spot < oc.entrySpot;
+            const tied = spot === oc.entrySpot;
+            const result: BinaryClosedTrade["result"] = tied ? "TIE" : won ? "WIN" : "LOSS";
+            const netPnlUsd = tied
+              ? 0
+              : won
+              ? Number((oc.stakeUsd * (oc.payoutPct / 100)).toFixed(2))
+              : Number((-oc.stakeUsd).toFixed(2));
+            closedTarget.unshift({
+              id: oc.id,
+              accountMode: profile,
+              contractId: oc.contractId,
+              symbol: oc.symbol,
+              timeframe: oc.timeframe,
+              direction: oc.direction,
+              stakeUsd: oc.stakeUsd,
+              payoutPct: oc.payoutPct,
+              entrySpot: oc.entrySpot,
+              exitSpot: spot,
+              durationMinutes: oc.durationMinutes,
+              openTime: oc.openTime,
+              expiryTime: oc.expiryTime,
+              settledTime: Date.now(),
+              result,
+              netPnlUsd,
+              strategy: oc.strategy,
+              confidence: oc.confidence,
+              reasons: oc.reasons,
+            });
+            recordOutcomeStreaks(state, oc.symbol, result, config.martingaleMaxSteps);
+            appendLog(
+              state,
+              "TRADE",
+              `[${profile}] Settled (spot fallback) #${oc.contractId} ${oc.direction} ${oc.symbol}: ${result} (${netPnlUsd >= 0 ? "+" : ""}$${netPnlUsd.toFixed(2)})`
+            );
+          } else {
+            stillOpen.push(oc);
+          }
         }
       }
       return stillOpen;
