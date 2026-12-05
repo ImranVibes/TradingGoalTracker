@@ -104,24 +104,49 @@ function parseDerivDurationToMinutes(raw: string | undefined, roundUp = true): n
   return null;
 }
 
-export async function getDerivRiseFallSupport(
+export function getCachedDerivRiseFallSupport(
   symbol: string
+): { supported: boolean; minMinutes: number; maxMinutes: number } | null {
+  if (/^(BOOM|CRASH|RB\d)/i.test(symbol)) {
+    return { supported: false, minMinutes: 0, maxMinutes: 0 };
+  }
+  const cached = symbolRiseFallSupportCache.get(symbol);
+  if (!cached) return null;
+  const ttl = cached.supported || cached.minMinutes === 0 ? 30 * 60_000 : 60_000;
+  if (Date.now() - cached.cachedAt < ttl) {
+    return { supported: cached.supported, minMinutes: cached.minMinutes, maxMinutes: cached.maxMinutes };
+  }
+  return null;
+}
+
+export async function getDerivRiseFallSupport(
+  symbol: string,
+  forceRefresh = false
 ): Promise<{ supported: boolean; minMinutes: number; maxMinutes: number }> {
   // Known Deriv non-Rise/Fall indices (Boom/Crash & Range Break only offer Multipliers/Turbos)
   if (/^(BOOM|CRASH|RB\d)/i.test(symbol)) {
     return { supported: false, minMinutes: 0, maxMinutes: 0 };
   }
 
-  const cached = symbolRiseFallSupportCache.get(symbol);
-  if (cached && Date.now() - cached.cachedAt < 30 * 60_000) {
-    return { supported: cached.supported, minMinutes: cached.minMinutes, maxMinutes: cached.maxMinutes };
+  if (!forceRefresh) {
+    const cached = getCachedDerivRiseFallSupport(symbol);
+    if (cached) return cached;
   }
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const data = await publicOptionsRpc<any>({ contracts_for: symbol }, 8000);
+      const data = await publicOptionsRpc<any>(
+        { contracts_for: symbol, currency: "USD", product_type: "basic" },
+        8000
+      );
       const available: any[] = data?.contracts_for?.available || [];
+      // Only intraday Rise/Fall (CALL/PUT) contracts work for 1m-60m binary options;
+      // daily-only (1d-365d) contracts cannot be traded on minute timeframes.
       const callPut = available.filter(
-        (c) => (c.contract_type === "CALL" || c.contract_type === "PUT") && c.contract_category === "callput"
+        (c) =>
+          (c.contract_type === "CALL" || c.contract_type === "PUT") &&
+          c.contract_category === "callput" &&
+          c.expiry_type !== "tick" &&
+          c.expiry_type !== "daily"
       );
       if (callPut.length === 0) {
         const res = { supported: false, minMinutes: 0, maxMinutes: 0, cachedAt: Date.now() };
@@ -144,8 +169,15 @@ export async function getDerivRiseFallSupport(
       if (attempt === 0) continue;
     }
   }
-  const fallbackMin = /^(frx|WLD)/i.test(symbol) ? 15 : 1;
-  return { supported: true, minMinutes: symbolMinDurationCache.get(symbol) ?? fallbackMin, maxMinutes: 1440 };
+  // Transient lookup failure: fail closed (do NOT guess supported: true and trigger invalid orders);
+  // cache briefly for 60s so next cycle retries cleanly.
+  symbolRiseFallSupportCache.set(symbol, {
+    supported: false,
+    minMinutes: -1,
+    maxMinutes: 0,
+    cachedAt: Date.now(),
+  });
+  return { supported: false, minMinutes: 0, maxMinutes: 0 };
 }
 
 export interface DerivContractStatus {
@@ -955,9 +987,19 @@ export async function buyDerivContract(
     throw new Error("Deriv API token is required to place trades");
   }
 
+  const support = await getDerivRiseFallSupport(params.symbol);
+  if (!support.supported) {
+    throw new Error(
+      `UNSUPPORTED_SYMBOL: ${params.symbol} does not offer intraday Rise/Fall (CALL/PUT) contracts on Deriv`
+    );
+  }
+
   const requestedDuration = Math.min(Math.max(Math.round(params.durationMinutes), 1), 300);
-  const cachedMinDuration = symbolMinDurationCache.get(params.symbol) ?? 1;
-  let duration = Math.max(requestedDuration, cachedMinDuration);
+  const cachedMinDuration = symbolMinDurationCache.get(params.symbol) ?? support.minMinutes ?? 1;
+  let duration = Math.min(
+    Math.max(requestedDuration, cachedMinDuration, support.minMinutes),
+    Math.max(support.minMinutes, support.maxMinutes)
+  );
   const amount = Math.max(0.35, Number(params.stakeUsd.toFixed(2)));
   const safeAppId = sanitizeAppId(appId);
   const poolKey = `${safeAppId}:${params.accountTypeHint || "default"}:${token.slice(-10)}`;
@@ -1010,10 +1052,27 @@ export async function buyDerivContract(
       lastError = err instanceof Error ? err : new Error(String(err));
       const msg = lastError.message.toLowerCase();
 
-      if (msg.includes("duration") && duration < 15) {
-        duration = 15;
-        symbolMinDurationCache.set(params.symbol, 15);
-        continue;
+      if (msg.includes("duration")) {
+        const refreshed = await getDerivRiseFallSupport(params.symbol, true);
+        if (!refreshed.supported) {
+          throw new Error(
+            `UNSUPPORTED_SYMBOL: ${params.symbol} does not offer intraday Rise/Fall contracts on Deriv`
+          );
+        }
+        const nextDur = Math.min(
+          Math.max(duration, refreshed.minMinutes),
+          Math.max(refreshed.minMinutes, refreshed.maxMinutes)
+        );
+        if (nextDur !== duration) {
+          duration = nextDur;
+          symbolMinDurationCache.set(params.symbol, refreshed.minMinutes);
+          continue;
+        }
+        if (duration < 15 && refreshed.maxMinutes >= 15) {
+          duration = 15;
+          symbolMinDurationCache.set(params.symbol, 15);
+          continue;
+        }
       }
 
       if (msg.includes("closed") || msg.includes("timed out") || msg.includes("not open")) {

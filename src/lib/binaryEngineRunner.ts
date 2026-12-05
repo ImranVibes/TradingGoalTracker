@@ -7,6 +7,7 @@ import {
   fetchDerivActiveSymbols,
   fetchDerivCandles,
   fetchDerivContractStatus,
+  getCachedDerivRiseFallSupport,
   getDerivRiseFallSupport,
   getLastDerivLatencyMs,
   verifyDerivCredentials,
@@ -456,22 +457,30 @@ export async function executeBinaryTradeNow(params: {
       )
     );
     if (!support.supported || support.minMinutes > maxAllowedMinutes) {
+      if (!support.supported) {
+        state.symbolPausedUntil = state.symbolPausedUntil || {};
+        state.symbolPausedUntil[params.symbol] = Date.now() + 6 * 60 * 60_000;
+      }
       state.lastTradeTimeBySymbol[params.symbol] = Date.now() + 60 * 60_000;
       appendLog(
         state,
         "INFO",
-        `${params.symbol}: Rise/Fall min expiry (${support.minMinutes}m) exceeds your max timeframe (${maxAllowedMinutes}m) — skipped`
+        !support.supported
+          ? `${params.symbol}: Rise/Fall (CALL/PUT) not offered on Deriv — paused 6h`
+          : `${params.symbol}: Rise/Fall min expiry (${support.minMinutes}m) exceeds your max timeframe (${maxAllowedMinutes}m) — skipped`
       );
       await saveBinaryEngineState(state);
       return {
         ok: false,
-        error: `${params.symbol} requires ${support.minMinutes}m min expiry (above your ${maxAllowedMinutes}m limit)`,
+        error: !support.supported
+          ? `${params.symbol} does not offer intraday Rise/Fall contracts on Deriv`
+          : `${params.symbol} requires ${support.minMinutes}m min expiry (above your ${maxAllowedMinutes}m limit)`,
       };
     }
 
     const effectiveDuration = Math.min(
       Math.max(durationMinutes, support.minMinutes),
-      maxAllowedMinutes
+      Math.min(maxAllowedMinutes, support.maxMinutes || maxAllowedMinutes)
     );
 
     try {
@@ -547,6 +556,14 @@ export async function executeBinaryTradeNow(params: {
         // Skip low-payout contract for 10 minutes without Telegram error spam
         state.lastTradeTimeBySymbol[params.symbol] = Date.now() + 10 * 60_000;
         appendLog(state, "INFO", `Skipped ${params.symbol}: ${errMsg}`);
+        await saveBinaryEngineState(state);
+        return { ok: false, error: errMsg };
+      }
+      if (lower.includes("unsupported_symbol")) {
+        state.symbolPausedUntil = state.symbolPausedUntil || {};
+        state.symbolPausedUntil[params.symbol] = Date.now() + 6 * 60 * 60_000;
+        state.lastTradeTimeBySymbol[params.symbol] = Date.now() + 6 * 60 * 60_000;
+        appendLog(state, "WARN", `Skipped ${params.symbol}: ${errMsg}`);
         await saveBinaryEngineState(state);
         return { ok: false, error: errMsg };
       }
@@ -1076,6 +1093,8 @@ export async function runBinaryEngineCycle(
     for (const sc of config.symbolConfigs) {
       if (/^(BOOM|CRASH|RB\d)/i.test(sc.symbol)) continue;
       const isViewedSym = sc.symbol === activeSym;
+      const cachedSupport = getCachedDerivRiseFallSupport(sc.symbol);
+      if (cachedSupport && !cachedSupport.supported && !isViewedSym) continue;
       if (!matchesTradeMarketScope(sc.symbol, effectiveScope) && !isViewedSym) continue;
       // Skip symbols temporarily paused due to live loss streak (unless user is viewing it)
       if ((state.symbolPausedUntil?.[sc.symbol] || 0) > nowMs && !isViewedSym) continue;

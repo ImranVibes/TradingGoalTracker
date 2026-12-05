@@ -31,7 +31,7 @@ export const WINNING_PRESET_ELITE: BinaryTradingPreset = {
   id: "winning_preset_80_100",
   name: "Winning Preset (80–100%)",
   description:
-    "14 live-verified 80–100% win-rate setups across Synthetics, OTC Indices, Crypto, and 15m Forex/Metals.",
+    "13 live-verified 80–100% win-rate setups across Synthetics, OTC Indices, and 15m Forex/Metals.",
   isBuiltIn: true,
   activeSymbol: "R_100",
   activeTimeframe: "5m",
@@ -77,13 +77,6 @@ export const WINNING_PRESET_ELITE: BinaryTradingPreset = {
       timeframes: ["1m"],
       enabledStrategies: ["VWAP_EMA_PULLBACK"],
       strategiesByTimeframe: { "1m": ["VWAP_EMA_PULLBACK"] },
-    },
-    {
-      symbol: "cryBTCUSD",
-      label: "BTC/USD",
-      timeframes: ["5m"],
-      enabledStrategies: ["TRIPLE_EXHAUSTION", "VWAP_EMA_PULLBACK"],
-      strategiesByTimeframe: { "5m": ["TRIPLE_EXHAUSTION", "VWAP_EMA_PULLBACK"] },
     },
     {
       symbol: "OTC_AS51",
