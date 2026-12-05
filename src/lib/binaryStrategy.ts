@@ -1072,7 +1072,9 @@ export function analyzeBinarySignal(
       strategyUsed: "LIQUIDITY_SWEEP",
       agreeingStrategies: [],
       votes: [],
-      reasons: [`Regime: ${regime.replace("_", " ")} • Scanning 6 binary setups...`],
+      reasons: [
+        `Regime: ${regime.replace("_", " ")} • Scanning ${enabledSet.size} active strategies...`,
+      ],
       regime,
       indicators,
       timestamp: Date.now(),

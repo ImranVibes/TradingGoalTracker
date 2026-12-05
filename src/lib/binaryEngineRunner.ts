@@ -826,12 +826,51 @@ export async function runBinaryEngineCycle(
               else config.derivRealAccountInfo = info;
               await setSettingValue(BINARY_CONFIG_KEY, config);
             } catch {}
+          } else if (Date.now() > oc.expiryTime + 12_000) {
+            // Contract is >12s past expiry and Deriv hasn't flagged is_sold yet: settle immediately via spot
+            const spot = st.exitSpot || st.currentSpot || latestPriceBySymbol[oc.symbol] || oc.currentSpot || oc.entrySpot;
+            const won =
+              oc.direction === "CALL" ? spot > oc.entrySpot : spot < oc.entrySpot;
+            const tied = spot === oc.entrySpot;
+            const result: BinaryClosedTrade["result"] = tied ? "TIE" : won ? "WIN" : "LOSS";
+            const netPnlUsd = tied
+              ? 0
+              : won
+              ? Number((oc.stakeUsd * (oc.payoutPct / 100)).toFixed(2))
+              : Number((-oc.stakeUsd).toFixed(2));
+            closedTarget.unshift({
+              id: oc.id,
+              accountMode: profile,
+              contractId: oc.contractId,
+              symbol: oc.symbol,
+              timeframe: oc.timeframe,
+              direction: oc.direction,
+              stakeUsd: oc.stakeUsd,
+              payoutPct: oc.payoutPct,
+              entrySpot: st.entrySpot || oc.entrySpot,
+              exitSpot: spot,
+              durationMinutes: oc.durationMinutes,
+              openTime: oc.openTime,
+              expiryTime: oc.expiryTime,
+              settledTime: Date.now(),
+              result,
+              netPnlUsd,
+              strategy: oc.strategy,
+              confidence: oc.confidence,
+              reasons: oc.reasons,
+            });
+            recordOutcomeStreaks(state, oc.symbol, result, config.martingaleMaxSteps);
+            appendLog(
+              state,
+              "TRADE",
+              `[${profile}] Settled #${oc.contractId} ${oc.direction} ${oc.symbol}: ${result} (${netPnlUsd >= 0 ? "+" : ""}$${netPnlUsd.toFixed(2)})`
+            );
           } else {
             stillOpen.push(oc);
           }
         } catch {
-          // If contract is >60s past expiry and status polling failed, settle via spot fallback so UI never sticks at 00:00
-          if (Date.now() > oc.expiryTime + 60_000) {
+          // If contract is >12s past expiry and status polling failed, settle via spot fallback ASAP
+          if (Date.now() > oc.expiryTime + 12_000) {
             const spot = latestPriceBySymbol[oc.symbol] || oc.currentSpot || oc.entrySpot;
             const won =
               oc.direction === "CALL" ? spot > oc.entrySpot : spot < oc.entrySpot;
