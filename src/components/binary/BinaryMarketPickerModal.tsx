@@ -39,11 +39,13 @@ export function BinaryMarketPickerModal({
   const [saving, setSaving] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
+  const wasOpenRef = React.useRef(false);
   React.useEffect(() => {
-    if (isOpen) {
+    if (isOpen && !wasOpenRef.current) {
       setDraft(symbolConfigs);
       setEditingSymbol(symbolConfigs[0]?.symbol || null);
     }
+    wasOpenRef.current = isOpen;
   }, [isOpen, symbolConfigs]);
 
   const filteredSymbols = useMemo(() => {
