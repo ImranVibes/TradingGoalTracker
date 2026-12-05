@@ -16,7 +16,7 @@ const MatrixActionSchema = z.object({
   symbol: z.string().optional(),
   symbols: z.array(z.string()).optional(),
   candleCount: z.number().int().min(500).max(5000).default(5000),
-  minWinRate: z.number().min(45).max(85).default(60),
+  minWinRate: z.number().min(45).max(85).optional(),
   autoApply: z.boolean().default(true),
 });
 
@@ -52,6 +52,13 @@ export async function POST(req: NextRequest) {
     }
 
     let config = await getBinaryBotConfig();
+    const effectiveMinWinRate = minWinRate ?? config.calibrationMinWinRate ?? 60;
+    const defaultTfs = (
+      config.allowedTimeframes && config.allowedTimeframes.length > 0
+        ? config.allowedTimeframes
+        : ["1m", "2m", "3m", "5m"]
+    ) as BinaryTimeframe[];
+
     if (action === "sync_and_calibrate_all") {
       const allActive = await fetchDerivActiveSymbols(config.derivAppId);
       const existingMap = new Map(config.symbolConfigs.map((s) => [s.symbol, s]));
@@ -64,7 +71,7 @@ export async function POST(req: NextRequest) {
           nextConfigs.push({
             symbol: m.symbol,
             label: m.label || m.symbol,
-            timeframes: ["1m", "2m", "3m", "5m"] as BinaryTimeframe[],
+            timeframes: defaultTfs,
             enabledStrategies: allStratIds,
           });
         }
@@ -86,7 +93,7 @@ export async function POST(req: NextRequest) {
     for (let i = 0; i < targets.length; i += 5) {
       const chunk = targets.slice(i, i + 5);
       const chunkRes = await Promise.allSettled(
-        chunk.map((sym) => calibrateSymbolMatrix(sym, candleCount, minWinRate))
+        chunk.map((sym) => calibrateSymbolMatrix(sym, candleCount, effectiveMinWinRate))
       );
       for (const r of chunkRes) {
         if (r.status === "fulfilled") results.push(r.value);

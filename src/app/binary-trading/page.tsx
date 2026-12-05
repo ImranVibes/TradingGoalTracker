@@ -96,6 +96,8 @@ interface BinaryConfigView {
   autoPruneEnabled: boolean;
   autoPruneMinWinRate: number;
   autoPruneWindow: number;
+  calibrationMinWinRate?: number;
+  allowedTimeframes?: BinaryTimeframe[];
   telegramEnabled: boolean;
   telegramBotToken: string;
   telegramChatId: string;
@@ -192,6 +194,8 @@ export default function BinaryTradingPage() {
   const [slValIn, setSlValIn] = useState(50);
   const [tpTypeIn, setTpTypeIn] = useState<"USD" | "PCT">("USD");
   const [tpValIn, setTpValIn] = useState(100);
+  const [calMinWinRateIn, setCalMinWinRateIn] = useState(60);
+  const [allowedTfsIn, setAllowedTfsIn] = useState<BinaryTimeframe[]>(["1m", "2m", "3m", "5m"]);
   const [savingSettings, setSavingSettings] = useState(false);
   const [testingAccount, setTestingAccount] = useState<"demo" | "real" | null>(null);
 
@@ -249,6 +253,12 @@ export default function BinaryTradingPage() {
             setSlValIn(c.dailyStopLossValue);
             setTpTypeIn(c.dailyTakeProfitType);
             setTpValIn(c.dailyTakeProfitValue);
+            setCalMinWinRateIn(c.calibrationMinWinRate ?? 60);
+            setAllowedTfsIn(
+              c.allowedTimeframes && c.allowedTimeframes.length > 0
+                ? c.allowedTimeframes
+                : ["1m", "2m", "3m", "5m"]
+            );
             setTgEnabledIn(c.telegramEnabled ?? true);
             setTgTokenIn(c.telegramBotToken || "");
             setTgChatIdIn(c.telegramChatId || "");
@@ -359,7 +369,7 @@ export default function BinaryTradingPage() {
       {
         symbol: sym,
         label: meta?.label || sym,
-        timeframes: ["1m", "2m", "3m", "5m"] as BinaryTimeframe[],
+        timeframes: allowedTfsIn,
         enabledStrategies: [
           "LIQUIDITY_SWEEP",
           "SQUEEZE_POP",
@@ -380,7 +390,7 @@ export default function BinaryTradingPage() {
     ];
     await patchConfig(
       { symbolConfigs: next },
-      `Added ${sym} — auto-calibrating 5,000 candles (60%+ only)...`
+      `Added ${sym} — auto-calibrating 5,000 candles (${calMinWinRateIn}%+ only)...`
     );
 
     // Automatically run 5,000-candle backtest & assign best strategies per timeframe
@@ -393,7 +403,7 @@ export default function BinaryTradingPage() {
           action: "calibrate",
           symbol: sym,
           candleCount: 5000,
-          minWinRate: 60,
+          minWinRate: calMinWinRateIn,
           autoApply: true,
         }),
       });
@@ -437,7 +447,7 @@ export default function BinaryTradingPage() {
       ...toAdd.map((meta) => ({
         symbol: meta.symbol,
         label: meta.label || meta.symbol,
-        timeframes: ["1m", "2m", "3m", "5m"] as BinaryTimeframe[],
+        timeframes: allowedTfsIn,
         enabledStrategies: [
           "LIQUIDITY_SWEEP",
           "SQUEEZE_POP",
@@ -458,7 +468,7 @@ export default function BinaryTradingPage() {
     ];
     await patchConfig(
       { symbolConfigs: next },
-      `Added ${toAdd.length} markets — calibrating 60%+ winning strategies...`
+      `Added ${toAdd.length} markets — calibrating ${calMinWinRateIn}%+ winning strategies...`
     );
     setCalibratingSyms((prev) => Array.from(new Set([...prev, ...addedSyms])));
     try {
@@ -469,7 +479,7 @@ export default function BinaryTradingPage() {
           action: "calibrate_all",
           symbols: addedSyms,
           candleCount: 5000,
-          minWinRate: 60,
+          minWinRate: calMinWinRateIn,
           autoApply: true,
         }),
       });
@@ -477,7 +487,7 @@ export default function BinaryTradingPage() {
       if (data.success) {
         showToast(
           "success",
-          `Calibrated ${addedSyms.length} markets — kept only 60%+ setups`
+          `Calibrated ${addedSyms.length} markets — kept only ${calMinWinRateIn}%+ setups`
         );
         await fetchStatus(true);
       }
@@ -494,7 +504,7 @@ export default function BinaryTradingPage() {
     setBulkAdding(true);
     showToast(
       "success",
-      "Loading all Deriv Rise/Fall markets & testing 14 strategies (keeping 60%+ only)..."
+      `Loading all Deriv Rise/Fall markets & testing 14 strategies (keeping ${calMinWinRateIn}%+ only)...`
     );
     try {
       const res = await fetch("/api/binary/matrix", {
@@ -503,7 +513,7 @@ export default function BinaryTradingPage() {
         body: JSON.stringify({
           action: "sync_and_calibrate_all",
           candleCount: 2500,
-          minWinRate: 60,
+          minWinRate: calMinWinRateIn,
           autoApply: true,
         }),
       });
@@ -511,7 +521,7 @@ export default function BinaryTradingPage() {
       if (data.success) {
         showToast(
           "success",
-          `Synced ${data.totalMarkets} markets: ${data.qualifiedMarkets} high-accuracy (60%+) active, ${data.skippedWeakMarkets} weak skipped`
+          `Synced ${data.totalMarkets} markets: ${data.qualifiedMarkets} high-accuracy (${calMinWinRateIn}%+) active, ${data.skippedWeakMarkets} weak skipped`
         );
         await fetchStatus(true);
       } else {
@@ -621,6 +631,8 @@ export default function BinaryTradingPage() {
         dailyStopLossValue: Number(slValIn) || 50,
         dailyTakeProfitType: tpTypeIn,
         dailyTakeProfitValue: Number(tpValIn) || 100,
+        calibrationMinWinRate: Math.min(Math.max(Number(calMinWinRateIn) || 60, 45), 85),
+        allowedTimeframes: allowedTfsIn.length > 0 ? allowedTfsIn : ["1m", "2m", "3m", "5m"],
         telegramEnabled: tgEnabledIn,
         telegramBotToken: tgTokenIn.trim(),
         telegramChatId: tgChatIdIn.trim(),
@@ -1150,7 +1162,7 @@ export default function BinaryTradingPage() {
                           type="button"
                           onClick={handleSyncAndCalibrateAll}
                           disabled={bulkAdding}
-                          title="Add all Rise/Fall Deriv markets & keep only 60%+ win-rate setups"
+                          title={`Add all Rise/Fall Deriv markets & keep only ${calMinWinRateIn}%+ win-rate setups`}
                           className="px-2 py-1 rounded-lg text-[10px] font-bold bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-[#10B981] disabled:opacity-40 transition-all flex items-center gap-1"
                         >
                           {bulkAdding ? (
@@ -1158,7 +1170,7 @@ export default function BinaryTradingPage() {
                           ) : (
                             <Sparkles className="w-3 h-3" />
                           )}
-                          Scan All (60%+)
+                          Scan All ({calMinWinRateIn}%+)
                         </button>
                         {(config?.symbolConfigs.length ?? 0) > 1 && (
                           <button
@@ -1195,6 +1207,90 @@ export default function BinaryTradingPage() {
                           )}
                           +20
                         </button>
+                      </div>
+                    </div>
+
+                    {/* Scanner Filter Bar: Min Win % & Allowed Timeframes (persisted to Settings) */}
+                    <div className="bg-[#07090E] border border-white/10 rounded-xl p-2.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                          Min Win % Filter
+                        </span>
+                        <div className="flex items-center gap-1">
+                          {[55, 60, 65, 70, 75].map((pct) => (
+                            <button
+                              key={pct}
+                              type="button"
+                              onClick={() => {
+                                setCalMinWinRateIn(pct);
+                                void patchConfig(
+                                  { calibrationMinWinRate: pct },
+                                  `Min Win Rate set to ${pct}%`
+                                );
+                              }}
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold transition-all ${
+                                calMinWinRateIn === pct
+                                  ? "bg-[#00F0FF]/20 text-[#00F0FF] border border-[#00F0FF]/40"
+                                  : "bg-[#0D111A] text-slate-400 border border-white/5 hover:text-white"
+                              }`}
+                            >
+                              {pct}%
+                            </button>
+                          ))}
+                          <NumericInput
+                            min={45}
+                            max={85}
+                            allowDecimal={false}
+                            value={calMinWinRateIn}
+                            onChangeValue={(v) => {
+                              const clamped = Math.min(Math.max(Math.round(v || 60), 45), 85);
+                              setCalMinWinRateIn(clamped);
+                              void patchConfig(
+                                { calibrationMinWinRate: clamped },
+                                `Min Win Rate set to ${clamped}%`
+                              );
+                            }}
+                            className="w-11 bg-[#0D111A] border border-white/15 rounded px-1.5 py-0.5 text-[10px] font-mono text-white text-center"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                          Trade Timeframes
+                        </span>
+                        <div className="flex items-center gap-1">
+                          {(["1m", "2m", "3m", "5m", "1h"] as BinaryTimeframe[]).map((tf) => {
+                            const active = allowedTfsIn.includes(tf);
+                            return (
+                              <button
+                                key={tf}
+                                type="button"
+                                onClick={() => {
+                                  const next = active
+                                    ? allowedTfsIn.filter((t) => t !== tf)
+                                    : [...allowedTfsIn, tf];
+                                  if (next.length === 0) {
+                                    showToast("error", "Keep at least 1 trading timeframe");
+                                    return;
+                                  }
+                                  setAllowedTfsIn(next);
+                                  void patchConfig(
+                                    { allowedTimeframes: next },
+                                    `Trading Timeframes: ${next.join(", ")}`
+                                  );
+                                }}
+                                className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold transition-all ${
+                                  active
+                                    ? "bg-emerald-500/20 text-[#10B981] border border-emerald-500/40"
+                                    : "bg-[#0D111A] text-slate-500 border border-white/5 hover:text-white"
+                                }`}
+                              >
+                                {tf}
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
                     </div>
 
@@ -1896,6 +1992,64 @@ export default function BinaryTradingPage() {
                           className="w-full bg-[#0D111A] border border-white/15 rounded-xl px-3 py-2 font-mono text-white"
                         />
                       </div>
+                    </div>
+                  </div>
+
+                  {/* Allowed Trading Timeframes & Calibration Min Win Rate */}
+                  <div className="bg-[#0D111A] border border-white/10 rounded-xl p-3 space-y-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-semibold text-white">Allowed Trading Timeframes</div>
+                        <div className="text-[11px] text-slate-400">
+                          Bot will only scan &amp; trade these selected timeframes (e.g. select only 1m for 1-minute trades).
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {(["1m", "2m", "3m", "5m", "1h"] as BinaryTimeframe[]).map((tf) => {
+                          const active = allowedTfsIn.includes(tf);
+                          return (
+                            <button
+                              key={tf}
+                              type="button"
+                              onClick={() => {
+                                const next = active
+                                  ? allowedTfsIn.filter((t) => t !== tf)
+                                  : [...allowedTfsIn, tf];
+                                if (next.length === 0) {
+                                  showToast("error", "Keep at least 1 trading timeframe");
+                                  return;
+                                }
+                                setAllowedTfsIn(next);
+                              }}
+                              className={`px-2.5 py-1 rounded-lg font-mono font-bold text-xs transition-all border ${
+                                active
+                                  ? "bg-emerald-500/20 border-emerald-500/45 text-[#10B981]"
+                                  : "bg-[#07090E] border-white/10 text-slate-400 hover:text-white"
+                              }`}
+                            >
+                              {tf}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between gap-3 pt-2 border-t border-white/5">
+                      <div>
+                        <div className="font-semibold text-white">Calibration Min Win Rate (%)</div>
+                        <div className="text-[11px] text-slate-400">
+                          Only strategies passing this win rate on 5,000-candle backtest stay active; weaker charts are skipped.
+                        </div>
+                      </div>
+                      <NumericInput
+                        min={45}
+                        max={85}
+                        allowDecimal={false}
+                        value={calMinWinRateIn}
+                        onChangeValue={(v) =>
+                          setCalMinWinRateIn(Math.min(Math.max(Math.round(v || 60), 45), 85))
+                        }
+                        className="w-20 bg-[#07090E] border border-white/15 rounded-xl px-3 py-1.5 font-mono text-white text-center"
+                      />
                     </div>
                   </div>
                 </div>

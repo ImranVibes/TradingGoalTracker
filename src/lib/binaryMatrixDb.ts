@@ -155,7 +155,10 @@ export async function calibrateSymbolMatrix(
     { tf: "5m", exp: 5 },
   ];
 
+  const allowedTfs = new Set<BinaryTimeframe>(config.allowedTimeframes || ["1m", "2m", "3m", "5m"]);
+
   for (const { tf, exp } of tfPairs) {
+    if (!allowedTfs.has(tf)) continue;
     const row = expiries.find((r) => r.expiryMinutes === exp);
     if (!row) continue;
     const winners = row.strategies
@@ -194,15 +197,17 @@ export async function applyMatrixToBotConfig(
   const [store, config] = await Promise.all([getBinaryMarketMatrix(), getBinaryBotConfig()]);
   let updatedCount = 0;
 
+  const allowedTfs = new Set<BinaryTimeframe>(config.allowedTimeframes || ["1m", "2m", "3m", "5m"]);
   const nextConfigs = config.symbolConfigs.map((sc) => {
     if (symbolsToApply && !symbolsToApply.includes(sc.symbol)) return sc;
     const rec = store.markets[sc.symbol];
     if (!rec) return sc;
     updatedCount += 1;
-    // If no timeframe/strategy passed minWinRate, leave timeframes & enabledStrategies empty so scanner skips this weak chart
+    // Filter recommended timeframes by user's allowedTimeframes; if empty, scanner skips weak chart
+    const filteredTfs = (rec.recommendedTimeframes || []).filter((tf) => allowedTfs.has(tf));
     return {
       ...sc,
-      timeframes: rec.recommendedTimeframes || [],
+      timeframes: filteredTfs,
       expiryCandlesOverride: rec.bestExpiryMinutes,
       enabledStrategies: rec.recommendedStrategies || [],
       strategiesByTimeframe: rec.strategiesByTimeframe || {},

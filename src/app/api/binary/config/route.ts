@@ -63,6 +63,9 @@ const ConfigUpdateSchema = z.object({
   autoPruneMinWinRate: z.number().min(30).max(85).optional(),
   autoPruneWindow: z.number().int().min(5).max(100).optional(),
 
+  calibrationMinWinRate: z.number().min(45).max(85).optional(),
+  allowedTimeframes: z.array(z.enum(["1m", "2m", "3m", "5m", "1h"])).min(1).optional(),
+
   telegramEnabled: z.boolean().optional(),
   telegramBotToken: z.string().max(256).optional(),
   telegramChatId: z.string().max(64).optional(),
@@ -256,6 +259,8 @@ export async function POST(req: NextRequest) {
       autoPruneEnabled: data.autoPruneEnabled ?? current.autoPruneEnabled,
       autoPruneMinWinRate: data.autoPruneMinWinRate ?? current.autoPruneMinWinRate,
       autoPruneWindow: data.autoPruneWindow ?? current.autoPruneWindow,
+      calibrationMinWinRate: data.calibrationMinWinRate ?? current.calibrationMinWinRate,
+      allowedTimeframes: data.allowedTimeframes ?? current.allowedTimeframes,
       telegramEnabled: data.telegramEnabled ?? current.telegramEnabled,
       telegramBotToken: data.telegramBotToken !== undefined ? data.telegramBotToken.trim() : current.telegramBotToken,
       telegramChatId: data.telegramChatId !== undefined ? data.telegramChatId.trim() : current.telegramChatId,

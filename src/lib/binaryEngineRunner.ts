@@ -95,6 +95,10 @@ export interface BinaryBotConfig {
   autoPruneMinWinRate: number;
   autoPruneWindow: number;
 
+  // Scanner & Calibration Defaults
+  calibrationMinWinRate: number;
+  allowedTimeframes: BinaryTimeframe[];
+
   // Telegram Error Notifications
   telegramEnabled: boolean;
   telegramBotToken: string;
@@ -192,6 +196,9 @@ export const DEFAULT_BINARY_CONFIG: BinaryBotConfig = {
   autoPruneMinWinRate: 55,
   autoPruneWindow: 20,
 
+  calibrationMinWinRate: 60,
+  allowedTimeframes: ["1m", "2m", "3m", "5m"],
+
   telegramEnabled: true,
   telegramBotToken: DEFAULT_BINARY_TELEGRAM_BOT_TOKEN,
   telegramChatId: DEFAULT_BINARY_TELEGRAM_CHAT_ID,
@@ -241,6 +248,11 @@ export async function getBinaryBotConfig(): Promise<BinaryBotConfig> {
         ? saved!.symbolConfigs.slice(0, 150)
         : DEFAULT_BINARY_CONFIG.symbolConfigs,
     disabledStrategies: Array.isArray(saved?.disabledStrategies) ? saved!.disabledStrategies : [],
+    calibrationMinWinRate: Math.min(Math.max(Number(saved?.calibrationMinWinRate ?? 60) || 60, 45), 85),
+    allowedTimeframes:
+      Array.isArray(saved?.allowedTimeframes) && saved!.allowedTimeframes.length > 0
+        ? saved!.allowedTimeframes
+        : DEFAULT_BINARY_CONFIG.allowedTimeframes,
   };
   return merged;
 }
@@ -264,6 +276,11 @@ export async function saveBinaryBotConfig(patch: Partial<BinaryBotConfig>): Prom
     dailyTakeProfitValue: Math.max(1, Number(patch.dailyTakeProfitValue ?? current.dailyTakeProfitValue) || 100),
     autoPruneMinWinRate: Math.min(Math.max(Number(patch.autoPruneMinWinRate ?? current.autoPruneMinWinRate) || 55, 30), 85),
     autoPruneWindow: Math.min(Math.max(Math.round(Number(patch.autoPruneWindow ?? current.autoPruneWindow) || 20), 5), 100),
+    calibrationMinWinRate: Math.min(Math.max(Number(patch.calibrationMinWinRate ?? current.calibrationMinWinRate) || 60, 45), 85),
+    allowedTimeframes:
+      Array.isArray(patch.allowedTimeframes) && patch.allowedTimeframes.length > 0
+        ? patch.allowedTimeframes
+        : current.allowedTimeframes,
     symbolConfigs: (patch.symbolConfigs ?? current.symbolConfigs).slice(0, 150),
   };
 
@@ -635,9 +652,11 @@ export async function runBinaryEngineCycle(
       cfg?: SymbolBinaryConfig;
     }> = [];
 
+    const allowedTfSet = new Set<BinaryTimeframe>(config.allowedTimeframes || ["1m", "2m", "3m", "5m"]);
     for (const sc of config.symbolConfigs) {
       if (/^(BOOM|CRASH)/i.test(sc.symbol)) continue;
       for (const tf of sc.timeframes) {
+        if (!allowedTfSet.has(tf) && !(sc.symbol === activeSym && tf === activeTf)) continue;
         const tfSpecific = sc.strategiesByTimeframe?.[tf];
         const baseStrats = tfSpecific !== undefined ? tfSpecific : sc.enabledStrategies;
         const allowed = (baseStrats || []).filter((s) => !config.disabledStrategies.includes(s));
@@ -871,6 +890,7 @@ export async function runBinaryEngineCycle(
         const bestOpp = radar.find(
           (o) =>
             o.direction !== "NEUTRAL" &&
+            allowedTfSet.has(o.timeframe) &&
             o.confidence >= config.minConfidence &&
             openList.filter((c) => c.symbol === o.symbol).length < config.maxTradesPerSymbol &&
             (Date.now() - (state.lastTradeTimeBySymbol[o.symbol] || 0)) / 1000 >= config.cooldownSeconds
