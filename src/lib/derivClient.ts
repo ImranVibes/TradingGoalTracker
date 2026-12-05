@@ -325,7 +325,8 @@ function sanitizeAppId(appId?: string): string {
 async function getDerivOtpWsUrl(
   appId: string | undefined,
   apiToken: string,
-  accountTypeHint?: "demo" | "real"
+  accountTypeHint?: "demo" | "real",
+  skipOtp = false
 ): Promise<{
   wsUrl: string;
   account: DerivAccountInfo;
@@ -374,6 +375,19 @@ async function getDerivOtpWsUrl(
   const isVirtual = Boolean(
     chosen.account_type === "demo" || chosen.is_virtual || accountId.startsWith("VRTC")
   );
+
+  if (skipOtp) {
+    return {
+      wsUrl: "",
+      account: {
+        loginid: accountId,
+        balance: Number(chosen.balance ?? 0),
+        currency: String(chosen.currency || "USD"),
+        isVirtual,
+      },
+      otpDebug: { keys: [], dataKeys: [], usedDirectUrl: false, otpLen: 0 },
+    };
+  }
 
   const otpRes = await fetch(`${DERIV_OPTIONS_REST_BASE}/accounts/${encodeURIComponent(accountId)}/otp`, {
     method: "POST",
@@ -612,10 +626,8 @@ export async function verifyDerivCredentials(
     throw new Error("Deriv API token is required");
   }
   if (token.startsWith("pat_")) {
-    return withDerivOrderLock(async () => {
-      const { account } = await getDerivOtpWsUrl(appId, token, accountTypeHint);
-      return account;
-    });
+    const { account } = await getDerivOtpWsUrl(appId, token, accountTypeHint, true);
+    return account;
   }
   const [authRes] = await derivAuthRpc<any>(appId, [{ authorize: token }]);
   const auth = authRes?.authorize;
@@ -630,6 +642,290 @@ export async function verifyDerivCredentials(
     fullname: auth.fullname ? String(auth.fullname) : undefined,
     email: auth.email ? String(auth.email) : undefined,
   };
+}
+
+interface AuthPoolEntry {
+  ws: WebSocket | null;
+  connecting: Promise<AuthPoolEntry> | null;
+  nextReqId: number;
+  pending: Map<number, PendingReq>;
+  heartbeat: ReturnType<typeof setInterval> | null;
+  account: DerivAccountInfo | null;
+  isPat: boolean;
+}
+
+const ag = globalThis as unknown as { __derivAuthPools?: Map<string, AuthPoolEntry> };
+function getAuthPools(): Map<string, AuthPoolEntry> {
+  if (!ag.__derivAuthPools) ag.__derivAuthPools = new Map();
+  return ag.__derivAuthPools;
+}
+
+function cleanupAuthPool(key: string, reason: string) {
+  const entry = getAuthPools().get(key);
+  if (!entry) return;
+  if (entry.heartbeat) {
+    clearInterval(entry.heartbeat);
+    entry.heartbeat = null;
+  }
+  entry.pending.forEach((p) => {
+    clearTimeout(p.timer);
+    p.reject(new Error(reason));
+  });
+  entry.pending.clear();
+  if (entry.ws) {
+    try {
+      entry.ws.close();
+    } catch {}
+    entry.ws = null;
+  }
+  entry.connecting = null;
+}
+
+async function openAuthPoolSocketOnce(
+  poolKey: string,
+  appId: string | undefined,
+  apiToken: string,
+  accountTypeHint?: "demo" | "real",
+  propagationDelayMs = 0
+): Promise<AuthPoolEntry> {
+  const safeAppId = sanitizeAppId(appId);
+  const token = apiToken.trim();
+  const isPat = token.startsWith("pat_");
+
+  let wsUrl = `${DERIV_WS_BASE}?app_id=${encodeURIComponent(safeAppId)}`;
+  let otpAccount: DerivAccountInfo | null = null;
+  let otpDebugInfo: { keys: string[]; dataKeys: string[]; usedDirectUrl: boolean; otpLen: number } | null = null;
+
+  if (isPat) {
+    const otpRes = await getDerivOtpWsUrl(appId, token, accountTypeHint);
+    wsUrl = otpRes.wsUrl;
+    otpAccount = otpRes.account;
+    otpDebugInfo = otpRes.otpDebug;
+    if (propagationDelayMs > 0) {
+      await new Promise((r) => setTimeout(r, propagationDelayMs));
+    }
+  }
+
+  return new Promise<AuthPoolEntry>((resolve, reject) => {
+    const entry: AuthPoolEntry = {
+      ws: null,
+      connecting: null,
+      nextReqId: 10,
+      pending: new Map(),
+      heartbeat: null,
+      account: otpAccount,
+      isPat,
+    };
+    getAuthPools().set(poolKey, entry);
+
+    const ws = new WebSocket(wsUrl, {
+      perMessageDeflate: false,
+      headers: { "Deriv-App-ID": safeAppId },
+    });
+    let settled = false;
+
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        cleanupAuthPool(poolKey, "Deriv auth WebSocket connect timed out");
+        reject(new Error("Deriv auth WebSocket connect timed out"));
+      }
+    }, 15000);
+
+    const finishConnect = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) {
+        cleanupAuthPool(poolKey, err.message);
+        reject(err);
+      } else {
+        entry.ws = ws;
+        entry.heartbeat = setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            try {
+              ws.send(JSON.stringify({ ping: 1 }));
+            } catch {}
+          }
+        }, 25000);
+        resolve(entry);
+      }
+    };
+
+    ws.on("open", () => {
+      if (isPat) {
+        finishConnect();
+      } else {
+        ws.send(JSON.stringify({ authorize: token, req_id: 1 }));
+      }
+    });
+
+    ws.on("message", (raw) => {
+      try {
+        const data = JSON.parse(raw.toString());
+        if (!settled && !isPat && data.req_id === 1) {
+          if (data.error) {
+            finishConnect(new Error(data.error.message || "Deriv authorize failed"));
+          } else {
+            const auth = data.authorize;
+            entry.account = {
+              loginid: String(auth?.loginid || ""),
+              balance: Number(auth?.balance ?? 0),
+              currency: String(auth?.currency || "USD"),
+              isVirtual: Boolean(auth?.is_virtual),
+              fullname: auth?.fullname ? String(auth.fullname) : undefined,
+              email: auth?.email ? String(auth.email) : undefined,
+            };
+            finishConnect();
+          }
+          return;
+        }
+        const reqId = Number(data.req_id);
+        if (!reqId) return;
+        const p = entry.pending.get(reqId);
+        if (!p) return;
+        entry.pending.delete(reqId);
+        clearTimeout(p.timer);
+        if (data.error) {
+          p.reject(new Error(data.error.message || `Deriv API error: ${data.error.code || "unknown"}`));
+        } else {
+          p.resolve(data);
+        }
+      } catch {}
+    });
+
+    ws.on("unexpected-response", (_req, res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+      res.on("end", () => {
+        const rawBody = Buffer.concat(chunks).toString("utf8").slice(0, 600);
+        const safeHost = (() => {
+          try {
+            const u = new URL(wsUrl);
+            return `${u.host}${u.pathname}`;
+          } catch {
+            return "deriv-ws";
+          }
+        })();
+        const dbgStr = otpDebugInfo
+          ? ` otpKeys=[${otpDebugInfo.keys.join(",")}] dataKeys=[${otpDebugInfo.dataKeys.join(",")}] direct=${otpDebugInfo.usedDirectUrl} otpLen=${otpDebugInfo.otpLen}`
+          : "";
+        finishConnect(
+          new Error(
+            `WS HTTP ${res.statusCode} (${res.statusMessage || "Error"}) at ${safeHost} [acct=${otpAccount?.loginid || "legacy"}${dbgStr}]: ${rawBody || "(empty body)"}`
+          )
+        );
+      });
+    });
+
+    ws.on("error", (err) => {
+      const msg = err?.message || "Deriv auth WebSocket error";
+      if (!settled) finishConnect(new Error(msg));
+      else cleanupAuthPool(poolKey, msg);
+    });
+
+    ws.on("close", () => {
+      const msg = "Deriv auth WebSocket closed";
+      if (!settled) finishConnect(new Error(msg));
+      else cleanupAuthPool(poolKey, msg);
+    });
+  });
+}
+
+async function getAuthPoolEntry(
+  appId: string | undefined,
+  apiToken: string,
+  accountTypeHint?: "demo" | "real"
+): Promise<AuthPoolEntry> {
+  const safeAppId = sanitizeAppId(appId);
+  const token = apiToken.trim();
+  const poolKey = `${safeAppId}:${accountTypeHint || "default"}:${token.slice(-10)}`;
+  const existing = getAuthPools().get(poolKey);
+  if (existing?.ws && existing.ws.readyState === WebSocket.OPEN) {
+    return existing;
+  }
+  if (existing?.connecting) {
+    return existing.connecting;
+  }
+
+  const connectPromise = withDerivOrderLock(async () => {
+    const again = getAuthPools().get(poolKey);
+    if (again?.ws && again.ws.readyState === WebSocket.OPEN) {
+      return again;
+    }
+    let lastErr: Error | null = null;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        const propDelay = attempt === 0 ? 0 : attempt * 300;
+        return await openAuthPoolSocketOnce(poolKey, appId, token, accountTypeHint, propDelay);
+      } catch (err: any) {
+        lastErr = err instanceof Error ? err : new Error(String(err));
+        const msg = lastErr.message.toLowerCase();
+        if ((msg.includes("401") || msg.includes("otp") || msg.includes("unexpected server response")) && attempt < 3) {
+          await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+          continue;
+        }
+        throw lastErr;
+      }
+    }
+    throw lastErr || new Error("Failed to connect Deriv authenticated WebSocket");
+  });
+
+  const placeholder: AuthPoolEntry = existing || {
+    ws: null,
+    connecting: connectPromise,
+    nextReqId: 10,
+    pending: new Map(),
+    heartbeat: null,
+    account: null,
+    isPat: token.startsWith("pat_"),
+  };
+  placeholder.connecting = connectPromise;
+  getAuthPools().set(poolKey, placeholder);
+
+  try {
+    return await connectPromise;
+  } catch (e) {
+    placeholder.connecting = null;
+    throw e;
+  }
+}
+
+async function authOptionsRpc<T = any>(
+  appId: string | undefined,
+  apiToken: string,
+  payload: Record<string, any>,
+  accountTypeHint?: "demo" | "real",
+  timeoutMs = 15000
+): Promise<{ data: T; account: DerivAccountInfo | null; isPat: boolean }> {
+  const entry = await getAuthPoolEntry(appId, apiToken, accountTypeHint);
+  if (!entry.ws || entry.ws.readyState !== WebSocket.OPEN) {
+    throw new Error("Deriv authenticated WebSocket is not open");
+  }
+  const reqId = entry.nextReqId++;
+  if (entry.nextReqId > 1_000_000) entry.nextReqId = 10;
+
+  const data = await new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      entry.pending.delete(reqId);
+      reject(new Error("Deriv authenticated request timed out"));
+    }, timeoutMs);
+    entry.pending.set(reqId, {
+      resolve,
+      reject,
+      timer,
+      sentAt: Date.now(),
+    });
+    try {
+      entry.ws!.send(JSON.stringify({ ...payload, req_id: reqId }));
+    } catch (err: any) {
+      entry.pending.delete(reqId);
+      clearTimeout(timer);
+      reject(err instanceof Error ? err : new Error(String(err)));
+    }
+  });
+
+  return { data, account: entry.account, isPat: entry.isPat };
 }
 
 export async function buyDerivContract(
@@ -653,169 +949,66 @@ export async function buyDerivContract(
   const cachedMinDuration = symbolMinDurationCache.get(params.symbol) ?? 1;
   let duration = Math.max(requestedDuration, cachedMinDuration);
   const amount = Math.max(0.35, Number(params.stakeUsd.toFixed(2)));
+  const safeAppId = sanitizeAppId(appId);
+  const poolKey = `${safeAppId}:${params.accountTypeHint || "default"}:${token.slice(-10)}`;
 
-  const executeSingleOrderAttempt = async (orderDuration: number, propagationDelayMs = 0) => {
-    let overrideUrl: string | undefined;
-    let otpAccount: DerivAccountInfo | null = null;
-    let otpDebugInfo: { keys: string[]; dataKeys: string[]; usedDirectUrl: boolean; otpLen: number } | null = null;
-    if (token.startsWith("pat_")) {
-      const otpRes = await getDerivOtpWsUrl(appId, token, params.accountTypeHint);
-      overrideUrl = otpRes.wsUrl;
-      otpAccount = otpRes.account;
-      otpDebugInfo = otpRes.otpDebug;
-      if (propagationDelayMs > 0) {
-        await new Promise((r) => setTimeout(r, propagationDelayMs));
-      }
-    }
+  let auth: DerivAccountInfo | null = null;
+  let proposal: any = null;
+  let b: any = null;
+  let lastError: Error | null = null;
 
-    const proposalReq: Record<string, any> = {
-      proposal: 1,
-      amount,
-      basis: "stake",
-      contract_type: params.direction,
-      currency: params.currency || otpAccount?.currency || "USD",
-      duration: orderDuration,
-      duration_unit: "m",
-      ...(overrideUrl ? { underlying_symbol: params.symbol } : { symbol: params.symbol }),
-    };
-
-    // Run authorize (if legacy), proposal, and buy on ONE single WebSocket connection
-    // so single-use OTP URLs are never consumed before the buy step.
-    const safeAppId = sanitizeAppId(appId);
-    const wsUrl = overrideUrl || `${DERIV_WS_BASE}?app_id=${encodeURIComponent(safeAppId)}`;
-    return new Promise<{ auth: any; proposal: any; b: any }>((resolve, reject) => {
-      const ws = new WebSocket(wsUrl, {
-        perMessageDeflate: false,
-        headers: { "Deriv-App-ID": safeAppId },
-      });
-      let settled = false;
-      let step: "AUTH" | "PROPOSAL" | "BUY" = overrideUrl ? "PROPOSAL" : "AUTH";
-      let authData: any = otpAccount;
-      let proposalData: any = null;
-
-      const timer = setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          try { ws.close(); } catch {}
-          reject(new Error("Deriv buy WebSocket timed out"));
-        }
-      }, 15000);
-
-      const finish = (err?: Error, res?: { auth: any; proposal: any; b: any }) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        try { ws.close(); } catch {}
-        if (err) reject(err);
-        else resolve(res!);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const entry = await getAuthPoolEntry(appId, token, params.accountTypeHint);
+      auth = entry.account;
+      const propReq: Record<string, any> = {
+        proposal: 1,
+        amount,
+        basis: "stake",
+        contract_type: params.direction,
+        currency: params.currency || auth?.currency || "USD",
+        duration,
+        duration_unit: "m",
+        ...(entry.isPat ? { underlying_symbol: params.symbol } : { symbol: params.symbol }),
       };
-
-      ws.on("open", () => {
-        if (step === "AUTH") {
-          ws.send(JSON.stringify({ authorize: token, req_id: 1 }));
-        } else {
-          ws.send(JSON.stringify({ ...proposalReq, req_id: 2 }));
-        }
-      });
-
-      ws.on("message", (raw) => {
-        try {
-          const data = JSON.parse(raw.toString());
-          if (data.error) {
-            finish(new Error(data.error.message || `Deriv API error: ${data.error.code || "unknown"}`));
-            return;
-          }
-          if (step === "AUTH") {
-            authData = data.authorize;
-            step = "PROPOSAL";
-            ws.send(JSON.stringify({ ...proposalReq, req_id: 2 }));
-          } else if (step === "PROPOSAL") {
-            proposalData = data.proposal;
-            if (!proposalData?.id) {
-              finish(new Error("Failed to price Deriv contract"));
-              return;
-            }
-            step = "BUY";
-            ws.send(
-              JSON.stringify({
-                buy: proposalData.id,
-                price: Number(proposalData.ask_price ?? amount) * 1.05,
-                req_id: 3,
-              })
-            );
-          } else if (step === "BUY") {
-            finish(undefined, { auth: authData, proposal: proposalData, b: data.buy });
-          }
-        } catch (e: any) {
-          finish(new Error(e?.message || "Failed to parse Deriv buy response"));
-        }
-      });
-
-      ws.on("unexpected-response", (_req, res) => {
-        const chunks: Buffer[] = [];
-        res.on("data", (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
-        res.on("end", () => {
-          const rawBody = Buffer.concat(chunks).toString("utf8").slice(0, 600);
-          const safeHost = (() => {
-            try {
-              const u = new URL(wsUrl);
-              return `${u.host}${u.pathname}`;
-            } catch {
-              return "deriv-ws";
-            }
-          })();
-          const dbgStr = otpDebugInfo
-            ? ` otpKeys=[${otpDebugInfo.keys.join(",")}] dataKeys=[${otpDebugInfo.dataKeys.join(",")}] direct=${otpDebugInfo.usedDirectUrl} otpLen=${otpDebugInfo.otpLen}`
-            : "";
-          finish(
-            new Error(
-              `WS HTTP ${res.statusCode} (${res.statusMessage || "Error"}) at ${safeHost} [acct=${otpAccount?.loginid || "legacy"}, sym=${params.symbol}, dur=${orderDuration}m${dbgStr}]: ${rawBody || "(empty body)"}`
-            )
-          );
-        });
-      });
-
-      ws.on("error", (err) => {
-        finish(new Error(err?.message || "Deriv buy WebSocket error"));
-      });
-
-      ws.on("close", () => {
-        if (!settled) finish(new Error("Deriv buy WebSocket closed unexpectedly"));
-      });
-    });
-  };
-
-  const { auth, proposal, b } = await withDerivOrderLock(async () => {
-    let lastError: Error | null = null;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        const propDelay = attempt === 0 ? 0 : attempt === 1 ? 250 : 400;
-        return await executeSingleOrderAttempt(duration, propDelay);
-      } catch (err: any) {
-        lastError = err instanceof Error ? err : new Error(String(err));
-        const msg = lastError.message.toLowerCase();
-
-        // Auto-step up to 15m for Forex/Basket symbols that disallow 1m-5m Rise/Fall
-        if (msg.includes("duration") && duration < 15) {
-          duration = 15;
-          symbolMinDurationCache.set(params.symbol, 15);
-          continue;
-        }
-
-        // Transient 401 on single-use OTP WS handshake: wait, fetch a fresh OTP, and retry
-        if ((msg.includes("401") || msg.includes("unexpected server response")) && attempt < 2) {
-          await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
-          continue;
-        }
-
-        throw lastError;
+      const propRes = await authOptionsRpc<any>(appId, token, propReq, params.accountTypeHint, 15000);
+      proposal = propRes.data?.proposal;
+      if (!proposal?.id) {
+        throw new Error("Failed to price Deriv contract");
       }
+      const buyRes = await authOptionsRpc<any>(
+        appId,
+        token,
+        {
+          buy: proposal.id,
+          price: Number(proposal.ask_price ?? amount) * 1.05,
+        },
+        params.accountTypeHint,
+        15000
+      );
+      b = buyRes.data?.buy;
+      break;
+    } catch (err: any) {
+      lastError = err instanceof Error ? err : new Error(String(err));
+      const msg = lastError.message.toLowerCase();
+
+      if (msg.includes("duration") && duration < 15) {
+        duration = 15;
+        symbolMinDurationCache.set(params.symbol, 15);
+        continue;
+      }
+
+      if (msg.includes("closed") || msg.includes("timed out") || msg.includes("not open")) {
+        cleanupAuthPool(poolKey, lastError.message);
+        if (attempt < 2) continue;
+      }
+
+      throw lastError;
     }
-    throw lastError || new Error("Deriv buy order failed");
-  });
+  }
 
   if (!b?.contract_id) {
-    throw new Error("Deriv buy order did not return a contract_id");
+    throw lastError || new Error("Deriv buy order did not return a contract_id");
   }
 
   return {
@@ -823,7 +1016,7 @@ export async function buyDerivContract(
       loginid: String(auth?.loginid || ""),
       balance: Number(b.balance_after ?? auth?.balance ?? 0),
       currency: String(auth?.currency || "USD"),
-      isVirtual: Boolean(auth?.isVirtual ?? auth?.is_virtual),
+      isVirtual: Boolean(auth?.isVirtual),
       fullname: auth?.fullname ? String(auth.fullname) : undefined,
     },
     buy: {
@@ -834,7 +1027,7 @@ export async function buyDerivContract(
       startTime: Number(b.start_time ?? Math.floor(Date.now() / 1000)) * 1000,
       expiryTime: (Number(b.start_time ?? Math.floor(Date.now() / 1000)) + duration * 60) * 1000,
       durationMinutes: duration,
-      entrySpot: proposal.spot ? Number(proposal.spot) : undefined,
+      entrySpot: proposal?.spot ? Number(proposal.spot) : undefined,
       longcode: b.longcode ? String(b.longcode) : undefined,
     },
   };
@@ -851,26 +1044,15 @@ export async function fetchDerivContractStatus(
     throw new Error("Deriv API token is required");
   }
 
-  let pocRes: any;
-  if (token.startsWith("pat_")) {
-    pocRes = await withDerivOrderLock(async () => {
-      const { wsUrl } = await getDerivOtpWsUrl(appId, token, accountTypeHint);
-      const [res] = await derivAuthRpc<any>(
-        appId,
-        [{ proposal_open_contract: 1, contract_id: contractId }],
-        15000,
-        wsUrl
-      );
-      return res;
-    });
-  } else {
-    [, pocRes] = await derivAuthRpc<any>(appId, [
-      { authorize: token },
-      { proposal_open_contract: 1, contract_id: contractId },
-    ]);
-  }
+  const pocRes = await authOptionsRpc<any>(
+    appId,
+    token,
+    { proposal_open_contract: 1, contract_id: contractId },
+    accountTypeHint,
+    15000
+  );
 
-  const c = pocRes?.proposal_open_contract;
+  const c = pocRes.data?.proposal_open_contract;
   if (!c) {
     throw new Error(`Contract ${contractId} not found`);
   }
