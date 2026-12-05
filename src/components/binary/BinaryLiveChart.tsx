@@ -10,6 +10,7 @@ interface BinaryLiveChartProps {
   entrySpot?: number;
   direction?: "CALL" | "PUT";
   signalDirection?: "CALL" | "PUT" | "NEUTRAL";
+  resetTrigger?: number;
 }
 
 export function BinaryLiveChart({
@@ -18,12 +19,15 @@ export function BinaryLiveChart({
   entrySpot,
   direction,
   signalDirection,
+  resetTrigger = 0,
 }: BinaryLiveChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const priceLineRef = useRef<any>(null);
   const lastFittedSymbolRef = useRef<string>("");
+  const lastPriceAnchorRef = useRef<number>(0);
+  const lastResetTriggerRef = useRef<number>(0);
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -87,12 +91,26 @@ export function BinaryLiveChart({
   }, []);
 
   useEffect(() => {
-    if (!candleSeriesRef.current || candles.length === 0) return;
+    const series = candleSeriesRef.current;
     const chart = chartRef.current;
-    const prevRange =
-      lastFittedSymbolRef.current === symbol
-        ? chart?.timeScale().getVisibleLogicalRange()
-        : null;
+    if (!series || !chart) return;
+
+    if (candles.length === 0) {
+      series.setData([]);
+      series.setMarkers([]);
+      return;
+    }
+
+    const latestClose = candles[candles.length - 1]?.close ?? 0;
+    const prevAnchor = lastPriceAnchorRef.current;
+    const priceScaleJumped =
+      prevAnchor > 0 && latestClose > 0 && (latestClose / prevAnchor > 3 || prevAnchor / latestClose > 3);
+    const shouldRefit =
+      lastFittedSymbolRef.current !== symbol ||
+      priceScaleJumped ||
+      lastResetTriggerRef.current !== resetTrigger;
+
+    const prevRange = !shouldRefit ? chart.timeScale().getVisibleLogicalRange() : null;
 
     const formatted = candles.map((c) => ({
       time: c.time as Time,
@@ -101,12 +119,12 @@ export function BinaryLiveChart({
       low: c.low,
       close: c.close,
     }));
-    candleSeriesRef.current.setData(formatted);
+    series.setData(formatted);
 
     // Add signal marker on latest candle if active signal
     if (signalDirection && signalDirection !== "NEUTRAL") {
       const last = candles[candles.length - 1];
-      candleSeriesRef.current.setMarkers([
+      series.setMarkers([
         {
           time: last.time as Time,
           position: signalDirection === "CALL" ? "belowBar" : "aboveBar",
@@ -116,25 +134,28 @@ export function BinaryLiveChart({
         },
       ]);
     } else {
-      candleSeriesRef.current.setMarkers([]);
+      series.setMarkers([]);
     }
 
-    if (lastFittedSymbolRef.current !== symbol) {
+    if (shouldRefit) {
       lastFittedSymbolRef.current = symbol;
+      lastPriceAnchorRef.current = latestClose;
+      lastResetTriggerRef.current = resetTrigger;
+      chart.priceScale("right").applyOptions({ autoScale: true });
       if (candles.length > 140) {
         // Show the latest ~140 candles cleanly while keeping all 2,000 candles scrollable to the left
-        chart?.timeScale().setVisibleLogicalRange({
+        chart.timeScale().setVisibleLogicalRange({
           from: candles.length - 140,
           to: candles.length + 5,
         });
       } else {
-        chart?.timeScale().fitContent();
+        chart.timeScale().fitContent();
       }
     } else if (prevRange) {
       // Preserve the user's exact scroll & zoom position across 7-second updates
-      chart?.timeScale().setVisibleLogicalRange(prevRange);
+      chart.timeScale().setVisibleLogicalRange(prevRange);
     }
-  }, [candles, symbol, signalDirection]);
+  }, [candles, symbol, signalDirection, resetTrigger]);
 
   useEffect(() => {
     const series = candleSeriesRef.current;

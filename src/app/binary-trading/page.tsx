@@ -159,6 +159,8 @@ export default function BinaryTradingPage() {
   >("All");
   const [calibratingSyms, setCalibratingSyms] = useState<string[]>([]);
   const [bulkAdding, setBulkAdding] = useState(false);
+  const [chartResetTrigger, setChartResetTrigger] = useState(0);
+  const [refreshingChart, setRefreshingChart] = useState(false);
 
   const filteredExplorerSymbols = useMemo(() => {
     const q = marketSearch.trim().toLowerCase();
@@ -344,6 +346,9 @@ export default function BinaryTradingPage() {
   };
 
   const handleFocusChart = async (sym: string, tf: BinaryTimeframe) => {
+    if (config && config.activeSymbol !== sym) {
+      setCandles([]);
+    }
     setConfig((prev) => (prev ? { ...prev, activeSymbol: sym, activeTimeframe: tf } : prev));
     void fetch("/api/binary/config", {
       method: "POST",
@@ -351,6 +356,19 @@ export default function BinaryTradingPage() {
       body: JSON.stringify({ activeSymbol: sym, activeTimeframe: tf }),
     });
     await fetchStatus(false, sym, tf, true);
+    setChartResetTrigger((n) => n + 1);
+  };
+
+  const handleRefreshChart = async () => {
+    if (!config || refreshingChart) return;
+    setRefreshingChart(true);
+    try {
+      await fetchStatus(true, config.activeSymbol, config.activeTimeframe, true);
+      setChartResetTrigger((n) => n + 1);
+      showToast("success", `Refreshed ${config.activeSymbol} (${config.activeTimeframe}) chart`);
+    } finally {
+      setRefreshingChart(false);
+    }
   };
 
   const handleQuickAddMarket = async (sym: string) => {
@@ -1004,6 +1022,15 @@ export default function BinaryTradingPage() {
                         <span className="text-lg font-mono tabular-nums font-bold text-[#00F0FF]">
                           {latestPrice > 0 ? latestPrice.toFixed(4) : "—"}
                         </span>
+                        <button
+                          type="button"
+                          onClick={handleRefreshChart}
+                          disabled={refreshingChart}
+                          title="Refresh chart candles & reset price scale"
+                          className="p-1.5 rounded-lg bg-[#07090E] border border-white/10 hover:border-cyan-500/40 text-slate-300 hover:text-[#00F0FF] transition-all disabled:opacity-50"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${refreshingChart ? "animate-spin" : ""}`} />
+                        </button>
                       </div>
                     </div>
 
@@ -1053,6 +1080,7 @@ export default function BinaryTradingPage() {
                       entrySpot={activeOpenOnChart?.entrySpot}
                       direction={activeOpenOnChart?.direction}
                       signalDirection={activeOpp?.direction}
+                      resetTrigger={chartResetTrigger}
                     />
                   </div>
 
