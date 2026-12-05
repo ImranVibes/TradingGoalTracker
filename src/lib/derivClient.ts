@@ -75,12 +75,12 @@ const symbolRiseFallSupportCache = new Map<
   { supported: boolean; minMinutes: number; maxMinutes: number; cachedAt: number }
 >();
 
-// Serialize OTP-authenticated Deriv orders so concurrent trades never invalidate each other's single-use OTP
-let derivOrderQueue: Promise<void> = Promise.resolve();
+// Serialize OTP-authenticated Deriv orders across all Next.js route chunks via globalThis
+const dg = globalThis as unknown as { __derivOrderQueue?: Promise<void> };
 async function withDerivOrderLock<T>(fn: () => Promise<T>): Promise<T> {
-  const prev = derivOrderQueue;
+  const prev = dg.__derivOrderQueue || Promise.resolve();
   let release!: () => void;
-  derivOrderQueue = new Promise<void>((res) => {
+  dg.__derivOrderQueue = new Promise<void>((res) => {
     release = res;
   });
   await prev;
@@ -382,13 +382,20 @@ async function getDerivOtpWsUrl(
   }
 
   const otpJson = JSON.parse(otpText);
-  const otp = otpJson?.otp || otpJson?.data?.otp;
-  const wsUrl =
+  const directWsUrl =
+    otpJson?.websocket_url ||
+    otpJson?.data?.websocket_url ||
     otpJson?.url ||
     otpJson?.data?.url ||
     otpJson?.ws_url ||
-    otpJson?.data?.ws_url ||
-    `wss://api.derivws.com/trading/v1/options/ws/${isVirtual ? "demo" : "real"}?otp=${encodeURIComponent(otp)}`;
+    otpJson?.data?.ws_url;
+  const otp = otpJson?.otp || otpJson?.data?.otp || otpJson?.token || otpJson?.data?.token;
+  if (!directWsUrl && !otp) {
+    throw new Error(`Deriv OTP response missing websocket_url/otp: ${otpText.slice(0, 300)}`);
+  }
+  const wsUrl =
+    directWsUrl ||
+    `wss://api.derivws.com/trading/v1/options/ws/${isVirtual ? "demo" : "real"}?otp=${encodeURIComponent(String(otp))}`;
 
   return {
     wsUrl,
