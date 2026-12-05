@@ -349,8 +349,8 @@ export default function BinaryTradingPage() {
       await handleFocusChart(sym, config.activeTimeframe);
       return;
     }
-    if (config.symbolConfigs.length >= 100) {
-      showToast("error", "Max 100 markets allowed");
+    if (config.symbolConfigs.length >= 150) {
+      showToast("error", "Max 150 markets allowed");
       return;
     }
     const meta = symbols.find((s) => s.symbol === sym);
@@ -371,12 +371,16 @@ export default function BinaryTradingPage() {
           "MACD_ZERO_CROSS",
           "PINBAR_REJECTION",
           "RSI_DIVERGENCE",
+          "ORDER_BLOCK_SWEEP",
+          "BB_EXTREME_SNAPBACK",
+          "EMA_RIBBON_SNIPER",
+          "DOUBLE_WICK_REVERSAL",
         ] as BinaryStrategyId[],
       },
     ];
     await patchConfig(
       { symbolConfigs: next },
-      `Added ${sym} — auto-calibrating 5,000 candles (1m–5m)...`
+      `Added ${sym} — auto-calibrating 5,000 candles (60%+ only)...`
     );
 
     // Automatically run 5,000-candle backtest & assign best strategies per timeframe
@@ -389,7 +393,7 @@ export default function BinaryTradingPage() {
           action: "calibrate",
           symbol: sym,
           candleCount: 5000,
-          minWinRate: 56,
+          minWinRate: 60,
           autoApply: true,
         }),
       });
@@ -398,7 +402,9 @@ export default function BinaryTradingPage() {
         const rec = data.matrix.markets[sym];
         showToast(
           "success",
-          `${sym} calibrated: Best ${rec.bestExpiryMinutes}m (${rec.recommendedStrategies.length} winning strategies auto-enabled)`
+          rec.recommendedStrategies.length > 0
+            ? `${sym} calibrated: Best ${rec.bestExpiryMinutes}m (${rec.recommendedStrategies.length} winning 60%+ strategies)`
+            : `${sym}: No 60%+ setup found — skipped by scanner`
         );
         await fetchStatus(true);
       }
@@ -412,14 +418,16 @@ export default function BinaryTradingPage() {
   const handleBulkAddMarkets = async (candidates: DerivMarketSymbol[]) => {
     if (!config || bulkAdding) return;
     const activeSet = new Set(config.symbolConfigs.map((s) => s.symbol));
-    const availableSlots = Math.max(0, 100 - config.symbolConfigs.length);
+    const availableSlots = Math.max(0, 150 - config.symbolConfigs.length);
     if (availableSlots === 0) {
-      showToast("error", "Max 100 markets already active");
+      showToast("error", "Max 150 markets already active");
       return;
     }
-    const toAdd = candidates.filter((c) => !activeSet.has(c.symbol)).slice(0, Math.min(20, availableSlots));
+    const toAdd = candidates
+      .filter((c) => !activeSet.has(c.symbol) && !/^(BOOM|CRASH)/i.test(c.symbol))
+      .slice(0, Math.min(20, availableSlots));
     if (toAdd.length === 0) {
-      showToast("success", "All filtered markets are already active");
+      showToast("success", "All filtered Rise/Fall markets are already active");
       return;
     }
     setBulkAdding(true);
@@ -441,12 +449,16 @@ export default function BinaryTradingPage() {
           "MACD_ZERO_CROSS",
           "PINBAR_REJECTION",
           "RSI_DIVERGENCE",
+          "ORDER_BLOCK_SWEEP",
+          "BB_EXTREME_SNAPBACK",
+          "EMA_RIBBON_SNIPER",
+          "DOUBLE_WICK_REVERSAL",
         ] as BinaryStrategyId[],
       })),
     ];
     await patchConfig(
       { symbolConfigs: next },
-      `Added ${toAdd.length} markets — auto-calibrating winning strategies...`
+      `Added ${toAdd.length} markets — calibrating 60%+ winning strategies...`
     );
     setCalibratingSyms((prev) => Array.from(new Set([...prev, ...addedSyms])));
     try {
@@ -457,7 +469,7 @@ export default function BinaryTradingPage() {
           action: "calibrate_all",
           symbols: addedSyms,
           candleCount: 5000,
-          minWinRate: 56,
+          minWinRate: 60,
           autoApply: true,
         }),
       });
@@ -465,7 +477,7 @@ export default function BinaryTradingPage() {
       if (data.success) {
         showToast(
           "success",
-          `Calibrated ${addedSyms.length} markets — top strategies auto-enabled per timeframe`
+          `Calibrated ${addedSyms.length} markets — kept only 60%+ setups`
         );
         await fetchStatus(true);
       }
@@ -473,6 +485,41 @@ export default function BinaryTradingPage() {
       // ignore
     } finally {
       setCalibratingSyms((prev) => prev.filter((s) => !addedSyms.includes(s)));
+      setBulkAdding(false);
+    }
+  };
+
+  const handleSyncAndCalibrateAll = async () => {
+    if (bulkAdding) return;
+    setBulkAdding(true);
+    showToast(
+      "success",
+      "Loading all Deriv Rise/Fall markets & testing 14 strategies (keeping 60%+ only)..."
+    );
+    try {
+      const res = await fetch("/api/binary/matrix", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "sync_and_calibrate_all",
+          candleCount: 2500,
+          minWinRate: 60,
+          autoApply: true,
+        }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        showToast(
+          "success",
+          `Synced ${data.totalMarkets} markets: ${data.qualifiedMarkets} high-accuracy (60%+) active, ${data.skippedWeakMarkets} weak skipped`
+        );
+        await fetchStatus(true);
+      } else {
+        showToast("error", data.error || "All-market calibration failed");
+      }
+    } catch {
+      showToast("error", "Network error during all-market calibration");
+    } finally {
       setBulkAdding(false);
     }
   };
@@ -1097,8 +1144,22 @@ export default function BinaryTradingPage() {
                       </h3>
                       <div className="flex items-center gap-1.5">
                         <span className="text-[10px] font-mono text-slate-400">
-                          {config?.symbolConfigs.length ?? 0}/100
+                          {config?.symbolConfigs.length ?? 0}/150
                         </span>
+                        <button
+                          type="button"
+                          onClick={handleSyncAndCalibrateAll}
+                          disabled={bulkAdding}
+                          title="Add all Rise/Fall Deriv markets & keep only 60%+ win-rate setups"
+                          className="px-2 py-1 rounded-lg text-[10px] font-bold bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-[#10B981] disabled:opacity-40 transition-all flex items-center gap-1"
+                        >
+                          {bulkAdding ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Sparkles className="w-3 h-3" />
+                          )}
+                          Scan All (60%+)
+                        </button>
                         {(config?.symbolConfigs.length ?? 0) > 1 && (
                           <button
                             type="button"
@@ -1123,7 +1184,7 @@ export default function BinaryTradingPage() {
                         <button
                           type="button"
                           onClick={() => handleBulkAddMarkets(filteredExplorerSymbols)}
-                          disabled={bulkAdding || (config?.symbolConfigs.length ?? 0) >= 100}
+                          disabled={bulkAdding || (config?.symbolConfigs.length ?? 0) >= 150}
                           title="Add up to 20 filtered markets & auto-calibrate winning strategies"
                           className="px-2 py-1 rounded-lg text-[10px] font-bold bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-[#00F0FF] disabled:opacity-40 transition-all flex items-center gap-1"
                         >
@@ -1132,7 +1193,7 @@ export default function BinaryTradingPage() {
                           ) : (
                             <Plus className="w-3 h-3" />
                           )}
-                          Add 20
+                          +20
                         </button>
                       </div>
                     </div>

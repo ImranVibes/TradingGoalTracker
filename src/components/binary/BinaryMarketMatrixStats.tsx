@@ -27,7 +27,7 @@ export function BinaryMarketMatrixStats({
   const [selectedSymbol, setSelectedSymbol] = useState<string>(
     symbolConfigs[0]?.symbol || "R_100"
   );
-  const [minWinRate, setMinWinRate] = useState(56);
+  const [minWinRate, setMinWinRate] = useState(60);
   const [calibrating, setCalibrating] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -105,7 +105,7 @@ export function BinaryMarketMatrixStats({
             Database Market × Strategy Calibration Matrix (5,000 Candles · 1m–5m)
           </h4>
           <p className="text-xs text-slate-400">
-            Tests all 10 strategies on 5,000 candles across 1m, 2m, 3m, 4m &amp; 5m expiries, grades each strategy (S–F), saves to database, and auto-enables only winning strategies per market.
+            Tests all 14 strategies on 5,000 candles across 1m, 2m, 3m, 4m &amp; 5m expiries, grades each strategy (S–F), saves to database, and auto-enables only winning strategies (skips weak charts).
           </p>
         </div>
 

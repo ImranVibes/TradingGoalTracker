@@ -5,15 +5,18 @@ import {
   calibrateSymbolMatrix,
   getBinaryMarketMatrix,
 } from "@/lib/binaryMatrixDb";
-import { getBinaryBotConfig } from "@/lib/binaryEngineRunner";
+import { getBinaryBotConfig, saveBinaryBotConfig } from "@/lib/binaryEngineRunner";
+import { fetchDerivActiveSymbols } from "@/lib/derivClient";
+import { ALL_BINARY_STRATEGIES, type BinaryTimeframe } from "@/lib/binaryStrategy";
 
 export const dynamic = "force-dynamic";
 
 const MatrixActionSchema = z.object({
-  action: z.enum(["calibrate", "apply"]),
-  symbol: z.string().optional(), // if omitted on calibrate, calibrates all active watchlist symbols
+  action: z.enum(["calibrate", "calibrate_all", "apply", "sync_and_calibrate_all"]),
+  symbol: z.string().optional(),
+  symbols: z.array(z.string()).optional(),
   candleCount: z.number().int().min(500).max(5000).default(5000),
-  minWinRate: z.number().min(45).max(85).default(56),
+  minWinRate: z.number().min(45).max(85).default(60),
   autoApply: z.boolean().default(true),
 });
 
@@ -40,25 +43,53 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { action, symbol, candleCount, minWinRate, autoApply } = parsed.data;
+    const { action, symbol, symbols: requestedSymbols, candleCount, minWinRate, autoApply } =
+      parsed.data;
 
     if (action === "apply") {
       const res = await applyMatrixToBotConfig(symbol ? [symbol] : undefined);
       return NextResponse.json({ success: true, ...res });
     }
 
-    const config = await getBinaryBotConfig();
+    let config = await getBinaryBotConfig();
+    if (action === "sync_and_calibrate_all") {
+      const allActive = await fetchDerivActiveSymbols(config.derivAppId);
+      const existingMap = new Map(config.symbolConfigs.map((s) => [s.symbol, s]));
+      const allStratIds = ALL_BINARY_STRATEGIES.map((s) => s.id);
+      const nextConfigs = [...config.symbolConfigs];
+
+      for (const m of allActive) {
+        if (/^(BOOM|CRASH)/i.test(m.symbol)) continue; // Boom/Crash has no Rise/Fall binary contracts
+        if (!existingMap.has(m.symbol) && nextConfigs.length < 150) {
+          nextConfigs.push({
+            symbol: m.symbol,
+            label: m.label || m.symbol,
+            timeframes: ["1m", "2m", "3m", "5m"] as BinaryTimeframe[],
+            enabledStrategies: allStratIds,
+          });
+        }
+      }
+      config = await saveBinaryBotConfig({ symbolConfigs: nextConfigs });
+    }
+
     const targets = symbol
       ? [symbol]
-      : config.symbolConfigs.map((s) => s.symbol).slice(0, 40);
+      : requestedSymbols && requestedSymbols.length > 0
+      ? requestedSymbols.slice(0, 100)
+      : config.symbolConfigs
+          .map((s) => s.symbol)
+          .filter((sym) => !/^(BOOM|CRASH)/i.test(sym))
+          .slice(0, 100);
 
     const results = [];
-    for (const sym of targets) {
-      try {
-        const rec = await calibrateSymbolMatrix(sym, candleCount, minWinRate);
-        results.push(rec);
-      } catch (e: any) {
-        console.error(`Matrix calibration failed for ${sym}:`, e?.message);
+    // Process in parallel chunks of 5 for fast calibration across all Deriv markets
+    for (let i = 0; i < targets.length; i += 5) {
+      const chunk = targets.slice(i, i + 5);
+      const chunkRes = await Promise.allSettled(
+        chunk.map((sym) => calibrateSymbolMatrix(sym, candleCount, minWinRate))
+      );
+      for (const r of chunkRes) {
+        if (r.status === "fulfilled") results.push(r.value);
       }
     }
 
@@ -69,10 +100,18 @@ export async function POST(req: NextRequest) {
     }
 
     const matrix = await getBinaryMarketMatrix();
+    const latestConfig = await getBinaryBotConfig();
+    const qualifiedCount = latestConfig.symbolConfigs.filter(
+      (s) => s.timeframes.length > 0 && s.enabledStrategies.length > 0
+    ).length;
+
     return NextResponse.json({
       success: true,
       calibratedCount: results.length,
       appliedCount: applied,
+      totalMarkets: latestConfig.symbolConfigs.length,
+      qualifiedMarkets: qualifiedCount,
+      skippedWeakMarkets: latestConfig.symbolConfigs.length - qualifiedCount,
       matrix,
     });
   } catch (err: any) {

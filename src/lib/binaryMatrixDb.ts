@@ -68,7 +68,7 @@ export async function saveBinaryMarketMatrix(store: BinaryMarketMatrixStore): Pr
 export async function calibrateSymbolMatrix(
   symbol: string,
   candleCount = 5000,
-  minWinRateToEnable = 56
+  minWinRateToEnable = 60
 ): Promise<MarketCalibrationRecord> {
   const config = await getBinaryBotConfig();
   const safeCount = Math.min(Math.max(candleCount, 500), 5000);
@@ -97,7 +97,7 @@ export async function calibrateSymbolMatrix(
       martingaleMaxSteps: 3,
       maxSingleStakeUsd: 25,
       executionMode: "OR_MODE",
-      minConfidence: 68,
+      minConfidence: 74,
       enabledStrategies: allStratIds,
     });
 
@@ -137,20 +137,10 @@ export async function calibrateSymbolMatrix(
     }
   }
 
-  // Aggregate best & worst strategies across the best expiry (or best peak across 1-5m)
-  const recommended = bestRow.strategies
+  // Aggregate strictly qualifying strategies across the best expiry (no losing fallback!)
+  const finalRecommended = bestRow.strategies
     .filter((s) => s.trades >= 3 && s.winRatePct >= minWinRateToEnable)
     .map((s) => s.strategyId);
-
-  // Fallback: if none hit threshold at bestRow, pick top 2 strategies by winRate with trades >= 3
-  const finalRecommended =
-    recommended.length > 0
-      ? recommended
-      : [...bestRow.strategies]
-          .filter((s) => s.trades >= 3)
-          .sort((a, b) => b.winRatePct - a.winRatePct)
-          .slice(0, 2)
-          .map((s) => s.strategyId);
 
   const recSet = new Set(finalRecommended);
   const avoidStrategies = allStratIds.filter((id) => !recSet.has(id));
@@ -175,19 +165,6 @@ export async function calibrateSymbolMatrix(
     if (winners.length > 0) {
       recommendedTimeframes.push(tf);
     }
-  }
-
-  if (recommendedTimeframes.length === 0) {
-    const fallbackTf: BinaryTimeframe =
-      bestRow.expiryMinutes === 5
-        ? "5m"
-        : bestRow.expiryMinutes === 3
-        ? "3m"
-        : bestRow.expiryMinutes === 2
-        ? "2m"
-        : "1m";
-    recommendedTimeframes.push(fallbackTf);
-    tfMap[fallbackTf] = finalRecommended;
   }
 
   const record: MarketCalibrationRecord = {
@@ -220,17 +197,15 @@ export async function applyMatrixToBotConfig(
   const nextConfigs = config.symbolConfigs.map((sc) => {
     if (symbolsToApply && !symbolsToApply.includes(sc.symbol)) return sc;
     const rec = store.markets[sc.symbol];
-    if (!rec || rec.recommendedStrategies.length === 0) return sc;
+    if (!rec) return sc;
     updatedCount += 1;
+    // If no timeframe/strategy passed minWinRate, leave timeframes & enabledStrategies empty so scanner skips this weak chart
     return {
       ...sc,
-      timeframes:
-        rec.recommendedTimeframes && rec.recommendedTimeframes.length > 0
-          ? rec.recommendedTimeframes
-          : sc.timeframes,
+      timeframes: rec.recommendedTimeframes || [],
       expiryCandlesOverride: rec.bestExpiryMinutes,
-      enabledStrategies: rec.recommendedStrategies,
-      strategiesByTimeframe: rec.strategiesByTimeframe,
+      enabledStrategies: rec.recommendedStrategies || [],
+      strategiesByTimeframe: rec.strategiesByTimeframe || {},
     };
   });
 

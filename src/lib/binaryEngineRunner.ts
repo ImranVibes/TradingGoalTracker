@@ -238,7 +238,7 @@ export async function getBinaryBotConfig(): Promise<BinaryBotConfig> {
     derivRealToken: saved?.derivRealToken || "",
     symbolConfigs:
       Array.isArray(saved?.symbolConfigs) && saved!.symbolConfigs.length > 0
-        ? saved!.symbolConfigs.slice(0, 100)
+        ? saved!.symbolConfigs.slice(0, 150)
         : DEFAULT_BINARY_CONFIG.symbolConfigs,
     disabledStrategies: Array.isArray(saved?.disabledStrategies) ? saved!.disabledStrategies : [],
   };
@@ -264,7 +264,7 @@ export async function saveBinaryBotConfig(patch: Partial<BinaryBotConfig>): Prom
     dailyTakeProfitValue: Math.max(1, Number(patch.dailyTakeProfitValue ?? current.dailyTakeProfitValue) || 100),
     autoPruneMinWinRate: Math.min(Math.max(Number(patch.autoPruneMinWinRate ?? current.autoPruneMinWinRate) || 55, 30), 85),
     autoPruneWindow: Math.min(Math.max(Math.round(Number(patch.autoPruneWindow ?? current.autoPruneWindow) || 20), 5), 100),
-    symbolConfigs: (patch.symbolConfigs ?? current.symbolConfigs).slice(0, 100),
+    symbolConfigs: (patch.symbolConfigs ?? current.symbolConfigs).slice(0, 150),
   };
 
   await setSettingValue(BINARY_CONFIG_KEY, merged);
@@ -628,7 +628,13 @@ export async function runBinaryEngineCycle(
     }> = [];
 
     for (const sc of config.symbolConfigs) {
+      if (/^(BOOM|CRASH)/i.test(sc.symbol)) continue;
       for (const tf of sc.timeframes) {
+        const tfSpecific = sc.strategiesByTimeframe?.[tf];
+        const baseStrats = tfSpecific !== undefined ? tfSpecific : sc.enabledStrategies;
+        const allowed = (baseStrats || []).filter((s) => !config.disabledStrategies.includes(s));
+        // Skip weak charts/timeframes with 0 qualifying strategies (always keep viewed chart)
+        if (allowed.length === 0 && !(sc.symbol === activeSym && tf === activeTf)) continue;
         chartTargets.push({ symbol: sc.symbol, timeframe: tf, cfg: sc });
       }
     }
@@ -636,12 +642,12 @@ export async function runBinaryEngineCycle(
       chartTargets.unshift({ symbol: activeSym, timeframe: activeTf });
     }
 
-    // Fetch candles concurrently in batches of 6
+    // Fetch candles concurrently in batches of 10
     const radar: RadarOpportunity[] = [];
     const latestPriceBySymbol: Record<string, number> = {};
 
-    for (let i = 0; i < chartTargets.length; i += 6) {
-      const batch = chartTargets.slice(i, i + 6);
+    for (let i = 0; i < chartTargets.length; i += 10) {
+      const batch = chartTargets.slice(i, i + 10);
       await Promise.allSettled(
         batch.map(async (target) => {
           const key = `${target.symbol}:${target.timeframe}`;

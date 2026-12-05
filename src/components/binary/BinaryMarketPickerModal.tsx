@@ -72,7 +72,7 @@ export function BinaryMarketPickerModal({
         setEditingSymbol(next[0]?.symbol || null);
       }
     } else {
-      if (draft.length >= 100) return;
+      if (draft.length >= 150) return;
       const newEntry: SymbolBinaryConfig = {
         symbol: symObj.symbol,
         label: symObj.label,
@@ -144,10 +144,10 @@ export function BinaryMarketPickerModal({
           <div>
             <h3 className="text-base font-bold text-white flex items-center gap-2">
               <Sliders className="w-4 h-4 text-[#00F0FF]" />
-              Multi-Market &amp; Timeframe Scanner Matrix ({draft.length}/100)
+              Multi-Market &amp; Timeframe Scanner Matrix ({draft.length}/150)
             </h3>
             <p className="text-xs text-slate-400">
-              Select up to 100 Deriv markets and customize timeframes, expiry candles, and strategies per symbol.
+              Select up to 150 Deriv markets and customize timeframes, expiry candles, and strategies per symbol.
             </p>
           </div>
           <div className="flex items-center gap-2">

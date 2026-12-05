@@ -10,7 +10,11 @@ export type BinaryStrategyId =
   | "STOCH_RSI_SNAP"
   | "MACD_ZERO_CROSS"
   | "PINBAR_REJECTION"
-  | "RSI_DIVERGENCE";
+  | "RSI_DIVERGENCE"
+  | "ORDER_BLOCK_SWEEP"
+  | "BB_EXTREME_SNAPBACK"
+  | "EMA_RIBBON_SNIPER"
+  | "DOUBLE_WICK_REVERSAL";
 
 export type BinaryTimeframe = "1m" | "2m" | "3m" | "5m" | "1h";
 export type BinaryDirection = "CALL" | "PUT" | "NEUTRAL";
@@ -138,6 +142,38 @@ export const ALL_BINARY_STRATEGIES: BinaryStrategyMeta[] = [
     defaultExpiryCandles: 2,
     regimeFit: "Exhaustion Reversal",
     summary: "10-bar price vs RSI(7) bullish/bearish divergence confirmed by directional close.",
+  },
+  {
+    id: "ORDER_BLOCK_SWEEP",
+    name: "Order Block + Liquidity Sweep Sniper",
+    shortName: "Order Block Sweep",
+    defaultExpiryCandles: 2,
+    regimeFit: "Institutional Reversal",
+    summary: "20-bar sweep tapping an unmitigated impulse Order Block with RSI extreme & rejection wick.",
+  },
+  {
+    id: "BB_EXTREME_SNAPBACK",
+    name: "BB(2.75) Extreme Spike Snapback",
+    shortName: "BB 2.75 Snapback",
+    defaultExpiryCandles: 1,
+    regimeFit: "Extreme Mean Reversion",
+    summary: "Rare >2.75-sigma Bollinger spike with >=50% rejection wick and RSI(7) < 20 or > 80.",
+  },
+  {
+    id: "EMA_RIBBON_SNIPER",
+    name: "EMA(9/21/50) Trend Pullback Sniper",
+    shortName: "EMA Ribbon Sniper",
+    defaultExpiryCandles: 2,
+    regimeFit: "Strong Trend (ADX > 24)",
+    summary: "Strict EMA(9>21>50) trend pullback to EMA(21) with strong engulfing/wick confirmation.",
+  },
+  {
+    id: "DOUBLE_WICK_REVERSAL",
+    name: "Dual-Candle Rejection Exhaustion",
+    shortName: "Double Wick Flip",
+    defaultExpiryCandles: 1,
+    regimeFit: "Support / Resistance",
+    summary: "Two consecutive rejection wicks (>=48%) at Bollinger extreme with RSI(7) hook.",
   },
 ];
 
@@ -842,6 +878,187 @@ export function analyzeBinarySignal(
         confidence: 77,
         expiryCandles: 2,
         reason: `Bearish RSI(7) Divergence (higher price high, lower RSI ${rsi7Arr[idx - 1].toFixed(1)})`,
+      });
+    }
+  }
+
+  // 11. ORDER_BLOCK_SWEEP (20-bar sweep + impulse Order Block tap + rejection wick + RSI extreme)
+  if (enabledSet.has("ORDER_BLOCK_SWEEP") && idx >= 22) {
+    const range = Math.max(curr.high - curr.low, 1e-9);
+    const lowerWick = Math.min(curr.open, curr.close) - curr.low;
+    const upperWick = curr.high - Math.max(curr.open, curr.close);
+    let bullObLow = -1;
+    let bullObHigh = -1;
+    let bearObLow = -1;
+    let bearObHigh = -1;
+
+    for (let k = idx - 4; k >= Math.max(2, idx - 18); k--) {
+      const ob = candles[k];
+      const next1 = candles[k + 1];
+      const next2 = candles[k + 2];
+      if (
+        bullObLow < 0 &&
+        ob.close < ob.open &&
+        next1.close > next1.open &&
+        next2.close - ob.low >= atr20 * 1.6
+      ) {
+        bullObLow = ob.low;
+        bullObHigh = ob.high;
+      }
+      if (
+        bearObLow < 0 &&
+        ob.close > ob.open &&
+        next1.close < next1.open &&
+        ob.high - next2.close >= atr20 * 1.6
+      ) {
+        bearObLow = ob.low;
+        bearObHigh = ob.high;
+      }
+    }
+
+    if (
+      bullObLow > 0 &&
+      curr.low <= bullObHigh &&
+      curr.close >= bullObLow &&
+      lowerWick / range >= 0.45 &&
+      rsi7 <= 32
+    ) {
+      votes.push({
+        strategyId: "ORDER_BLOCK_SWEEP",
+        direction: "CALL",
+        confidence: 84,
+        expiryCandles: 2,
+        reason: `Bullish Order Block tap (${bullObLow.toFixed(4)}) + ${(
+          (lowerWick / range) *
+          100
+        ).toFixed(0)}% wick + RSI7=${rsi7.toFixed(1)}`,
+      });
+    } else if (
+      bearObLow > 0 &&
+      curr.high >= bearObLow &&
+      curr.close <= bearObHigh &&
+      upperWick / range >= 0.45 &&
+      rsi7 >= 68
+    ) {
+      votes.push({
+        strategyId: "ORDER_BLOCK_SWEEP",
+        direction: "PUT",
+        confidence: 84,
+        expiryCandles: 2,
+        reason: `Bearish Order Block tap (${bearObHigh.toFixed(4)}) + ${(
+          (upperWick / range) *
+          100
+        ).toFixed(0)}% wick + RSI7=${rsi7.toFixed(1)}`,
+      });
+    }
+  }
+
+  // 12. BB_EXTREME_SNAPBACK (BB(20, 2.75) spike + rejection wick >= 50% + RSI(7) < 20 / > 80)
+  if (enabledSet.has("BB_EXTREME_SNAPBACK")) {
+    const bb275 = calcBollingerAt(closes, idx, 20, 2.75);
+    const range = Math.max(curr.high - curr.low, 1e-9);
+    const lowerWick = Math.min(curr.open, curr.close) - curr.low;
+    const upperWick = curr.high - Math.max(curr.open, curr.close);
+
+    if (curr.low < bb275.lower && lowerWick / range >= 0.5 && rsi7 <= 22) {
+      votes.push({
+        strategyId: "BB_EXTREME_SNAPBACK",
+        direction: "CALL",
+        confidence: 88,
+        expiryCandles: 1,
+        reason: `Extreme BB(2.75) lower spike + ${((lowerWick / range) * 100).toFixed(0)}% rejection + RSI7=${rsi7.toFixed(1)}`,
+      });
+    } else if (curr.high > bb275.upper && upperWick / range >= 0.5 && rsi7 >= 78) {
+      votes.push({
+        strategyId: "BB_EXTREME_SNAPBACK",
+        direction: "PUT",
+        confidence: 88,
+        expiryCandles: 1,
+        reason: `Extreme BB(2.75) upper spike + ${((upperWick / range) * 100).toFixed(0)}% rejection + RSI7=${rsi7.toFixed(1)}`,
+      });
+    }
+  }
+
+  // 13. EMA_RIBBON_SNIPER (EMA 9>21>50 alignment + ADX > 24 + EMA21 pullback + confirmation)
+  if (enabledSet.has("EMA_RIBBON_SNIPER") && adx14 >= 24) {
+    const range = Math.max(curr.high - curr.low, 1e-9);
+    const body = Math.abs(curr.close - curr.open);
+    const lowerWick = Math.min(curr.open, curr.close) - curr.low;
+    const upperWick = curr.high - Math.max(curr.open, curr.close);
+
+    if (
+      ema9 > ema21 &&
+      ema21 > ema50 &&
+      curr.low <= ema21 * 1.0005 &&
+      curr.close > ema9 &&
+      curr.close > curr.open &&
+      (body / range >= 0.5 || lowerWick / range >= 0.45) &&
+      rsi7 >= 45 &&
+      rsi7 <= 68
+    ) {
+      votes.push({
+        strategyId: "EMA_RIBBON_SNIPER",
+        direction: "CALL",
+        confidence: 82,
+        expiryCandles: 2,
+        reason: `EMA(9/21/50) Bullish Ribbon Pullback + ADX=${adx14.toFixed(0)}`,
+      });
+    } else if (
+      ema9 < ema21 &&
+      ema21 < ema50 &&
+      curr.high >= ema21 * 0.9995 &&
+      curr.close < ema9 &&
+      curr.close < curr.open &&
+      (body / range >= 0.5 || upperWick / range >= 0.45) &&
+      rsi7 <= 55 &&
+      rsi7 >= 32
+    ) {
+      votes.push({
+        strategyId: "EMA_RIBBON_SNIPER",
+        direction: "PUT",
+        confidence: 82,
+        expiryCandles: 2,
+        reason: `EMA(9/21/50) Bearish Ribbon Pullback + ADX=${adx14.toFixed(0)}`,
+      });
+    }
+  }
+
+  // 14. DOUBLE_WICK_REVERSAL (Two consecutive >= 48% rejection wicks at BB20 edge + RSI7 hook)
+  if (enabledSet.has("DOUBLE_WICK_REVERSAL")) {
+    const rCurr = Math.max(curr.high - curr.low, 1e-9);
+    const rPrev = Math.max(prev.high - prev.low, 1e-9);
+    const lwCurr = (Math.min(curr.open, curr.close) - curr.low) / rCurr;
+    const lwPrev = (Math.min(prev.open, prev.close) - prev.low) / rPrev;
+    const uwCurr = (curr.high - Math.max(curr.open, curr.close)) / rCurr;
+    const uwPrev = (prev.high - Math.max(prev.open, prev.close)) / rPrev;
+
+    if (
+      lwCurr >= 0.48 &&
+      lwPrev >= 0.48 &&
+      Math.min(curr.low, prev.low) <= bb20.lower &&
+      rsi7 <= 35 &&
+      curr.close >= prev.close
+    ) {
+      votes.push({
+        strategyId: "DOUBLE_WICK_REVERSAL",
+        direction: "CALL",
+        confidence: 83,
+        expiryCandles: 1,
+        reason: `Dual Bullish Rejection Wicks at BB lower + RSI7=${rsi7.toFixed(1)}`,
+      });
+    } else if (
+      uwCurr >= 0.48 &&
+      uwPrev >= 0.48 &&
+      Math.max(curr.high, prev.high) >= bb20.upper &&
+      rsi7 >= 65 &&
+      curr.close <= prev.close
+    ) {
+      votes.push({
+        strategyId: "DOUBLE_WICK_REVERSAL",
+        direction: "PUT",
+        confidence: 83,
+        expiryCandles: 1,
+        reason: `Dual Bearish Rejection Wicks at BB upper + RSI7=${rsi7.toFixed(1)}`,
       });
     }
   }
