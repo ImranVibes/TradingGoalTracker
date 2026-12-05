@@ -104,6 +104,7 @@ export function runBinaryBacktest(params: BinaryBacktestParams): BinaryBacktestR
   let currentLossStreak = 0;
   let longestLossStreak = 0;
   let martingaleStep = 0;
+  let accumulatedMtgLoss = 0;
 
   const equityCurve: Array<{ time: number; balance: number }> = [];
   const allTrades: BacktestTradeRecord[] = [];
@@ -162,7 +163,10 @@ export function runBinaryBacktest(params: BinaryBacktestParams): BinaryBacktestR
 
       const rawStake =
         martingaleEnabled && martingaleStep > 0
-          ? baseStake * Math.pow(martingaleMultiplier, martingaleStep)
+          ? Math.max(
+              baseStake * Math.pow(martingaleMultiplier, martingaleStep),
+              (accumulatedMtgLoss + baseStake * 0.25) / safePayout
+            )
           : baseStake;
 
       const stake = Math.min(
@@ -205,13 +209,20 @@ export function runBinaryBacktest(params: BinaryBacktestParams): BinaryBacktestR
         grossProfit += pnl;
         currentLossStreak = 0;
         martingaleStep = 0;
+        accumulatedMtgLoss = 0;
       } else if (result === "LOSS") {
         losses += 1;
         grossLoss += Math.abs(pnl);
         currentLossStreak += 1;
         if (currentLossStreak > longestLossStreak) longestLossStreak = currentLossStreak;
         if (martingaleEnabled) {
-          martingaleStep = martingaleStep + 1 > martingaleMaxSteps ? 0 : martingaleStep + 1;
+          if (martingaleStep + 1 > martingaleMaxSteps) {
+            martingaleStep = 0;
+            accumulatedMtgLoss = 0;
+          } else {
+            martingaleStep += 1;
+            accumulatedMtgLoss += stake;
+          }
         }
       }
 

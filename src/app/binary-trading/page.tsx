@@ -2423,7 +2423,7 @@ export default function BinaryTradingPage() {
                                   t.mtgRecovery?.status === "S3_WIN" ? (
                                   <span className="inline-flex items-center gap-1.5">
                                     <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-[#10B981] text-[10px] font-bold">
-                                      S{t.mtgRecovery.step} WIN
+                                      S{t.mtgRecovery.step} WIN{t.mtgRecovery.stepDirection ? ` (${t.mtgRecovery.stepDirection})` : ""}
                                     </span>
                                     <span className="text-slate-300">
                                       Need ${t.mtgRecovery.stepStakeUsd.toFixed(2)}
@@ -2451,10 +2451,10 @@ export default function BinaryTradingPage() {
                                 ) : (
                                   <span className="inline-flex items-center gap-1.5">
                                     <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[10px] font-bold">
-                                      Analyzing S1–S3...
+                                      Waiting S{t.mtgRecovery?.step ?? 1} Signal...
                                     </span>
                                     <span className="text-slate-400 text-[10px]">
-                                      S1: ${(t.stakeUsd * whatIfMult).toFixed(2)}
+                                      Next: ${(t.mtgRecovery?.stepStakeUsd ?? t.stakeUsd * whatIfMult).toFixed(2)}
                                     </span>
                                   </span>
                                 )}

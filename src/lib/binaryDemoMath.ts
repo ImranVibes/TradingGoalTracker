@@ -23,6 +23,7 @@ export interface BinaryOpenContract {
 export interface BinaryMtgRecoveryInfo {
   status: "S1_WIN" | "S2_WIN" | "S3_WIN" | "FAILED" | "PENDING";
   step: 1 | 2 | 3;
+  stepDirection?: "CALL" | "PUT";
   stepStakeUsd: number;
   totalMtgStakeUsd: number;
   netAfterRecoveryUsd: number;
@@ -427,64 +428,117 @@ export function simulateWhatIfMartingale(
 }
 
 /**
- * Analyzes up to `maxSteps` (default 3: S1, S2, S3) subsequent recovery windows
- * after a LOSING trade's expiryTime to determine which Martingale step would have
- * recovered the loss and how much stake was required.
+ * Signal-Based Smart Martingale Recovery Analyzer:
+ * After a LOSING trade, scans forward through subsequent candles to find up to
+ * `maxSteps` (S1, S2, S3) high-precision AI signals (in ANY direction, CALL or PUT)
+ * rather than blindly doubling on the very next candle. Sizes each step to recover
+ * all accumulated losses plus profit.
  */
 export function analyzeLossMartingaleRecovery(
   trade: BinaryClosedTrade,
-  candles: Array<{ time: number; open: number; close: number }>,
+  candles: Array<{ time: number; open: number; high?: number; low?: number; close: number }>,
   multiplier = 2.1,
-  maxSteps = 3
+  maxSteps = 3,
+  findSignalAt?: (
+    windowSlice: Array<{ time: number; open: number; high: number; low: number; close: number }>
+  ) => { direction: "CALL" | "PUT" | "NEUTRAL"; confidence: number; expiryCandles?: number }
 ): BinaryMtgRecoveryInfo {
-  const stepMs = Math.max(1, trade.durationMinutes || 1) * 60_000;
-  const payoutRatio = (trade.payoutPct || 85) / 100;
-  let cumulativeLoss = -Math.abs(trade.netPnlUsd || trade.stakeUsd);
+  const payoutRatio = Math.max(0.5, (trade.payoutPct || 85) / 100);
+  const absInitialLoss = Math.abs(trade.netPnlUsd || trade.stakeUsd);
+  let cumulativeLoss = absInitialLoss;
   let totalMtgStake = 0;
 
+  // Start scanning from the first candle at/after the losing trade's expiry
+  let cursor = candles.findIndex((c) => c.time * 1000 >= trade.expiryTime);
+  if (cursor < 0 || candles.length === 0) {
+    const s1Stake = Number(
+      Math.max(
+        trade.stakeUsd * multiplier,
+        (absInitialLoss + trade.stakeUsd * 0.25) / payoutRatio
+      ).toFixed(2)
+    );
+    return {
+      status: "PENDING",
+      step: 1,
+      stepStakeUsd: s1Stake,
+      totalMtgStakeUsd: s1Stake,
+      netAfterRecoveryUsd: Number((-absInitialLoss).toFixed(2)),
+      checkedUpToMs: candles.length > 0 ? candles[candles.length - 1].time * 1000 : 0,
+    };
+  }
+
+  const normalizedCandles = candles.map((c) => ({
+    time: c.time,
+    open: c.open,
+    high: c.high ?? Math.max(c.open, c.close),
+    low: c.low ?? Math.min(c.open, c.close),
+    close: c.close,
+  }));
+
+  const defaultExpiryCandles = Math.max(1, Math.min(5, trade.durationMinutes || 1));
+
   for (let step = 1; step <= maxSteps; step++) {
-    const stepStartMs = trade.expiryTime + (step - 1) * stepMs;
-    const stepEndMs = stepStartMs + stepMs;
-    const stepStake = Number((trade.stakeUsd * Math.pow(multiplier, step)).toFixed(2));
+    const multStake = Number((trade.stakeUsd * Math.pow(multiplier, step)).toFixed(2));
+    const exactRecoveryStake = Number(
+      ((cumulativeLoss + trade.stakeUsd * 0.25) / payoutRatio).toFixed(2)
+    );
+    const stepStake = Math.max(multStake, exactRecoveryStake);
     totalMtgStake = Number((totalMtgStake + stepStake).toFixed(2));
 
-    // Find entry candle (at/right after stepStartMs) and exit candle (covering stepEndMs)
-    const entryCandle = candles.find((c) => c.time * 1000 >= stepStartMs - 60_000);
-    const exitCandle = [...candles]
-      .reverse()
-      .find((c) => c.time * 1000 <= stepEndMs && c.time * 1000 >= stepEndMs - 120_000);
+    let signalIdx = -1;
+    let sigDir: "CALL" | "PUT" = trade.direction;
+    let expiryCandles = defaultExpiryCandles;
 
-    const lastCandleMs = candles.length > 0 ? candles[candles.length - 1].time * 1000 : 0;
-    if (!entryCandle || !exitCandle || lastCandleMs < stepEndMs - 60_000) {
+    if (findSignalAt) {
+      // Scan forward for the next high-precision AI signal (CALL or PUT)
+      for (let i = Math.max(cursor, 35); i < normalizedCandles.length; i++) {
+        const slice = normalizedCandles.slice(Math.max(0, i - 80), i + 1);
+        const sig = findSignalAt(slice);
+        if (sig.direction !== "NEUTRAL") {
+          signalIdx = i;
+          sigDir = sig.direction;
+          expiryCandles = Math.max(1, Math.min(5, sig.expiryCandles ?? defaultExpiryCandles));
+          break;
+        }
+      }
+    } else if (cursor + defaultExpiryCandles < normalizedCandles.length) {
+      signalIdx = cursor;
+    }
+
+    const lastCandleMs = normalizedCandles[normalizedCandles.length - 1].time * 1000;
+
+    if (signalIdx < 0 || signalIdx + expiryCandles >= normalizedCandles.length) {
       return {
         status: "PENDING",
         step: step as 1 | 2 | 3,
+        stepDirection: signalIdx >= 0 ? sigDir : undefined,
         stepStakeUsd: stepStake,
         totalMtgStakeUsd: totalMtgStake,
-        netAfterRecoveryUsd: Number(cumulativeLoss.toFixed(2)),
+        netAfterRecoveryUsd: Number((-cumulativeLoss).toFixed(2)),
         checkedUpToMs: lastCandleMs,
       };
     }
 
-    const entryPrice = entryCandle.open;
-    const exitPrice = exitCandle.close;
-    const won =
-      trade.direction === "CALL" ? exitPrice > entryPrice : exitPrice < entryPrice;
+    const entryPrice = normalizedCandles[signalIdx].close;
+    const exitPrice = normalizedCandles[signalIdx + expiryCandles].close;
+    const won = sigDir === "CALL" ? exitPrice > entryPrice : exitPrice < entryPrice;
 
     if (won) {
       const winProfit = stepStake * payoutRatio;
-      const netRecovered = Number((cumulativeLoss + winProfit).toFixed(2));
+      const netRecovered = Number((winProfit - cumulativeLoss).toFixed(2));
       return {
         status: step === 1 ? "S1_WIN" : step === 2 ? "S2_WIN" : "S3_WIN",
         step: step as 1 | 2 | 3,
+        stepDirection: sigDir,
         stepStakeUsd: stepStake,
         totalMtgStakeUsd: totalMtgStake,
         netAfterRecoveryUsd: netRecovered,
-        checkedUpToMs: stepEndMs,
+        checkedUpToMs: normalizedCandles[signalIdx + expiryCandles].time * 1000,
       };
     }
 
-    cumulativeLoss -= stepStake;
+    cumulativeLoss += stepStake;
+    cursor = signalIdx + expiryCandles + 1;
   }
 
   return {
@@ -492,7 +546,7 @@ export function analyzeLossMartingaleRecovery(
     step: 3,
     stepStakeUsd: Number((trade.stakeUsd * Math.pow(multiplier, 3)).toFixed(2)),
     totalMtgStakeUsd: totalMtgStake,
-    netAfterRecoveryUsd: Number(cumulativeLoss.toFixed(2)),
-    checkedUpToMs: trade.expiryTime + maxSteps * stepMs,
+    netAfterRecoveryUsd: Number((-cumulativeLoss).toFixed(2)),
+    checkedUpToMs: normalizedCandles[normalizedCandles.length - 1].time * 1000,
   };
 }

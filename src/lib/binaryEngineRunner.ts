@@ -937,20 +937,38 @@ export async function runBinaryEngineCycle(
         ? state.derivRealClosedTrades
         : localAcc.closedTrades;
 
-    // Analyze S1-S3 Martingale recovery ONLY for recent LOSING trades once post-expiry candles form
+    // Analyze Signal-Based S1-S3 Martingale recovery ONLY for recent LOSING trades
+    // Waits for the next high-precision AI signal (CALL or PUT) on that pair
     let updatedLocalRecovery = false;
     for (const ct of activeClosed.slice(0, 25)) {
       if (ct.result !== "LOSS") continue;
       if (ct.mtgRecovery && ct.mtgRecovery.status !== "PENDING") continue;
-      const cKey = `${ct.symbol}:${ct.timeframe || "1m"}`;
+      const tf = (ct.timeframe as BinaryTimeframe) || "1m";
+      const cKey = `${ct.symbol}:${tf}`;
       const recoveryCandles =
         state.lastCandlesByKey[cKey] || state.lastCandlesByKey[`${ct.symbol}:1m`] || [];
-      if (recoveryCandles.length > 0) {
+      if (recoveryCandles.length >= 40) {
+        const symCfg = config.symbolConfigs.find((s) => s.symbol === ct.symbol);
+        const tfStrats = symCfg?.strategiesByTimeframe?.[tf] ?? symCfg?.enabledStrategies ?? ALL_STRAT_IDS;
+        const allowedStrats = tfStrats.filter((s) => !config.disabledStrategies.includes(s));
         ct.mtgRecovery = analyzeLossMartingaleRecovery(
           ct,
           recoveryCandles,
           config.martingaleMultiplier,
-          3
+          3,
+          (slice) => {
+            const sig = analyzeBinarySignal(slice, {
+              enabledStrategies: allowedStrats.length > 0 ? allowedStrats : ALL_STRAT_IDS,
+              executionMode: config.executionMode,
+              minConfidence: config.minConfidence,
+              timeframe: tf,
+            });
+            return {
+              direction: sig.confidence >= config.minConfidence ? sig.direction : "NEUTRAL",
+              confidence: sig.confidence,
+              expiryCandles: sig.recommendedExpiryCandles,
+            };
+          }
         );
         if (config.accountMode === "LOCAL") updatedLocalRecovery = true;
       }
