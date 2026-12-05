@@ -4,6 +4,7 @@ import {
   DEFAULT_DERIV_APP_ID,
   DerivAccountInfo,
   DerivCandle,
+  fetchDerivActiveSymbols,
   fetchDerivCandles,
   fetchDerivContractStatus,
   getDerivRiseFallSupport,
@@ -110,6 +111,7 @@ export interface BinaryBotConfig {
   minPayoutPct: number;
   allowedTimeframes: BinaryTimeframe[];
   tradeMarketScope: "ALL" | "FOREX" | "OTC" | "CRYPTO" | "COMMODITIES";
+  autoSessionScope: boolean;
 
   // Telegram Error Notifications
   telegramEnabled: boolean;
@@ -224,6 +226,7 @@ export const DEFAULT_BINARY_CONFIG: BinaryBotConfig = {
   minPayoutPct: 80,
   allowedTimeframes: ["1m", "2m", "3m", "5m"],
   tradeMarketScope: "ALL",
+  autoSessionScope: false,
 
   telegramEnabled: true,
   telegramBotToken: DEFAULT_BINARY_TELEGRAM_BOT_TOKEN,
@@ -284,6 +287,7 @@ export async function getBinaryBotConfig(): Promise<BinaryBotConfig> {
         ? saved!.allowedTimeframes
         : DEFAULT_BINARY_CONFIG.allowedTimeframes,
     tradeMarketScope: saved?.tradeMarketScope || "ALL",
+    autoSessionScope: Boolean(saved?.autoSessionScope),
   };
   return merged;
 }
@@ -319,6 +323,7 @@ export async function saveBinaryBotConfig(patch: Partial<BinaryBotConfig>): Prom
         ? patch.allowedTimeframes
         : current.allowedTimeframes,
     tradeMarketScope: patch.tradeMarketScope ?? current.tradeMarketScope ?? "ALL",
+    autoSessionScope: patch.autoSessionScope ?? current.autoSessionScope ?? false,
     symbolConfigs: (patch.symbolConfigs ?? current.symbolConfigs).slice(0, 150),
   };
 
@@ -730,6 +735,21 @@ export function matchesTradeMarketScope(
   return true;
 }
 
+export function getEffectiveTradeScope(
+  config: Pick<BinaryBotConfig, "tradeMarketScope" | "autoSessionScope">,
+  nowDate = new Date()
+): { scope: BinaryBotConfig["tradeMarketScope"]; force15mForForex: boolean } {
+  if (config.autoSessionScope) {
+    const utcDay = nowDate.getUTCDay();
+    const utcHour = nowDate.getUTCHours();
+    if (utcDay >= 1 && utcDay <= 5 && utcHour >= 12 && utcHour < 20) {
+      return { scope: "FOREX", force15mForForex: true };
+    }
+    return { scope: "OTC", force15mForForex: false };
+  }
+  return { scope: config.tradeMarketScope || "ALL", force15mForForex: false };
+}
+
 export function getCachedActiveChartCandles(
   symbol: string,
   timeframe: BinaryTimeframe
@@ -1048,11 +1068,15 @@ export async function runBinaryEngineCycle(
     }> = [];
 
     const nowMs = Date.now();
+    const { scope: effectiveScope, force15mForForex } = getEffectiveTradeScope(config);
     const allowedTfSet = new Set<BinaryTimeframe>(config.allowedTimeframes || ["1m", "2m", "3m", "5m"]);
+    if (force15mForForex) {
+      allowedTfSet.add("15m");
+    }
     for (const sc of config.symbolConfigs) {
       if (/^(BOOM|CRASH|RB\d)/i.test(sc.symbol)) continue;
       const isViewedSym = sc.symbol === activeSym;
-      if (!matchesTradeMarketScope(sc.symbol, config.tradeMarketScope) && !isViewedSym) continue;
+      if (!matchesTradeMarketScope(sc.symbol, effectiveScope) && !isViewedSym) continue;
       // Skip symbols temporarily paused due to live loss streak (unless user is viewing it)
       if ((state.symbolPausedUntil?.[sc.symbol] || 0) > nowMs && !isViewedSym) continue;
       for (const tf of sc.timeframes) {
@@ -1496,7 +1520,7 @@ export async function runBinaryEngineCycle(
 
         const bestOpp = radar.find((o) => {
           if (o.direction === "NEUTRAL") return false;
-          if (!matchesTradeMarketScope(o.symbol, config.tradeMarketScope)) return false;
+          if (!matchesTradeMarketScope(o.symbol, effectiveScope)) return false;
           if (!allowedTfSet.has(o.timeframe)) return false;
           if ((state.symbolPausedUntil?.[o.symbol] || 0) > Date.now()) return false;
           if (o.confidence < config.minConfidence) return false;
@@ -1638,13 +1662,15 @@ export function startBinaryBackgroundWorker(): void {
         g.__autoCalibrateInFlight = true;
         void (async () => {
           try {
+            await fetchDerivActiveSymbols(config.derivAppId, true);
+            const { scope: cronScope } = getEffectiveTradeScope(config);
             const { calibrateSymbolMatrix, applyMatrixToBotConfig } = await import("./binaryMatrixDb");
             const targets = config.symbolConfigs
               .map((s) => s.symbol)
               .filter(
                 (sym) =>
                   !/^(BOOM|CRASH|RB\d)/i.test(sym) &&
-                  matchesTradeMarketScope(sym, config.tradeMarketScope)
+                  matchesTradeMarketScope(sym, cronScope)
               )
               .slice(0, 40);
             const minWr = config.calibrationMinWinRate ?? 60;

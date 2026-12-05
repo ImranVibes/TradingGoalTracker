@@ -125,17 +125,52 @@ export async function calibrateSymbolMatrix(
       enabledStrategies: allStratIds,
     });
 
-    const cells: MatrixStrategyCell[] = res.strategyStats.map((s) => ({
-      strategyId: s.strategyId,
-      name: s.name,
-      trades: s.trades,
-      wins: s.wins,
-      losses: s.losses,
-      winRatePct: s.winRatePct,
-      netPnlUsd: s.netPnlUsd,
-      profitFactor: s.profitFactor,
-      grade: gradeStrategy(s.winRatePct, s.trades),
-    }));
+    // Walk-Forward Out-of-Sample check on most recent 30% of candles
+    const oosStart = Math.floor(candles.length * 0.7);
+    const oosCandles = candles.length - oosStart >= 150 ? candles.slice(oosStart) : [];
+    const oosWinMap = new Map<BinaryStrategyId, { wr: number; trades: number }>();
+    if (oosCandles.length >= 150) {
+      const oosRes = runBinaryBacktest({
+        candles: oosCandles,
+        symbol,
+        timeframe: tf,
+        expiryCandles,
+        payoutPct,
+        startingBalance: 100,
+        stakeMode: "FIXED",
+        fixedStakeUsd: 1,
+        riskPct: 2,
+        martingaleEnabled: false,
+        martingaleMultiplier: 2.1,
+        martingaleMaxSteps: 3,
+        maxSingleStakeUsd: 25,
+        executionMode: "OR_MODE",
+        minConfidence: 74,
+        enabledStrategies: allStratIds,
+      });
+      for (const s of oosRes.strategyStats) {
+        oosWinMap.set(s.strategyId, { wr: s.winRatePct, trades: s.trades });
+      }
+    }
+
+    const minOosWr = Math.max(55, minWinRateToEnable - 8);
+    const cells: MatrixStrategyCell[] = res.strategyStats.map((s) => {
+      const oos = oosWinMap.get(s.strategyId);
+      // If recent out-of-sample has >= 3 trades and collapsed below threshold, penalize winRatePct slightly
+      const oosPassed = !oos || oos.trades < 3 || oos.wr >= minOosWr;
+      const effectiveWr = oosPassed ? s.winRatePct : Math.min(s.winRatePct, minWinRateToEnable - 5);
+      return {
+        strategyId: s.strategyId,
+        name: s.name,
+        trades: s.trades,
+        wins: s.wins,
+        losses: s.losses,
+        winRatePct: effectiveWr,
+        netPnlUsd: s.netPnlUsd,
+        profitFactor: s.profitFactor,
+        grade: gradeStrategy(effectiveWr, s.trades),
+      };
+    });
 
     expiries.push({
       expiryMinutes,

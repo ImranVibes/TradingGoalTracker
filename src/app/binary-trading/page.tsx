@@ -15,6 +15,7 @@ import {
   ArrowLeft,
   ArrowUpRight,
   Award,
+  Bookmark,
   Check,
   CheckCircle2,
   Clock,
@@ -29,6 +30,7 @@ import {
   Radar,
   RefreshCw,
   RotateCcw,
+  Save,
   Search,
   Settings,
   ShieldCheck,
@@ -60,6 +62,7 @@ import type {
   RadarOpportunity,
   SymbolBinaryConfig,
 } from "@/lib/binaryEngineRunner";
+import type { BinaryTradingPreset } from "@/lib/binaryPresets";
 
 interface BinaryConfigView {
   accountMode: BinaryAccountProfile;
@@ -105,6 +108,7 @@ interface BinaryConfigView {
   minPayoutPct?: number;
   allowedTimeframes?: BinaryTimeframe[];
   tradeMarketScope?: "ALL" | "FOREX" | "OTC" | "CRYPTO" | "COMMODITIES";
+  autoSessionScope?: boolean;
   telegramEnabled: boolean;
   telegramBotToken: string;
   telegramChatId: string;
@@ -212,6 +216,12 @@ export default function BinaryTradingPage() {
   const [minPayoutIn, setMinPayoutIn] = useState(80);
   const [allowedTfsIn, setAllowedTfsIn] = useState<BinaryTimeframe[]>(["1m", "2m", "3m", "5m"]);
   const [tradeScopeIn, setTradeScopeIn] = useState<"ALL" | "FOREX" | "OTC" | "CRYPTO" | "COMMODITIES">("ALL");
+  const [autoSessionScopeIn, setAutoSessionScopeIn] = useState(false);
+  const [presets, setPresets] = useState<BinaryTradingPreset[]>([]);
+  const [selectedPresetId, setSelectedPresetId] = useState("winning_preset_80_100");
+  const [newPresetName, setNewPresetName] = useState("");
+  const [showSavePresetBox, setShowSavePresetBox] = useState(false);
+  const [presetBusy, setPresetBusy] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
   const [testingAccount, setTestingAccount] = useState<"demo" | "real" | null>(null);
 
@@ -282,6 +292,7 @@ export default function BinaryTradingPage() {
                 : ["1m", "2m", "3m", "5m"]
             );
             setTradeScopeIn(c.tradeMarketScope || "ALL");
+            setAutoSessionScopeIn(Boolean(c.autoSessionScope));
             setTgEnabledIn(c.telegramEnabled ?? true);
             setTgTokenIn(c.telegramBotToken || "");
             setTgChatIdIn(c.telegramChatId || "");
@@ -297,8 +308,19 @@ export default function BinaryTradingPage() {
     [loading]
   );
 
+  const fetchPresets = useCallback(async () => {
+    try {
+      const res = await fetch("/api/binary/presets");
+      const data = await res.json();
+      if (data.success && Array.isArray(data.presets)) {
+        setPresets(data.presets);
+      }
+    } catch {}
+  }, []);
+
   useEffect(() => {
     fetchStatus(false);
+    fetchPresets();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -690,6 +712,7 @@ export default function BinaryTradingPage() {
         minPayoutPct: Math.min(Math.max(Number(minPayoutIn) || 80, 50), 95),
         allowedTimeframes: allowedTfsIn.length > 0 ? allowedTfsIn : ["1m", "2m", "3m", "5m"],
         tradeMarketScope: tradeScopeIn,
+        autoSessionScope: autoSessionScopeIn,
         telegramEnabled: tgEnabledIn,
         telegramBotToken: tgTokenIn.trim(),
         telegramChatId: tgChatIdIn.trim(),
@@ -697,6 +720,88 @@ export default function BinaryTradingPage() {
       "All AI & Risk Control settings saved!"
     );
     setSavingSettings(false);
+  };
+
+  const handleApplyPreset = async (presetId: string) => {
+    if (presetBusy) return;
+    setPresetBusy(true);
+    try {
+      const res = await fetch("/api/binary/presets", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "apply", presetId }),
+      });
+      const data = await res.json();
+      if (data.success && data.applied) {
+        const p: BinaryTradingPreset = data.applied;
+        setSelectedPresetId(p.id);
+        setExecModeIn(p.executionMode);
+        setMinConfIn(p.minConfidence);
+        setCalMinWinRateIn(p.calibrationMinWinRate);
+        setMinPayoutIn(p.minPayoutPct);
+        setAllowedTfsIn(p.allowedTimeframes);
+        setTradeScopeIn(p.tradeMarketScope);
+        setAutoSessionScopeIn(p.autoSessionScope);
+        showToast("success", `Loaded preset: ${p.name} (${p.symbolConfigs.length} pairs)`);
+        await fetchStatus(false, p.activeSymbol, p.activeTimeframe, true);
+      } else {
+        showToast("error", data.error || "Failed to apply preset");
+      }
+    } catch {
+      showToast("error", "Network error applying preset");
+    } finally {
+      setPresetBusy(false);
+    }
+  };
+
+  const handleSavePreset = async () => {
+    if (presetBusy || !newPresetName.trim()) return;
+    setPresetBusy(true);
+    try {
+      const res = await fetch("/api/binary/presets", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "save", name: newPresetName.trim() }),
+      });
+      const data = await res.json();
+      if (data.success && data.preset) {
+        setPresets(data.presets || []);
+        setSelectedPresetId(data.preset.id);
+        setNewPresetName("");
+        setShowSavePresetBox(false);
+        showToast("success", `Saved preset "${data.preset.name}"`);
+      } else {
+        showToast("error", data.error || "Failed to save preset");
+      }
+    } catch {
+      showToast("error", "Network error saving preset");
+    } finally {
+      setPresetBusy(false);
+    }
+  };
+
+  const handleDeletePreset = async (presetId: string) => {
+    if (presetBusy || presetId === "winning_preset_80_100") return;
+    setPresetBusy(true);
+    try {
+      const res = await fetch("/api/binary/presets", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "delete", presetId }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        setPresets(data.presets || []);
+        setSelectedPresetId("winning_preset_80_100");
+        showToast("success", "Preset deleted");
+      } else {
+        showToast("error", data.error || "Failed to delete preset");
+      }
+    } catch {
+      showToast("error", "Network error deleting preset");
+    } finally {
+      setPresetBusy(false);
+    }
   };
 
   const activeOpp = radar.find(
@@ -1276,6 +1381,91 @@ export default function BinaryTradingPage() {
                           +20
                         </button>
                       </div>
+                    </div>
+
+                    {/* Trading Presets Bar (1-click Winning Preset & Custom Presets) */}
+                    <div className="bg-[#07090E] border border-emerald-500/25 rounded-xl p-2.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1">
+                          <Bookmark className="w-3 h-3" />
+                          Trading Presets
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={presetBusy}
+                            onClick={() => void handleApplyPreset("winning_preset_80_100")}
+                            className="px-2 py-0.5 rounded bg-gradient-to-r from-emerald-500/25 to-cyan-500/20 border border-emerald-400/40 text-emerald-300 hover:text-white text-[10px] font-bold flex items-center gap-1 transition-all disabled:opacity-50"
+                            title="Load 14 live-verified 80-100% setups across Synthetics, OTC, Crypto & 15m Forex"
+                          >
+                            <Sparkles className="w-2.5 h-2.5" />
+                            Winning Preset (80–100%)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowSavePresetBox((v) => !v)}
+                            className="px-2 py-0.5 rounded bg-white/5 border border-white/10 text-slate-300 hover:text-white text-[10px] font-semibold flex items-center gap-1"
+                          >
+                            <Save className="w-2.5 h-2.5" />
+                            Save
+                          </button>
+                        </div>
+                      </div>
+
+                      {presets.length > 0 && (
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            value={selectedPresetId}
+                            onChange={(e) => setSelectedPresetId(e.target.value)}
+                            className="flex-1 bg-[#0D111A] border border-white/10 rounded-lg px-2 py-1 text-[11px] text-white outline-none"
+                          >
+                            {presets.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.name} ({p.symbolConfigs.length} pairs)
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={presetBusy}
+                            onClick={() => void handleApplyPreset(selectedPresetId)}
+                            className="px-2.5 py-1 rounded-lg bg-[#00F0FF]/15 border border-[#00F0FF]/35 text-[#00F0FF] hover:bg-[#00F0FF]/25 text-[10px] font-bold disabled:opacity-50"
+                          >
+                            Load
+                          </button>
+                          {selectedPresetId !== "winning_preset_80_100" && (
+                            <button
+                              type="button"
+                              disabled={presetBusy}
+                              onClick={() => void handleDeletePreset(selectedPresetId)}
+                              className="p-1 rounded-lg bg-rose-500/10 border border-rose-500/25 text-rose-400 hover:bg-rose-500/20 disabled:opacity-50"
+                              title="Delete selected custom preset"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      {showSavePresetBox && (
+                        <div className="flex items-center gap-1.5 pt-1">
+                          <input
+                            type="text"
+                            value={newPresetName}
+                            onChange={(e) => setNewPresetName(e.target.value)}
+                            placeholder="Preset name (e.g. London Forex 15m)"
+                            className="flex-1 bg-[#0D111A] border border-white/15 rounded-lg px-2.5 py-1 text-[11px] text-white placeholder-slate-500 outline-none focus:border-[#00F0FF]"
+                          />
+                          <button
+                            type="button"
+                            disabled={presetBusy || !newPresetName.trim()}
+                            onClick={() => void handleSavePreset()}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-500 text-black text-[10px] font-bold hover:bg-emerald-400 disabled:opacity-50"
+                          >
+                            Save
+                          </button>
+                        </div>
+                      )}
                     </div>
 
                     {/* Scanner Filter Bar: Min Win % & Allowed Timeframes (persisted to Settings) */}
@@ -2260,6 +2450,26 @@ export default function BinaryTradingPage() {
                             {newsBlackoutEnabledIn ? "ON" : "OFF"}
                           </button>
                         </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/5">
+                        <div>
+                          <div className="font-semibold text-white">Auto Session Schedule (FX / OTC)</div>
+                          <div className="text-[11px] text-slate-400">
+                            Mon–Fri 12:00–20:00 UTC trades Forex (15m); weekends/off-hours auto-switches to OTC/Synthetics.
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setAutoSessionScopeIn(!autoSessionScopeIn)}
+                          className={`px-3 py-1 rounded-lg text-[11px] font-bold border ${
+                            autoSessionScopeIn
+                              ? "bg-[#00F0FF]/20 border-[#00F0FF]/45 text-[#00F0FF]"
+                              : "bg-[#07090E] border-white/10 text-slate-400"
+                          }`}
+                        >
+                          {autoSessionScopeIn ? "AUTO" : "MANUAL"}
+                        </button>
                       </div>
                     </div>
                   </div>

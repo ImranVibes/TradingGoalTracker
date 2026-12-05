@@ -72,6 +72,7 @@ const ConfigUpdateSchema = z.object({
   minPayoutPct: z.number().min(50).max(95).optional(),
   allowedTimeframes: z.array(z.enum(["1m", "2m", "3m", "5m", "15m", "1h"])).min(1).optional(),
   tradeMarketScope: z.enum(["ALL", "FOREX", "OTC", "CRYPTO", "COMMODITIES"]).optional(),
+  autoSessionScope: z.boolean().optional(),
 
   telegramEnabled: z.boolean().optional(),
   telegramBotToken: z.string().max(256).optional(),
@@ -275,6 +276,7 @@ export async function POST(req: NextRequest) {
       minPayoutPct: data.minPayoutPct ?? current.minPayoutPct,
       allowedTimeframes: data.allowedTimeframes ?? current.allowedTimeframes,
       tradeMarketScope: data.tradeMarketScope ?? current.tradeMarketScope,
+      autoSessionScope: data.autoSessionScope ?? current.autoSessionScope,
       telegramEnabled: data.telegramEnabled ?? current.telegramEnabled,
       telegramBotToken: data.telegramBotToken !== undefined ? data.telegramBotToken.trim() : current.telegramBotToken,
       telegramChatId: data.telegramChatId !== undefined ? data.telegramChatId.trim() : current.telegramChatId,

@@ -430,6 +430,19 @@ export function analyzeBinarySignal(
     return emptyResult("Waiting for sufficient candle history (need 35+ candles)");
   }
 
+  // Dead-Volatility / Flat-Doji Filter: skip ultra-compressed noise where 1-tick randomness dominates
+  if (candles.length >= 50) {
+    const recent5 = candles.slice(-5);
+    const base50 = candles.slice(-50);
+    const avg5Range =
+      recent5.reduce((s, c) => s + Math.max(c.high - c.low, 0), 0) / recent5.length;
+    const avg50Range =
+      base50.reduce((s, c) => s + Math.max(c.high - c.low, 0), 0) / base50.length;
+    if (avg50Range > 0 && avg5Range < avg50Range * 0.35) {
+      return emptyResult("Dead volatility / flat compression (<35% of 50-bar range) — skipped");
+    }
+  }
+
   const closes = candles.map((c) => c.close);
   const idx = candles.length - 1;
   const curr = candles[idx];
@@ -1134,7 +1147,8 @@ export function analyzeBinarySignal(
   const combinedConfidence = Math.min(98, lead.confidence + (sideVotes.length - 1) * 6);
 
   if (execMode === "CONFLUENCE_MODE") {
-    const passesConfluence = sideVotes.length >= 2 || combinedConfidence >= minConfidence;
+    const ultraExtremeThreshold = Math.max(minConfidence + 12, 92);
+    const passesConfluence = sideVotes.length >= 2 || combinedConfidence >= ultraExtremeThreshold;
     if (!passesConfluence) {
       return {
         direction: "NEUTRAL",
@@ -1144,7 +1158,7 @@ export function analyzeBinarySignal(
         strategyUsed: lead.strategyId,
         agreeingStrategies: sideVotes.map((v) => v.strategyId),
         votes,
-        reasons: [`Confluence filter: ${sideVotes.length} strategy (${combinedConfidence}% < ${minConfidence}%)`],
+        reasons: [`Confluence filter: ${sideVotes.length}/2 strategies (${combinedConfidence}% < ${ultraExtremeThreshold}%)`],
         regime,
         indicators,
         timestamp: Date.now(),
