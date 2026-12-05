@@ -6,6 +6,7 @@ import {
   DerivCandle,
   fetchDerivCandles,
   fetchDerivContractStatus,
+  getDerivRiseFallSupport,
   getLastDerivLatencyMs,
   verifyDerivCredentials,
 } from "./derivClient";
@@ -383,13 +384,30 @@ export async function executeBinaryTradeNow(params: {
     if (!token) {
       return { ok: false, error: `No API token configured for ${config.accountMode}` };
     }
+    const support = await getDerivRiseFallSupport(params.symbol);
+    if (!support.supported || support.minMinutes > 60) {
+      state.lastTradeTimeBySymbol[params.symbol] = Date.now() + 60 * 60_000;
+      appendLog(
+        state,
+        "INFO",
+        `${params.symbol}: Rise/Fall (CALL/PUT) not offered on Deriv${support.minMinutes > 60 ? ` (min ${support.minMinutes}m)` : ""} — skipped`
+      );
+      await saveBinaryEngineState(state);
+      return {
+        ok: false,
+        error: `Rise/Fall binary options are not offered on ${params.symbol}`,
+      };
+    }
+
+    const effectiveDuration = Math.max(durationMinutes, support.minMinutes);
+
     try {
       state.aiState = "EXECUTING_ORDER";
       const res = await buyDerivContract(config.derivAppId, token, {
         symbol: params.symbol,
         direction: params.direction,
         stakeUsd,
-        durationMinutes,
+        durationMinutes: effectiveDuration,
         currency:
           (config.accountMode === "DERIV_DEMO"
             ? config.derivDemoAccountInfo?.currency

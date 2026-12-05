@@ -68,8 +68,76 @@ export interface DerivBuyResult {
   longcode?: string;
 }
 
-// Cache per-symbol minimum Rise/Fall duration in minutes (e.g. Forex/Basket = 15m)
+// Cache per-symbol Rise/Fall support & minimum duration in minutes
 const symbolMinDurationCache = new Map<string, number>();
+const symbolRiseFallSupportCache = new Map<
+  string,
+  { supported: boolean; minMinutes: number; maxMinutes: number; cachedAt: number }
+>();
+
+// Serialize OTP-authenticated Deriv orders so concurrent trades never invalidate each other's single-use OTP
+let derivOrderQueue: Promise<void> = Promise.resolve();
+async function withDerivOrderLock<T>(fn: () => Promise<T>): Promise<T> {
+  const prev = derivOrderQueue;
+  let release!: () => void;
+  derivOrderQueue = new Promise<void>((res) => {
+    release = res;
+  });
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+
+function parseDerivDurationToMinutes(raw: string | undefined, roundUp = true): number | null {
+  if (!raw) return null;
+  const m = String(raw).trim().match(/^(\d+)([smhd])$/i);
+  if (!m) return null;
+  const val = Number(m[1]);
+  const unit = m[2].toLowerCase();
+  if (unit === "s") return roundUp ? Math.max(1, Math.ceil(val / 60)) : Math.floor(val / 60);
+  if (unit === "m") return val;
+  if (unit === "h") return val * 60;
+  if (unit === "d") return val * 1440;
+  return null;
+}
+
+export async function getDerivRiseFallSupport(
+  symbol: string
+): Promise<{ supported: boolean; minMinutes: number; maxMinutes: number }> {
+  const cached = symbolRiseFallSupportCache.get(symbol);
+  if (cached && Date.now() - cached.cachedAt < 30 * 60_000) {
+    return { supported: cached.supported, minMinutes: cached.minMinutes, maxMinutes: cached.maxMinutes };
+  }
+  try {
+    const data = await publicOptionsRpc<any>({ contracts_for: symbol }, 8000);
+    const available: any[] = data?.contracts_for?.available || [];
+    const callPut = available.filter(
+      (c) => (c.contract_type === "CALL" || c.contract_type === "PUT") && c.contract_category === "callput"
+    );
+    if (callPut.length === 0) {
+      const res = { supported: false, minMinutes: 0, maxMinutes: 0, cachedAt: Date.now() };
+      symbolRiseFallSupportCache.set(symbol, res);
+      return { supported: false, minMinutes: 0, maxMinutes: 0 };
+    }
+    const mins = callPut
+      .map((c) => parseDerivDurationToMinutes(c.min_contract_duration, true))
+      .filter((n): n is number => n !== null && n > 0);
+    const maxs = callPut
+      .map((c) => parseDerivDurationToMinutes(c.max_contract_duration, false))
+      .filter((n): n is number => n !== null && n > 0);
+    const minMinutes = mins.length > 0 ? Math.min(...mins) : 1;
+    const maxMinutes = maxs.length > 0 ? Math.max(...maxs) : 1440;
+    symbolMinDurationCache.set(symbol, minMinutes);
+    const res = { supported: true, minMinutes, maxMinutes, cachedAt: Date.now() };
+    symbolRiseFallSupportCache.set(symbol, res);
+    return { supported: true, minMinutes, maxMinutes };
+  } catch {
+    return { supported: true, minMinutes: symbolMinDurationCache.get(symbol) ?? 1, maxMinutes: 1440 };
+  }
+}
 
 export interface DerivContractStatus {
   contractId: number;
@@ -662,37 +730,33 @@ export async function buyDerivContract(
     });
   };
 
-  let result: { auth: any; proposal: any; b: any } | null = null;
-  let lastError: Error | null = null;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      result = await executeSingleOrderAttempt(duration);
-      break;
-    } catch (err: any) {
-      lastError = err instanceof Error ? err : new Error(String(err));
-      const msg = lastError.message.toLowerCase();
+  const { auth, proposal, b } = await withDerivOrderLock(async () => {
+    let lastError: Error | null = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        return await executeSingleOrderAttempt(duration);
+      } catch (err: any) {
+        lastError = err instanceof Error ? err : new Error(String(err));
+        const msg = lastError.message.toLowerCase();
 
-      // Auto-step up to 15m for Forex/Basket symbols that disallow 1m-5m Rise/Fall
-      if (msg.includes("duration") && duration < 15) {
-        duration = 15;
-        symbolMinDurationCache.set(params.symbol, 15);
-        continue;
+        // Auto-step up to 15m for Forex/Basket symbols that disallow 1m-5m Rise/Fall
+        if (msg.includes("duration") && duration < 15) {
+          duration = 15;
+          symbolMinDurationCache.set(params.symbol, 15);
+          continue;
+        }
+
+        // Transient 401 on single-use OTP WS handshake: wait briefly, fetch a fresh OTP, and retry
+        if ((msg.includes("401") || msg.includes("unexpected server response")) && attempt < 2) {
+          await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+          continue;
+        }
+
+        throw lastError;
       }
-
-      // Transient 401 on single-use OTP WS handshake: fetch a fresh OTP and retry
-      if ((msg.includes("401") || msg.includes("unexpected server response")) && attempt < 2) {
-        await new Promise((r) => setTimeout(r, 250));
-        continue;
-      }
-
-      throw lastError;
     }
-  }
-
-  if (!result) {
     throw lastError || new Error("Deriv buy order failed");
-  }
-  const { auth, proposal, b } = result;
+  });
 
   if (!b?.contract_id) {
     throw new Error("Deriv buy order did not return a contract_id");
