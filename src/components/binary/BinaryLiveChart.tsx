@@ -208,7 +208,7 @@ export function BinaryLiveChart({
 
   return (
     <div className="relative w-full h-[340px] sm:h-[380px]">
-      {/* Top-Left Chart HUD: Active Pair, Timeframe & Candle Expiry Countdown */}
+      {/* Top-Left Chart HUD: Active Pair, Timeframe, Candle Expiry Countdown & Loaded Bars */}
       <div className="pointer-events-none absolute top-2.5 left-3 z-20 flex items-center gap-2">
         <span className="px-2.5 py-1 rounded-lg bg-[#0D111A]/90 border border-cyan-500/30 text-xs font-mono font-bold text-white shadow">
           {symbol} <span className="text-[#00F0FF]">• {timeframe}</span>
@@ -216,6 +216,11 @@ export function BinaryLiveChart({
         <span className="px-2.5 py-1 rounded-lg bg-[#0D111A]/90 border border-white/10 text-[11px] font-mono text-slate-300 shadow">
           Candle: <span className="text-amber-300 font-bold tabular-nums">{candleTimerStr}</span>
         </span>
+        {candles.length > 0 && (
+          <span className="hidden sm:inline-block px-2 py-1 rounded-lg bg-[#0D111A]/85 border border-white/10 text-[10px] font-mono text-slate-400 shadow">
+            {candles.length.toLocaleString()} bars
+          </span>
+        )}
       </div>
       <div ref={containerRef} className="w-full h-full" />
       {candles.length === 0 && (

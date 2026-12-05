@@ -5,6 +5,7 @@ import {
   getBinaryBackgroundWorkerStatus,
   getBinaryBotConfig,
   getBinaryEngineState,
+  getCachedActiveChartCandles,
   maskApiToken,
   runBinaryEngineCycle,
   settleExpiredContractsIfNeeded,
@@ -36,12 +37,11 @@ export async function GET(req: NextRequest) {
       const fast = await fetchSingleChartFast(activeSym, activeTf);
       cycleRes.candles = fast.candles;
     } else if (!skipScan) {
-      // If we already have cached radar & candles, return fast and refresh in background;
-      // otherwise fetch the active chart immediately and kick off full scan in background
+      // Return full 5,000-bar cached chart if warm; otherwise fetch 5,000 bars fast & refresh radar in background
       const preState = await getBinaryEngineState();
-      const activeKey = `${activeSym}:${activeTf}`;
-      if ((preState.lastCandlesByKey[activeKey]?.length || 0) > 0 && preState.radarOpportunities.length > 0) {
-        cycleRes.candles = preState.lastCandlesByKey[activeKey];
+      const cachedFull = getCachedActiveChartCandles(activeSym, activeTf);
+      if (cachedFull.length >= 1000 && preState.radarOpportunities.length > 0) {
+        cycleRes.candles = cachedFull;
         cycleRes.radar = preState.radarOpportunities;
         void runBinaryEngineCycle(activeSym, activeTf);
       } else {

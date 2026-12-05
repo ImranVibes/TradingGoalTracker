@@ -98,6 +98,7 @@ interface BinaryConfigView {
   autoPruneWindow: number;
   calibrationMinWinRate?: number;
   allowedTimeframes?: BinaryTimeframe[];
+  tradeMarketScope?: "ALL" | "FOREX" | "OTC" | "CRYPTO" | "COMMODITIES";
   telegramEnabled: boolean;
   telegramBotToken: string;
   telegramChatId: string;
@@ -198,6 +199,7 @@ export default function BinaryTradingPage() {
   const [tpValIn, setTpValIn] = useState(100);
   const [calMinWinRateIn, setCalMinWinRateIn] = useState(60);
   const [allowedTfsIn, setAllowedTfsIn] = useState<BinaryTimeframe[]>(["1m", "2m", "3m", "5m"]);
+  const [tradeScopeIn, setTradeScopeIn] = useState<"ALL" | "FOREX" | "OTC" | "CRYPTO" | "COMMODITIES">("ALL");
   const [savingSettings, setSavingSettings] = useState(false);
   const [testingAccount, setTestingAccount] = useState<"demo" | "real" | null>(null);
 
@@ -261,6 +263,7 @@ export default function BinaryTradingPage() {
                 ? c.allowedTimeframes
                 : ["1m", "2m", "3m", "5m"]
             );
+            setTradeScopeIn(c.tradeMarketScope || "ALL");
             setTgEnabledIn(c.telegramEnabled ?? true);
             setTgTokenIn(c.telegramBotToken || "");
             setTgChatIdIn(c.telegramChatId || "");
@@ -662,6 +665,7 @@ export default function BinaryTradingPage() {
         dailyTakeProfitValue: Number(tpValIn) || 100,
         calibrationMinWinRate: Math.min(Math.max(Number(calMinWinRateIn) || 60, 45), 85),
         allowedTimeframes: allowedTfsIn.length > 0 ? allowedTfsIn : ["1m", "2m", "3m", "5m"],
+        tradeMarketScope: tradeScopeIn,
         telegramEnabled: tgEnabledIn,
         telegramBotToken: tgTokenIn.trim(),
         telegramChatId: tgChatIdIn.trim(),
@@ -1330,6 +1334,46 @@ export default function BinaryTradingPage() {
                               </button>
                             );
                           })}
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                          Trade Markets
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1 justify-end">
+                          {(
+                            [
+                              { id: "ALL", label: "All" },
+                              { id: "FOREX", label: "Forex" },
+                              { id: "OTC", label: "OTC / Synth" },
+                              { id: "CRYPTO", label: "Crypto" },
+                              { id: "COMMODITIES", label: "Metals" },
+                            ] as const
+                          ).map((sc) => (
+                            <button
+                              key={sc.id}
+                              type="button"
+                              onClick={() => {
+                                setTradeScopeIn(sc.id);
+                                if (sc.id === "FOREX") setMarketCategory("Forex");
+                                else if (sc.id === "OTC") setMarketCategory("Synthetic");
+                                else if (sc.id === "CRYPTO") setMarketCategory("Crypto");
+                                else if (sc.id === "COMMODITIES") setMarketCategory("Commodities");
+                                else setMarketCategory("All");
+                                void patchConfig(
+                                  { tradeMarketScope: sc.id },
+                                  `Trading Scope: ${sc.label} markets only`
+                                );
+                              }}
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold transition-all ${
+                                tradeScopeIn === sc.id
+                                  ? "bg-[#00F0FF]/20 text-[#00F0FF] border border-[#00F0FF]/45"
+                                  : "bg-[#0D111A] text-slate-400 border border-white/5 hover:text-white"
+                              }`}
+                            >
+                              {sc.label}
+                            </button>
+                          ))}
                         </div>
                       </div>
                     </div>

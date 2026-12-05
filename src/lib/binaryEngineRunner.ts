@@ -99,6 +99,7 @@ export interface BinaryBotConfig {
   // Scanner & Calibration Defaults
   calibrationMinWinRate: number;
   allowedTimeframes: BinaryTimeframe[];
+  tradeMarketScope: "ALL" | "FOREX" | "OTC" | "CRYPTO" | "COMMODITIES";
 
   // Telegram Error Notifications
   telegramEnabled: boolean;
@@ -201,6 +202,7 @@ export const DEFAULT_BINARY_CONFIG: BinaryBotConfig = {
 
   calibrationMinWinRate: 60,
   allowedTimeframes: ["1m", "2m", "3m", "5m"],
+  tradeMarketScope: "ALL",
 
   telegramEnabled: true,
   telegramBotToken: DEFAULT_BINARY_TELEGRAM_BOT_TOKEN,
@@ -210,6 +212,9 @@ export const DEFAULT_BINARY_CONFIG: BinaryBotConfig = {
 const g = globalThis as unknown as {
   __binaryCycleInFlight?: Promise<any> | null;
   __binaryBgWorkerStarted?: boolean;
+  __lastAutoCalibrateAt?: number;
+  __autoCalibrateInFlight?: boolean;
+  __activeChartCandlesCache?: Map<string, DerivCandle[]>;
   __binaryBgWorkerStats?: {
     running: boolean;
     startedAt: number;
@@ -256,6 +261,7 @@ export async function getBinaryBotConfig(): Promise<BinaryBotConfig> {
       Array.isArray(saved?.allowedTimeframes) && saved!.allowedTimeframes.length > 0
         ? saved!.allowedTimeframes
         : DEFAULT_BINARY_CONFIG.allowedTimeframes,
+    tradeMarketScope: saved?.tradeMarketScope || "ALL",
   };
   return merged;
 }
@@ -284,6 +290,7 @@ export async function saveBinaryBotConfig(patch: Partial<BinaryBotConfig>): Prom
       Array.isArray(patch.allowedTimeframes) && patch.allowedTimeframes.length > 0
         ? patch.allowedTimeframes
         : current.allowedTimeframes,
+    tradeMarketScope: patch.tradeMarketScope ?? current.tradeMarketScope ?? "ALL",
     symbolConfigs: (patch.symbolConfigs ?? current.symbolConfigs).slice(0, 150),
   };
 
@@ -585,12 +592,14 @@ export async function fetchSingleChartFast(
 
   let candles: DerivCandle[] = [];
   try {
-    candles = await fetchDerivCandles(config.derivAppId, symbol, gran, 2000);
+    candles = await fetchDerivCandles(config.derivAppId, symbol, gran, 5000);
     if (candles.length > 0) {
       state.lastCandlesByKey[key] = candles;
+      setCachedActiveChartCandles(symbol, timeframe, candles);
     }
   } catch {
-    candles = state.lastCandlesByKey[key] || [];
+    candles = getCachedActiveChartCandles(symbol, timeframe);
+    if (candles.length === 0) candles = state.lastCandlesByKey[key] || [];
   }
 
   let opportunity: RadarOpportunity | null = null;
@@ -633,6 +642,37 @@ export async function fetchSingleChartFast(
   return { candles, opportunity };
 }
 
+export function matchesTradeMarketScope(
+  symbol: string,
+  scope: BinaryBotConfig["tradeMarketScope"] = "ALL"
+): boolean {
+  if (!scope || scope === "ALL") return true;
+  const isCommodity = /^frx(XAU|XAG|BRO|WTI)/i.test(symbol) || /^WLD/i.test(symbol);
+  const isForex = /^frx/i.test(symbol) && !isCommodity;
+  const isCrypto = /^cry/i.test(symbol);
+  if (scope === "FOREX") return isForex;
+  if (scope === "COMMODITIES") return isCommodity;
+  if (scope === "CRYPTO") return isCrypto;
+  if (scope === "OTC") return !isForex && !isCommodity && !isCrypto;
+  return true;
+}
+
+export function getCachedActiveChartCandles(
+  symbol: string,
+  timeframe: BinaryTimeframe
+): DerivCandle[] {
+  return g.__activeChartCandlesCache?.get(`${symbol}:${timeframe}`) || [];
+}
+
+function setCachedActiveChartCandles(
+  symbol: string,
+  timeframe: BinaryTimeframe,
+  candles: DerivCandle[]
+) {
+  if (!g.__activeChartCandlesCache) g.__activeChartCandlesCache = new Map();
+  g.__activeChartCandlesCache.set(`${symbol}:${timeframe}`, candles);
+}
+
 function applyAdaptiveLossCoolOff(
   state: BinaryEngineState,
   closedList: BinaryClosedTrade[],
@@ -646,25 +686,25 @@ function applyAdaptiveLossCoolOff(
   state.strategyPausedUntilByKey = state.strategyPausedUntilByKey || {};
 
   if ((state.lossStreakBySymbol[symbol] || 0) >= 2) {
-    state.symbolPausedUntil[symbol] = now + 45 * 60_000;
+    state.symbolPausedUntil[symbol] = now + 3 * 60 * 60_000;
     appendLog(
       state,
       "WARN",
-      `Auto-paused ${symbol} for 45m after ${state.lossStreakBySymbol[symbol]} consecutive losses — focusing on higher-accuracy pairs`
+      `Auto-paused ${symbol} for 3h after ${state.lossStreakBySymbol[symbol]} consecutive losses — focusing on winning pairs`
     );
   }
 
-  // Check last 2 trades for this (symbol, strategy)
+  // Check last 2 trades for this (symbol, strategy) -> pause ONLY on this chart
   const pairStratTrades = closedList
     .filter((t) => t.symbol === symbol && t.strategy === strategy)
     .slice(0, 2);
   if (pairStratTrades.length >= 2 && pairStratTrades.every((t) => t.result === "LOSS")) {
     const k = `${symbol}:${strategy}`;
-    state.strategyPausedUntilByKey[k] = now + 2 * 60 * 60_000;
+    state.strategyPausedUntilByKey[k] = now + 3 * 60 * 60_000;
     appendLog(
       state,
       "WARN",
-      `Auto-paused ${strategy} on ${symbol} for 2h after 2 consecutive losses`
+      `Auto-paused ${strategy} on ${symbol} only for 3h after 2 consecutive losses`
     );
   }
 }
@@ -890,10 +930,12 @@ export async function runBinaryEngineCycle(
     const allowedTfSet = new Set<BinaryTimeframe>(config.allowedTimeframes || ["1m", "2m", "3m", "5m"]);
     for (const sc of config.symbolConfigs) {
       if (/^(BOOM|CRASH|RB\d)/i.test(sc.symbol)) continue;
+      const isViewedSym = sc.symbol === activeSym;
+      if (!matchesTradeMarketScope(sc.symbol, config.tradeMarketScope) && !isViewedSym) continue;
       // Skip symbols temporarily paused due to live loss streak (unless user is viewing it)
-      if ((state.symbolPausedUntil?.[sc.symbol] || 0) > nowMs && sc.symbol !== activeSym) continue;
+      if ((state.symbolPausedUntil?.[sc.symbol] || 0) > nowMs && !isViewedSym) continue;
       for (const tf of sc.timeframes) {
-        if (!allowedTfSet.has(tf) && !(sc.symbol === activeSym && tf === activeTf)) continue;
+        if (!allowedTfSet.has(tf) && !(isViewedSym && tf === activeTf)) continue;
         const tfSpecific = sc.strategiesByTimeframe?.[tf];
         const baseStrats = tfSpecific !== undefined ? tfSpecific : sc.enabledStrategies;
         const allowed = (baseStrats || []).filter(
@@ -902,7 +944,7 @@ export async function runBinaryEngineCycle(
             (state.strategyPausedUntilByKey?.[`${sc.symbol}:${s}`] || 0) <= nowMs
         );
         // Skip weak charts/timeframes with 0 qualifying strategies (always keep viewed chart)
-        if (allowed.length === 0 && !(sc.symbol === activeSym && tf === activeTf)) continue;
+        if (allowed.length === 0 && !(isViewedSym && tf === activeTf)) continue;
         chartTargets.push({ symbol: sc.symbol, timeframe: tf, cfg: sc });
       }
     }
@@ -922,14 +964,20 @@ export async function runBinaryEngineCycle(
           const gran = timeframeToGranularitySec(target.timeframe);
           let candles: DerivCandle[] = [];
           const isActiveChart = target.symbol === activeSym && target.timeframe === activeTf;
-          const candleCount = isActiveChart ? 2000 : 110;
+          const candleCount = isActiveChart ? 5000 : 110;
           try {
             candles = await fetchDerivCandles(config.derivAppId, target.symbol, gran, candleCount);
             if (candles.length > 0) {
               state.lastCandlesByKey[key] = candles;
+              if (isActiveChart) {
+                setCachedActiveChartCandles(target.symbol, target.timeframe, candles);
+              }
             }
           } catch {
-            candles = state.lastCandlesByKey[key] || [];
+            candles = isActiveChart
+              ? getCachedActiveChartCandles(target.symbol, target.timeframe)
+              : [];
+            if (candles.length === 0) candles = state.lastCandlesByKey[key] || [];
           }
 
           if (candles.length === 0) return;
@@ -1211,20 +1259,27 @@ export async function runBinaryEngineCycle(
     }
 
     if (config.autoPruneEnabled) {
-      for (const sId of ALL_STRAT_IDS) {
-        if (config.disabledStrategies.includes(sId)) continue;
-        const recentForStrat = activeClosed.filter((t) => t.strategy === sId).slice(0, config.autoPruneWindow);
-        if (recentForStrat.length >= config.autoPruneWindow) {
-          const w = recentForStrat.filter((t) => t.result === "WIN").length;
-          const wr = (w / recentForStrat.length) * 100;
-          if (wr < config.autoPruneMinWinRate) {
-            config.disabledStrategies.push(sId);
-            await setSettingValue(BINARY_CONFIG_KEY, config);
-            appendLog(
-              state,
-              "WARN",
-              `AI Auto-Prune disabled ${sId}: rolling ${config.autoPruneWindow}-trade win rate dropped to ${wr.toFixed(1)}% (< ${config.autoPruneMinWinRate}%)`
-            );
+      const now = Date.now();
+      state.strategyPausedUntilByKey = state.strategyPausedUntilByKey || {};
+      // Per-chart auto-prune ONLY (never disable a strategy globally across other charts)
+      for (const sc of config.symbolConfigs) {
+        for (const sId of ALL_STRAT_IDS) {
+          const key = `${sc.symbol}:${sId}`;
+          if ((state.strategyPausedUntilByKey[key] || 0) > now) continue;
+          const recentForChartStrat = activeClosed
+            .filter((t) => t.symbol === sc.symbol && t.strategy === sId)
+            .slice(0, config.autoPruneWindow);
+          if (recentForChartStrat.length >= config.autoPruneWindow) {
+            const w = recentForChartStrat.filter((t) => t.result === "WIN").length;
+            const wr = (w / recentForChartStrat.length) * 100;
+            if (wr < config.autoPruneMinWinRate) {
+              state.strategyPausedUntilByKey[key] = now + 3 * 60 * 60_000;
+              appendLog(
+                state,
+                "WARN",
+                `AI Auto-Prune paused ${sId} on ${sc.symbol} only for 3h: win rate ${wr.toFixed(1)}% (< ${config.autoPruneMinWinRate}%)`
+              );
+            }
           }
         }
       }
@@ -1263,7 +1318,9 @@ export async function runBinaryEngineCycle(
         const bestOpp = radar.find(
           (o) =>
             o.direction !== "NEUTRAL" &&
+            matchesTradeMarketScope(o.symbol, config.tradeMarketScope) &&
             allowedTfSet.has(o.timeframe) &&
+            (state.symbolPausedUntil?.[o.symbol] || 0) <= Date.now() &&
             o.confidence >= config.minConfidence &&
             openList.filter((c) => c.symbol === o.symbol).length < config.maxTradesPerSymbol &&
             (Date.now() - (state.lastTradeTimeBySymbol[o.symbol] || 0)) / 1000 >= config.cooldownSeconds
@@ -1297,9 +1354,10 @@ export async function runBinaryEngineCycle(
             isAuto: true,
           });
           const activeKey = `${activeSym}:${activeTf}`;
+          const activeCandles = getCachedActiveChartCandles(activeSym, activeTf);
           return {
             success: true,
-            candles: state.lastCandlesByKey[activeKey] || [],
+            candles: activeCandles.length > 0 ? activeCandles : state.lastCandlesByKey[activeKey] || [],
             radar,
           };
         }
@@ -1308,9 +1366,10 @@ export async function runBinaryEngineCycle(
 
     await saveBinaryEngineState(state);
     const activeKey = `${activeSym}:${activeTf}`;
+    const activeCandles = getCachedActiveChartCandles(activeSym, activeTf);
     return {
       success: true,
-      candles: state.lastCandlesByKey[activeKey] || [],
+      candles: activeCandles.length > 0 ? activeCandles : state.lastCandlesByKey[activeKey] || [],
       radar,
     };
   })().finally(() => {
@@ -1381,6 +1440,46 @@ export function startBinaryBackgroundWorker(): void {
 
       if (config.autoTradeEnabled || hasOpen) {
         await runBinaryEngineCycle();
+      }
+
+      // 15-Minute Auto-Calibration Cron: backtest active markets on 5,000 candles
+      // and keep only winning strategies per chart & timeframe
+      const now = Date.now();
+      if (!g.__lastAutoCalibrateAt) g.__lastAutoCalibrateAt = now;
+      if (
+        !g.__autoCalibrateInFlight &&
+        now - g.__lastAutoCalibrateAt >= 15 * 60_000 &&
+        config.symbolConfigs.length > 0
+      ) {
+        g.__lastAutoCalibrateAt = now;
+        g.__autoCalibrateInFlight = true;
+        void (async () => {
+          try {
+            const { calibrateSymbolMatrix, applyMatrixToBotConfig } = await import("./binaryMatrixDb");
+            const targets = config.symbolConfigs
+              .map((s) => s.symbol)
+              .filter(
+                (sym) =>
+                  !/^(BOOM|CRASH|RB\d)/i.test(sym) &&
+                  matchesTradeMarketScope(sym, config.tradeMarketScope)
+              )
+              .slice(0, 40);
+            const minWr = config.calibrationMinWinRate ?? 60;
+            for (let i = 0; i < targets.length; i += 4) {
+              const chunk = targets.slice(i, i + 4);
+              await Promise.allSettled(
+                chunk.map((sym) => calibrateSymbolMatrix(sym, 5000, minWr))
+              );
+            }
+            if (targets.length > 0) {
+              await applyMatrixToBotConfig(targets);
+            }
+          } catch {
+            // non-fatal background cron
+          } finally {
+            g.__autoCalibrateInFlight = false;
+          }
+        })();
       }
 
       if (g.__binaryBgWorkerStats) {
