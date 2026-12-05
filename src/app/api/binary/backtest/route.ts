@@ -4,7 +4,9 @@ import { getBinaryBotConfig } from "@/lib/binaryEngineRunner";
 import { fetchDerivCandles } from "@/lib/derivClient";
 import {
   ALL_BINARY_STRATEGIES,
+  gradeStrategy,
   type BinaryStrategyId,
+  type BinaryTimeframe,
   timeframeToGranularitySec,
 } from "@/lib/binaryStrategy";
 import { runBinaryBacktest } from "@/lib/binaryBacktester";
@@ -13,9 +15,9 @@ export const dynamic = "force-dynamic";
 
 const BacktestRequestSchema = z.object({
   symbol: z.string().min(2).max(32),
-  timeframe: z.enum(["1m", "2m", "3m", "5m", "1h"]),
-  candleCount: z.number().int().min(100).max(5000).default(1000),
-  expiryCandles: z.number().int().min(1).max(10).default(2),
+  timeframe: z.enum(["ALL", "1m", "2m", "3m", "5m", "1h"]).default("ALL"),
+  candleCount: z.number().int().min(100).max(5000).default(2000),
+  expiryCandles: z.number().int().min(1).max(10).default(1),
   payoutPct: z.number().min(50).max(100).default(85),
   startingBalance: z.number().min(1).max(1000000).default(100),
   stakeMode: z.enum(["FIXED", "RISK_PCT"]).default("FIXED"),
@@ -43,16 +45,6 @@ export async function POST(req: NextRequest) {
 
     const p = parsed.data;
     const config = await getBinaryBotConfig();
-    const gran = timeframeToGranularitySec(p.timeframe);
-    const candles = await fetchDerivCandles(config.derivAppId, p.symbol, gran, p.candleCount);
-
-    if (candles.length < 40) {
-      return NextResponse.json(
-        { success: false, error: `Insufficient historical candles returned for ${p.symbol} (${candles.length})` },
-        { status: 400 }
-      );
-    }
-
     const validIds = new Set(ALL_BINARY_STRATEGIES.map((s) => s.id));
     const enabledStrategies = (
       p.enabledStrategies && p.enabledStrategies.length > 0
@@ -60,26 +52,64 @@ export async function POST(req: NextRequest) {
         : ALL_BINARY_STRATEGIES.map((s) => s.id)
     ) as BinaryStrategyId[];
 
-    const result = runBinaryBacktest({
-      candles,
-      symbol: p.symbol,
-      timeframe: p.timeframe,
-      expiryCandles: p.expiryCandles,
-      payoutPct: p.payoutPct,
-      startingBalance: p.startingBalance,
-      stakeMode: p.stakeMode,
-      fixedStakeUsd: p.fixedStakeUsd,
-      riskPct: p.riskPct,
-      martingaleEnabled: p.martingaleEnabled,
-      martingaleMultiplier: p.martingaleMultiplier,
-      martingaleMaxSteps: p.martingaleMaxSteps,
-      maxSingleStakeUsd: p.maxSingleStakeUsd,
-      executionMode: p.executionMode,
-      minConfidence: p.minConfidence,
-      enabledStrategies,
-    });
+    const timeframesToTest: BinaryTimeframe[] =
+      p.timeframe === "ALL" ? ["1m", "2m", "3m", "5m"] : [p.timeframe];
 
-    return NextResponse.json({ success: true, result });
+    const multiTimeframeResults = await Promise.all(
+      timeframesToTest.map(async (tf) => {
+        const gran = timeframeToGranularitySec(tf);
+        const candles = await fetchDerivCandles(config.derivAppId, p.symbol, gran, p.candleCount);
+        if (candles.length < 40) {
+          return { timeframe: tf, error: `Insufficient candles (${candles.length})`, result: null };
+        }
+        const res = runBinaryBacktest({
+          candles,
+          symbol: p.symbol,
+          timeframe: tf,
+          expiryCandles: p.expiryCandles,
+          payoutPct: p.payoutPct,
+          startingBalance: p.startingBalance,
+          stakeMode: p.stakeMode,
+          fixedStakeUsd: p.fixedStakeUsd,
+          riskPct: p.riskPct,
+          martingaleEnabled: p.martingaleEnabled,
+          martingaleMultiplier: p.martingaleMultiplier,
+          martingaleMaxSteps: p.martingaleMaxSteps,
+          maxSingleStakeUsd: p.maxSingleStakeUsd,
+          executionMode: p.executionMode,
+          minConfidence: p.minConfidence,
+          enabledStrategies,
+        });
+
+        const gradedStats = res.strategyStats.map((s) => ({
+          ...s,
+          grade: gradeStrategy(s.winRatePct, s.trades),
+        }));
+
+        return {
+          timeframe: tf,
+          result: {
+            ...res,
+            strategyStats: gradedStats,
+          },
+        };
+      })
+    );
+
+    const validResults = multiTimeframeResults.filter((r) => r.result !== null);
+    if (validResults.length === 0) {
+      return NextResponse.json(
+        { success: false, error: `Insufficient historical candles returned for ${p.symbol}` },
+        { status: 400 }
+      );
+    }
+
+    return NextResponse.json({
+      success: true,
+      mode: p.timeframe === "ALL" ? "ALL" : "SINGLE",
+      result: validResults[0].result,
+      multiTimeframeResults: validResults,
+    });
   } catch (err: any) {
     return NextResponse.json(
       { success: false, error: err?.message || "Backtest failed" },
