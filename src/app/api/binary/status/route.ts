@@ -7,6 +7,7 @@ import {
   getBinaryEngineState,
   maskApiToken,
   runBinaryEngineCycle,
+  settleExpiredContractsIfNeeded,
   startBinaryBackgroundWorker,
 } from "@/lib/binaryEngineRunner";
 import {
@@ -49,6 +50,9 @@ export async function GET(req: NextRequest) {
         void runBinaryEngineCycle(activeSym, activeTf);
       }
     }
+
+    // Immediately settle any expired open contracts so UI never shows stuck 00:00 trades
+    await settleExpiredContractsIfNeeded();
 
     const [config, state, localAcc, allSymbols] = await Promise.all([
       getBinaryBotConfig(),

@@ -146,6 +146,8 @@ export interface BinaryEngineState {
   lastTradeTimeBySymbol: Record<string, number>;
   lossStreakGlobal: number;
   lossStreakBySymbol: Record<string, number>;
+  symbolPausedUntil?: Record<string, number>;
+  strategyPausedUntilByKey?: Record<string, number>;
   radarOpportunities: RadarOpportunity[];
   lastCandlesByKey: Record<string, DerivCandle[]>;
   activityLog: BinaryActivityLogEntry[];
@@ -301,6 +303,8 @@ export async function getBinaryEngineState(): Promise<BinaryEngineState> {
     lastTradeTimeBySymbol: saved?.lastTradeTimeBySymbol || {},
     lossStreakGlobal: saved?.lossStreakGlobal || 0,
     lossStreakBySymbol: saved?.lossStreakBySymbol || {},
+    symbolPausedUntil: saved?.symbolPausedUntil || {},
+    strategyPausedUntilByKey: saved?.strategyPausedUntilByKey || {},
     radarOpportunities: Array.isArray(saved?.radarOpportunities) ? saved!.radarOpportunities : [],
     lastCandlesByKey: saved?.lastCandlesByKey || {},
     activityLog: Array.isArray(saved?.activityLog) ? saved!.activityLog : [],
@@ -627,6 +631,224 @@ export async function fetchSingleChartFast(
   return { candles, opportunity };
 }
 
+function applyAdaptiveLossCoolOff(
+  state: BinaryEngineState,
+  closedList: BinaryClosedTrade[],
+  symbol: string,
+  strategy: string,
+  result: BinaryClosedTrade["result"]
+) {
+  if (result !== "LOSS") return;
+  const now = Date.now();
+  state.symbolPausedUntil = state.symbolPausedUntil || {};
+  state.strategyPausedUntilByKey = state.strategyPausedUntilByKey || {};
+
+  if ((state.lossStreakBySymbol[symbol] || 0) >= 2) {
+    state.symbolPausedUntil[symbol] = now + 45 * 60_000;
+    appendLog(
+      state,
+      "WARN",
+      `Auto-paused ${symbol} for 45m after ${state.lossStreakBySymbol[symbol]} consecutive losses — focusing on higher-accuracy pairs`
+    );
+  }
+
+  // Check last 2 trades for this (symbol, strategy)
+  const pairStratTrades = closedList
+    .filter((t) => t.symbol === symbol && t.strategy === strategy)
+    .slice(0, 2);
+  if (pairStratTrades.length >= 2 && pairStratTrades.every((t) => t.result === "LOSS")) {
+    const k = `${symbol}:${strategy}`;
+    state.strategyPausedUntilByKey[k] = now + 2 * 60 * 60_000;
+    appendLog(
+      state,
+      "WARN",
+      `Auto-paused ${strategy} on ${symbol} for 2h after 2 consecutive losses`
+    );
+  }
+}
+
+export async function settleExpiredContractsIfNeeded(): Promise<void> {
+  const [config, state, localAcc] = await Promise.all([
+    getBinaryBotConfig(),
+    getBinaryEngineState(),
+    getLocalBinaryDemoAccount(),
+  ]);
+
+  const now = Date.now();
+  const hasExpiredLocal = localAcc.openContracts.some((oc) => oc.expiryTime <= now);
+  const hasExpiredDemo = state.derivDemoOpenContracts.some((oc) => oc.expiryTime <= now + 1000);
+  const hasExpiredReal = state.derivRealOpenContracts.some((oc) => oc.expiryTime <= now + 1000);
+  if (!hasExpiredLocal && !hasExpiredDemo && !hasExpiredReal) return;
+
+  const latestPriceBySymbol: Record<string, number> = {};
+  const expiredSyms = Array.from(
+    new Set([
+      ...localAcc.openContracts.filter((oc) => oc.expiryTime <= now).map((oc) => oc.symbol),
+      ...state.derivDemoOpenContracts.filter((oc) => oc.expiryTime <= now + 1000).map((oc) => oc.symbol),
+      ...state.derivRealOpenContracts.filter((oc) => oc.expiryTime <= now + 1000).map((oc) => oc.symbol),
+    ])
+  );
+
+  await Promise.allSettled(
+    expiredSyms.map(async (sym) => {
+      try {
+        const c = await fetchDerivCandles(config.derivAppId, sym, 60, 5);
+        if (c.length > 0) latestPriceBySymbol[sym] = c[c.length - 1].close;
+      } catch {}
+    })
+  );
+
+  let changed = false;
+  if (hasExpiredLocal) {
+    const settled = settleLocalBinaryContracts(localAcc, latestPriceBySymbol);
+    for (const t of settled) {
+      recordOutcomeStreaks(state, t.symbol, t.result, config.martingaleMaxSteps);
+      applyAdaptiveLossCoolOff(state, localAcc.closedTrades, t.symbol, t.strategy, t.result);
+      appendLog(
+        state,
+        "TRADE",
+        `[LOCAL] Settled ${t.direction} ${t.symbol} (${t.strategy}): ${t.result} (${t.netPnlUsd >= 0 ? "+" : ""}$${t.netPnlUsd.toFixed(2)})`
+      );
+      changed = true;
+    }
+    if (settled.length > 0) await saveLocalBinaryDemoAccount(localAcc);
+  }
+
+  const settleDerivFast = async (
+    list: BinaryOpenContract[],
+    closedTarget: BinaryClosedTrade[],
+    token: string,
+    profile: "DERIV_DEMO" | "DERIV_REAL"
+  ): Promise<BinaryOpenContract[]> => {
+    if (!token || list.length === 0) return list;
+    const stillOpen: BinaryOpenContract[] = [];
+    for (const oc of list) {
+      if (!oc.contractId || Date.now() < oc.expiryTime - 1000) {
+        stillOpen.push(oc);
+        continue;
+      }
+      const hint = profile === "DERIV_DEMO" ? "demo" : "real";
+      try {
+        const st = await fetchDerivContractStatus(config.derivAppId, token, oc.contractId, hint);
+        if (st.isSold || Date.now() >= oc.expiryTime + 3000) {
+          const spot =
+            st.exitSpot || st.currentSpot || latestPriceBySymbol[oc.symbol] || oc.currentSpot || oc.entrySpot;
+          const won = st.isSold
+            ? st.profit > 0
+            : oc.direction === "CALL"
+            ? spot > oc.entrySpot
+            : spot < oc.entrySpot;
+          const tied = st.isSold ? st.profit === 0 : spot === oc.entrySpot;
+          const result: BinaryClosedTrade["result"] = tied ? "TIE" : won ? "WIN" : "LOSS";
+          const netPnlUsd = st.isSold
+            ? Number(st.profit.toFixed(2))
+            : tied
+            ? 0
+            : won
+            ? Number((oc.stakeUsd * (oc.payoutPct / 100)).toFixed(2))
+            : Number((-oc.stakeUsd).toFixed(2));
+          closedTarget.unshift({
+            id: oc.id,
+            accountMode: profile,
+            contractId: oc.contractId,
+            symbol: oc.symbol,
+            timeframe: oc.timeframe,
+            direction: oc.direction,
+            stakeUsd: oc.stakeUsd,
+            payoutPct: oc.payoutPct,
+            entrySpot: st.entrySpot || oc.entrySpot,
+            exitSpot: spot,
+            durationMinutes: oc.durationMinutes,
+            openTime: oc.openTime,
+            expiryTime: oc.expiryTime,
+            settledTime: Date.now(),
+            result,
+            netPnlUsd,
+            strategy: oc.strategy,
+            confidence: oc.confidence,
+            reasons: oc.reasons,
+          });
+          recordOutcomeStreaks(state, oc.symbol, result, config.martingaleMaxSteps);
+          applyAdaptiveLossCoolOff(state, closedTarget, oc.symbol, oc.strategy, result);
+          appendLog(
+            state,
+            "TRADE",
+            `[${profile}] Settled #${oc.contractId} ${oc.direction} ${oc.symbol}: ${result} (${netPnlUsd >= 0 ? "+" : ""}$${netPnlUsd.toFixed(2)})`
+          );
+          changed = true;
+        } else {
+          stillOpen.push(oc);
+        }
+      } catch {
+        if (Date.now() >= oc.expiryTime + 3000) {
+          const spot = latestPriceBySymbol[oc.symbol] || oc.currentSpot || oc.entrySpot;
+          const won = oc.direction === "CALL" ? spot > oc.entrySpot : spot < oc.entrySpot;
+          const tied = spot === oc.entrySpot;
+          const result: BinaryClosedTrade["result"] = tied ? "TIE" : won ? "WIN" : "LOSS";
+          const netPnlUsd = tied
+            ? 0
+            : won
+            ? Number((oc.stakeUsd * (oc.payoutPct / 100)).toFixed(2))
+            : Number((-oc.stakeUsd).toFixed(2));
+          closedTarget.unshift({
+            id: oc.id,
+            accountMode: profile,
+            contractId: oc.contractId,
+            symbol: oc.symbol,
+            timeframe: oc.timeframe,
+            direction: oc.direction,
+            stakeUsd: oc.stakeUsd,
+            payoutPct: oc.payoutPct,
+            entrySpot: oc.entrySpot,
+            exitSpot: spot,
+            durationMinutes: oc.durationMinutes,
+            openTime: oc.openTime,
+            expiryTime: oc.expiryTime,
+            settledTime: Date.now(),
+            result,
+            netPnlUsd,
+            strategy: oc.strategy,
+            confidence: oc.confidence,
+            reasons: oc.reasons,
+          });
+          recordOutcomeStreaks(state, oc.symbol, result, config.martingaleMaxSteps);
+          applyAdaptiveLossCoolOff(state, closedTarget, oc.symbol, oc.strategy, result);
+          appendLog(
+            state,
+            "TRADE",
+            `[${profile}] Settled #${oc.contractId} ${oc.direction} ${oc.symbol}: ${result} (${netPnlUsd >= 0 ? "+" : ""}$${netPnlUsd.toFixed(2)})`
+          );
+          changed = true;
+        } else {
+          stillOpen.push(oc);
+        }
+      }
+    }
+    return stillOpen;
+  };
+
+  if (hasExpiredDemo) {
+    state.derivDemoOpenContracts = await settleDerivFast(
+      state.derivDemoOpenContracts,
+      state.derivDemoClosedTrades,
+      config.derivDemoToken,
+      "DERIV_DEMO"
+    );
+  }
+  if (hasExpiredReal) {
+    state.derivRealOpenContracts = await settleDerivFast(
+      state.derivRealOpenContracts,
+      state.derivRealClosedTrades,
+      config.derivRealToken,
+      "DERIV_REAL"
+    );
+  }
+
+  if (changed) {
+    await saveBinaryEngineState(state);
+  }
+}
+
 export async function waitForBinaryCycleIdle(): Promise<void> {
   if (g.__binaryCycleInFlight) {
     try {
@@ -662,14 +884,21 @@ export async function runBinaryEngineCycle(
       cfg?: SymbolBinaryConfig;
     }> = [];
 
+    const nowMs = Date.now();
     const allowedTfSet = new Set<BinaryTimeframe>(config.allowedTimeframes || ["1m", "2m", "3m", "5m"]);
     for (const sc of config.symbolConfigs) {
       if (/^(BOOM|CRASH)/i.test(sc.symbol)) continue;
+      // Skip symbols temporarily paused due to live loss streak (unless user is viewing it)
+      if ((state.symbolPausedUntil?.[sc.symbol] || 0) > nowMs && sc.symbol !== activeSym) continue;
       for (const tf of sc.timeframes) {
         if (!allowedTfSet.has(tf) && !(sc.symbol === activeSym && tf === activeTf)) continue;
         const tfSpecific = sc.strategiesByTimeframe?.[tf];
         const baseStrats = tfSpecific !== undefined ? tfSpecific : sc.enabledStrategies;
-        const allowed = (baseStrats || []).filter((s) => !config.disabledStrategies.includes(s));
+        const allowed = (baseStrats || []).filter(
+          (s) =>
+            !config.disabledStrategies.includes(s) &&
+            (state.strategyPausedUntilByKey?.[`${sc.symbol}:${s}`] || 0) <= nowMs
+        );
         // Skip weak charts/timeframes with 0 qualifying strategies (always keep viewed chart)
         if (allowed.length === 0 && !(sc.symbol === activeSym && tf === activeTf)) continue;
         chartTargets.push({ symbol: sc.symbol, timeframe: tf, cfg: sc });
@@ -708,7 +937,9 @@ export async function runBinaryEngineCycle(
           const tfSpecific = target.cfg?.strategiesByTimeframe?.[target.timeframe];
           const baseStrats = tfSpecific !== undefined ? tfSpecific : (target.cfg?.enabledStrategies || ALL_STRAT_IDS);
           const allowedStrats = baseStrats.filter(
-            (s) => !config.disabledStrategies.includes(s)
+            (s) =>
+              !config.disabledStrategies.includes(s) &&
+              (state.strategyPausedUntilByKey?.[`${target.symbol}:${s}`] || 0) <= Date.now()
           );
 
           const sig = analyzeBinarySignal(candles, {

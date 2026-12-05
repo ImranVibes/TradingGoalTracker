@@ -1,26 +1,48 @@
 "use client";
 
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { createChart, ColorType, IChartApi, ISeriesApi, Time } from "lightweight-charts";
 import type { DerivCandle } from "@/lib/derivClient";
 
 interface BinaryLiveChartProps {
   candles: DerivCandle[];
   symbol: string;
+  timeframe?: string;
   entrySpot?: number;
   direction?: "CALL" | "PUT";
   signalDirection?: "CALL" | "PUT" | "NEUTRAL";
   resetTrigger?: number;
 }
 
+function tfToSec(tf?: string): number {
+  if (tf === "2m") return 120;
+  if (tf === "3m") return 180;
+  if (tf === "5m") return 300;
+  if (tf === "1h") return 3600;
+  return 60;
+}
+
 export function BinaryLiveChart({
   candles,
   symbol,
+  timeframe = "1m",
   entrySpot,
   direction,
   signalDirection,
   resetTrigger = 0,
 }: BinaryLiveChartProps) {
+  const [candleRemainingSec, setCandleRemainingSec] = useState(0);
+
+  useEffect(() => {
+    const gran = tfToSec(timeframe);
+    const update = () => {
+      const nowSec = Math.floor(Date.now() / 1000);
+      setCandleRemainingSec(gran - (nowSec % gran));
+    };
+    update();
+    const id = setInterval(update, 1000);
+    return () => clearInterval(id);
+  }, [timeframe]);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
@@ -180,8 +202,21 @@ export function BinaryLiveChart({
     }
   }, [entrySpot, direction]);
 
+  const candleMins = Math.floor(candleRemainingSec / 60);
+  const candleSecs = candleRemainingSec % 60;
+  const candleTimerStr = `${String(candleMins).padStart(2, "0")}:${String(candleSecs).padStart(2, "0")}`;
+
   return (
     <div className="relative w-full h-[340px] sm:h-[380px]">
+      {/* Top-Left Chart HUD: Active Pair, Timeframe & Candle Expiry Countdown */}
+      <div className="pointer-events-none absolute top-2.5 left-3 z-20 flex items-center gap-2">
+        <span className="px-2.5 py-1 rounded-lg bg-[#0D111A]/90 border border-cyan-500/30 text-xs font-mono font-bold text-white shadow">
+          {symbol} <span className="text-[#00F0FF]">• {timeframe}</span>
+        </span>
+        <span className="px-2.5 py-1 rounded-lg bg-[#0D111A]/90 border border-white/10 text-[11px] font-mono text-slate-300 shadow">
+          Candle: <span className="text-amber-300 font-bold tabular-nums">{candleTimerStr}</span>
+        </span>
+      </div>
       <div ref={containerRef} className="w-full h-full" />
       {candles.length === 0 && (
         <div className="absolute inset-0 flex items-center justify-center text-xs font-mono text-cyan-400/70">

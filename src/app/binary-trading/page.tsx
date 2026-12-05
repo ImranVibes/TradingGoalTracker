@@ -290,6 +290,17 @@ export default function BinaryTradingPage() {
     return () => clearInterval(t);
   }, [fetchStatus]);
 
+  // Immediately refresh status right when any live running trade hits 00:00 expiry
+  useEffect(() => {
+    if (openContracts.length === 0) return;
+    const earliest = Math.min(...openContracts.map((c) => c.expiryTime));
+    const delayMs = Math.max(1500, earliest - Date.now() + 1500);
+    const t = setTimeout(() => {
+      void fetchStatus(true);
+    }, delayMs);
+    return () => clearTimeout(t);
+  }, [openContracts, fetchStatus]);
+
   const patchConfig = async (patch: Record<string, any>, successMsg?: string) => {
     try {
       const res = await fetch("/api/binary/config", {
@@ -1077,6 +1088,7 @@ export default function BinaryTradingPage() {
                     <BinaryLiveChart
                       candles={candles}
                       symbol={config?.activeSymbol || "R_100"}
+                      timeframe={config?.activeTimeframe || "1m"}
                       entrySpot={activeOpenOnChart?.entrySpot}
                       direction={activeOpenOnChart?.direction}
                       signalDirection={activeOpp?.direction}
