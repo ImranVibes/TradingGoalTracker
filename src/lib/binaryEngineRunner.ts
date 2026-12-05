@@ -412,6 +412,8 @@ export async function executeBinaryTradeNow(params: {
       const key = `${params.symbol}:${params.timeframe || "1m"}`;
       const fallbackSpot = state.lastCandlesByKey[key]?.slice(-1)[0]?.close ?? 0;
 
+      const actualDuration = res.buy.durationMinutes ?? durationMinutes;
+
       const contract: BinaryOpenContract = {
         id: `drv_${res.buy.contractId}`,
         accountMode: config.accountMode,
@@ -424,7 +426,7 @@ export async function executeBinaryTradeNow(params: {
         potentialPayoutUsd: res.buy.payout,
         entrySpot: res.buy.entrySpot ?? fallbackSpot,
         currentSpot: res.buy.entrySpot ?? fallbackSpot,
-        durationMinutes,
+        durationMinutes: actualDuration,
         openTime: res.buy.startTime,
         expiryTime: res.buy.expiryTime,
         strategy: params.strategy,
@@ -442,12 +444,17 @@ export async function executeBinaryTradeNow(params: {
       appendLog(
         state,
         "TRADE",
-        `[${config.accountMode}] ${params.isAuto ? "AI AUTO " : ""}${params.direction} ${params.symbol} (${params.timeframe || "1m"}) • $${res.buy.buyPrice.toFixed(2)} • ${durationMinutes}m • #${res.buy.contractId}`
+        `[${config.accountMode}] ${params.isAuto ? "AI AUTO " : ""}${params.direction} ${params.symbol} (${params.timeframe || "1m"}) • $${res.buy.buyPrice.toFixed(2)} • ${actualDuration}m • #${res.buy.contractId}`
       );
       await saveBinaryEngineState(state);
       return { ok: true, contract };
     } catch (err: any) {
       const errMsg = err?.message || "Unknown error";
+      const lower = errMsg.toLowerCase();
+      if (lower.includes("duration") || lower.includes("closed") || lower.includes("not offered")) {
+        // Cool down symbol for 5 minutes to prevent repeated order & Telegram spam
+        state.lastTradeTimeBySymbol[params.symbol] = Date.now() + 5 * 60_000;
+      }
       appendLog(state, "ERROR", `Deriv order failed (${params.symbol}): ${errMsg}`);
       await saveBinaryEngineState(state);
       void notifyBinaryError(

@@ -609,24 +609,24 @@ export default function BinaryTradingPage() {
       <div className="pointer-events-none fixed -top-40 left-1/4 w-[520px] h-[520px] rounded-full bg-[#00F0FF]/10 blur-[140px]" />
       <div className="pointer-events-none fixed -bottom-40 right-1/4 w-[480px] h-[480px] rounded-full bg-[#10B981]/10 blur-[140px]" />
 
-      <main className="relative z-10 p-4 sm:p-6 max-w-[1640px] mx-auto w-full space-y-5">
-        {toast && (
-          <div
-            className={`fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl border backdrop-blur-xl shadow-2xl flex items-center gap-2 text-xs font-medium ${
-              toast.type === "success"
-                ? "bg-emerald-950/90 border-emerald-500/40 text-emerald-200"
-                : "bg-rose-950/90 border-rose-500/40 text-rose-200"
-            }`}
-          >
-            {toast.type === "success" ? (
-              <CheckCircle2 className="w-4 h-4 text-[#10B981]" />
-            ) : (
-              <AlertTriangle className="w-4 h-4 text-[#EF4444]" />
-            )}
-            <span>{toast.text}</span>
-          </div>
-        )}
+      {toast && (
+        <div
+          className={`fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl border backdrop-blur-xl shadow-2xl flex items-center gap-2 text-xs font-medium pointer-events-none ${
+            toast.type === "success"
+              ? "bg-emerald-950/90 border-emerald-500/40 text-emerald-200"
+              : "bg-rose-950/90 border-rose-500/40 text-rose-200"
+          }`}
+        >
+          {toast.type === "success" ? (
+            <CheckCircle2 className="w-4 h-4 text-[#10B981]" />
+          ) : (
+            <AlertTriangle className="w-4 h-4 text-[#EF4444]" />
+          )}
+          <span>{toast.text}</span>
+        </div>
+      )}
 
+      <main className="relative z-10 p-4 sm:p-6 max-w-[1640px] mx-auto w-full space-y-5">
         {/* AI CORE STATUS HEADER (Standalone with Back Button) */}
         <header className="relative overflow-hidden bg-[#0D111A]/95 border border-[rgba(56,189,248,0.22)] rounded-2xl p-4 sm:p-5 backdrop-blur-xl shadow-[0_0_50px_rgba(0,240,255,0.08)] flex flex-col xl:flex-row xl:items-center justify-between gap-4">
           {config?.autoTradeEnabled && (
@@ -997,13 +997,33 @@ export default function BinaryTradingPage() {
                     />
                   </div>
 
-                  {/* Active Open Contracts */}
-                  {openContracts.length > 0 && (
-                    <div className="bg-[#0D111A] border border-cyan-500/25 rounded-2xl p-4 space-y-3">
+                  {/* Live Running Trades / Active Open Contracts (Always visible) */}
+                  <div className="bg-[#0D111A] border border-cyan-500/25 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between">
                       <div className="text-xs font-bold text-white flex items-center gap-2">
-                        <Clock className="w-4 h-4 text-[#00F0FF] animate-pulse" />
-                        LIVE OPEN CONTRACTS ({openContracts.length})
+                        <Clock
+                          className={`w-4 h-4 text-[#00F0FF] ${
+                            openContracts.length > 0 ? "animate-pulse" : ""
+                          }`}
+                        />
+                        LIVE RUNNING TRADES ({openContracts.length})
                       </div>
+                      <span
+                        className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
+                          openContracts.length > 0
+                            ? "bg-emerald-500/15 border-emerald-500/35 text-[#10B981]"
+                            : "bg-slate-800/70 border-white/10 text-slate-400"
+                        }`}
+                      >
+                        {openContracts.length > 0 ? `${openContracts.length} ACTIVE` : "0 RUNNING"}
+                      </span>
+                    </div>
+
+                    {openContracts.length === 0 ? (
+                      <div className="py-4 text-center text-xs text-slate-500 border border-dashed border-white/10 rounded-xl bg-[#07090E]/60">
+                        No live running trades right now — active trades will appear here with real-time countdown &amp; ITM/OTM status.
+                      </div>
+                    ) : (
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                         {openContracts.map((c) => {
                           const spot =
@@ -1062,8 +1082,8 @@ export default function BinaryTradingPage() {
                           );
                         })}
                       </div>
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </div>
 
                 {/* Right: 1-Click Market Explorer & Manual Execution */}

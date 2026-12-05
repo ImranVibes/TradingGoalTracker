@@ -63,9 +63,13 @@ export interface DerivBuyResult {
   payout: number;
   startTime: number;
   expiryTime: number;
+  durationMinutes?: number;
   entrySpot?: number;
   longcode?: string;
 }
+
+// Cache per-symbol minimum Rise/Fall duration in minutes (e.g. Forex/Basket = 15m)
+const symbolMinDurationCache = new Map<string, number>();
 
 export interface DerivContractStatus {
   contractId: number;
@@ -555,104 +559,140 @@ export async function buyDerivContract(
     throw new Error("Deriv API token is required to place trades");
   }
 
-  const duration = Math.min(Math.max(Math.round(params.durationMinutes), 1), 300);
+  const requestedDuration = Math.min(Math.max(Math.round(params.durationMinutes), 1), 300);
+  const cachedMinDuration = symbolMinDurationCache.get(params.symbol) ?? 1;
+  let duration = Math.max(requestedDuration, cachedMinDuration);
   const amount = Math.max(0.35, Number(params.stakeUsd.toFixed(2)));
 
-  let overrideUrl: string | undefined;
-  let otpAccount: DerivAccountInfo | null = null;
-  if (token.startsWith("pat_")) {
-    const otpRes = await getDerivOtpWsUrl(appId, token, params.accountTypeHint);
-    overrideUrl = otpRes.wsUrl;
-    otpAccount = otpRes.account;
-  }
+  const executeSingleOrderAttempt = async (orderDuration: number) => {
+    let overrideUrl: string | undefined;
+    let otpAccount: DerivAccountInfo | null = null;
+    if (token.startsWith("pat_")) {
+      const otpRes = await getDerivOtpWsUrl(appId, token, params.accountTypeHint);
+      overrideUrl = otpRes.wsUrl;
+      otpAccount = otpRes.account;
+    }
 
-  const proposalReq: Record<string, any> = {
-    proposal: 1,
-    amount,
-    basis: "stake",
-    contract_type: params.direction,
-    currency: params.currency || otpAccount?.currency || "USD",
-    duration,
-    duration_unit: "m",
-    ...(overrideUrl ? { underlying_symbol: params.symbol } : { symbol: params.symbol }),
-  };
-
-  // Run authorize (if legacy), proposal, and buy on ONE single WebSocket connection
-  // so single-use OTP URLs are never consumed before the buy step.
-  const wsUrl = overrideUrl || `${DERIV_WS_BASE}?app_id=${encodeURIComponent(sanitizeAppId(appId))}`;
-  const { auth, proposal, b } = await new Promise<{ auth: any; proposal: any; b: any }>((resolve, reject) => {
-    const ws = new WebSocket(wsUrl, { perMessageDeflate: false });
-    let settled = false;
-    let step: "AUTH" | "PROPOSAL" | "BUY" = overrideUrl ? "PROPOSAL" : "AUTH";
-    let authData: any = otpAccount;
-    let proposalData: any = null;
-
-    const timer = setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        try { ws.close(); } catch {}
-        reject(new Error("Deriv buy WebSocket timed out"));
-      }
-    }, 15000);
-
-    const finish = (err?: Error, res?: { auth: any; proposal: any; b: any }) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      try { ws.close(); } catch {}
-      if (err) reject(err);
-      else resolve(res!);
+    const proposalReq: Record<string, any> = {
+      proposal: 1,
+      amount,
+      basis: "stake",
+      contract_type: params.direction,
+      currency: params.currency || otpAccount?.currency || "USD",
+      duration: orderDuration,
+      duration_unit: "m",
+      ...(overrideUrl ? { underlying_symbol: params.symbol } : { symbol: params.symbol }),
     };
 
-    ws.on("open", () => {
-      if (step === "AUTH") {
-        ws.send(JSON.stringify({ authorize: token, req_id: 1 }));
-      } else {
-        ws.send(JSON.stringify({ ...proposalReq, req_id: 2 }));
-      }
-    });
+    // Run authorize (if legacy), proposal, and buy on ONE single WebSocket connection
+    // so single-use OTP URLs are never consumed before the buy step.
+    const wsUrl = overrideUrl || `${DERIV_WS_BASE}?app_id=${encodeURIComponent(sanitizeAppId(appId))}`;
+    return new Promise<{ auth: any; proposal: any; b: any }>((resolve, reject) => {
+      const ws = new WebSocket(wsUrl, { perMessageDeflate: false });
+      let settled = false;
+      let step: "AUTH" | "PROPOSAL" | "BUY" = overrideUrl ? "PROPOSAL" : "AUTH";
+      let authData: any = otpAccount;
+      let proposalData: any = null;
 
-    ws.on("message", (raw) => {
-      try {
-        const data = JSON.parse(raw.toString());
-        if (data.error) {
-          finish(new Error(data.error.message || `Deriv API error: ${data.error.code || "unknown"}`));
-          return;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          try { ws.close(); } catch {}
+          reject(new Error("Deriv buy WebSocket timed out"));
         }
+      }, 15000);
+
+      const finish = (err?: Error, res?: { auth: any; proposal: any; b: any }) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try { ws.close(); } catch {}
+        if (err) reject(err);
+        else resolve(res!);
+      };
+
+      ws.on("open", () => {
         if (step === "AUTH") {
-          authData = data.authorize;
-          step = "PROPOSAL";
+          ws.send(JSON.stringify({ authorize: token, req_id: 1 }));
+        } else {
           ws.send(JSON.stringify({ ...proposalReq, req_id: 2 }));
-        } else if (step === "PROPOSAL") {
-          proposalData = data.proposal;
-          if (!proposalData?.id) {
-            finish(new Error("Failed to price Deriv contract"));
+        }
+      });
+
+      ws.on("message", (raw) => {
+        try {
+          const data = JSON.parse(raw.toString());
+          if (data.error) {
+            finish(new Error(data.error.message || `Deriv API error: ${data.error.code || "unknown"}`));
             return;
           }
-          step = "BUY";
-          ws.send(
-            JSON.stringify({
-              buy: proposalData.id,
-              price: Number(proposalData.ask_price ?? amount) * 1.05,
-              req_id: 3,
-            })
-          );
-        } else if (step === "BUY") {
-          finish(undefined, { auth: authData, proposal: proposalData, b: data.buy });
+          if (step === "AUTH") {
+            authData = data.authorize;
+            step = "PROPOSAL";
+            ws.send(JSON.stringify({ ...proposalReq, req_id: 2 }));
+          } else if (step === "PROPOSAL") {
+            proposalData = data.proposal;
+            if (!proposalData?.id) {
+              finish(new Error("Failed to price Deriv contract"));
+              return;
+            }
+            step = "BUY";
+            ws.send(
+              JSON.stringify({
+                buy: proposalData.id,
+                price: Number(proposalData.ask_price ?? amount) * 1.05,
+                req_id: 3,
+              })
+            );
+          } else if (step === "BUY") {
+            finish(undefined, { auth: authData, proposal: proposalData, b: data.buy });
+          }
+        } catch (e: any) {
+          finish(new Error(e?.message || "Failed to parse Deriv buy response"));
         }
-      } catch (e: any) {
-        finish(new Error(e?.message || "Failed to parse Deriv buy response"));
+      });
+
+      ws.on("error", (err) => {
+        finish(new Error(err?.message || "Deriv buy WebSocket error"));
+      });
+
+      ws.on("close", () => {
+        if (!settled) finish(new Error("Deriv buy WebSocket closed unexpectedly"));
+      });
+    });
+  };
+
+  let result: { auth: any; proposal: any; b: any } | null = null;
+  let lastError: Error | null = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      result = await executeSingleOrderAttempt(duration);
+      break;
+    } catch (err: any) {
+      lastError = err instanceof Error ? err : new Error(String(err));
+      const msg = lastError.message.toLowerCase();
+
+      // Auto-step up to 15m for Forex/Basket symbols that disallow 1m-5m Rise/Fall
+      if (msg.includes("duration") && duration < 15) {
+        duration = 15;
+        symbolMinDurationCache.set(params.symbol, 15);
+        continue;
       }
-    });
 
-    ws.on("error", (err) => {
-      finish(new Error(err?.message || "Deriv buy WebSocket error"));
-    });
+      // Transient 401 on single-use OTP WS handshake: fetch a fresh OTP and retry
+      if ((msg.includes("401") || msg.includes("unexpected server response")) && attempt < 2) {
+        await new Promise((r) => setTimeout(r, 250));
+        continue;
+      }
 
-    ws.on("close", () => {
-      if (!settled) finish(new Error("Deriv buy WebSocket closed unexpectedly"));
-    });
-  });
+      throw lastError;
+    }
+  }
+
+  if (!result) {
+    throw lastError || new Error("Deriv buy order failed");
+  }
+  const { auth, proposal, b } = result;
 
   if (!b?.contract_id) {
     throw new Error("Deriv buy order did not return a contract_id");
@@ -673,6 +713,7 @@ export async function buyDerivContract(
       payout: Number(b.payout ?? amount * 1.85),
       startTime: Number(b.start_time ?? Math.floor(Date.now() / 1000)) * 1000,
       expiryTime: (Number(b.start_time ?? Math.floor(Date.now() / 1000)) + duration * 60) * 1000,
+      durationMinutes: duration,
       entrySpot: proposal.spot ? Number(proposal.spot) : undefined,
       longcode: b.longcode ? String(b.longcode) : undefined,
     },
