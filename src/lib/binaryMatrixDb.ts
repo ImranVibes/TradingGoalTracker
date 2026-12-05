@@ -5,6 +5,7 @@ import {
   ALL_BINARY_STRATEGIES,
   gradeStrategy,
   type BinaryStrategyId,
+  type BinaryTimeframe,
   type StrategyGrade,
 } from "./binaryStrategy";
 import { getBinaryBotConfig, saveBinaryBotConfig } from "./binaryEngineRunner";
@@ -38,6 +39,8 @@ export interface MarketCalibrationRecord {
   payoutPctUsed: number;
   bestExpiryMinutes: 1 | 2 | 3 | 4 | 5;
   bestOverallWinRatePct: number;
+  recommendedTimeframes: BinaryTimeframe[];
+  strategiesByTimeframe: Partial<Record<BinaryTimeframe, BinaryStrategyId[]>>;
   recommendedStrategies: BinaryStrategyId[];
   avoidStrategies: BinaryStrategyId[];
   expiries: MatrixExpiryRow[];
@@ -152,12 +155,49 @@ export async function calibrateSymbolMatrix(
   const recSet = new Set(finalRecommended);
   const avoidStrategies = allStratIds.filter((id) => !recSet.has(id));
 
+  // Build per-timeframe winning strategy mapping (1m, 2m, 3m, 5m)
+  const tfMap: Partial<Record<BinaryTimeframe, BinaryStrategyId[]>> = {};
+  const recommendedTimeframes: BinaryTimeframe[] = [];
+  const tfPairs: Array<{ tf: BinaryTimeframe; exp: 1 | 2 | 3 | 5 }> = [
+    { tf: "1m", exp: 1 },
+    { tf: "2m", exp: 2 },
+    { tf: "3m", exp: 3 },
+    { tf: "5m", exp: 5 },
+  ];
+
+  for (const { tf, exp } of tfPairs) {
+    const row = expiries.find((r) => r.expiryMinutes === exp);
+    if (!row) continue;
+    const winners = row.strategies
+      .filter((s) => s.trades >= 3 && s.winRatePct >= minWinRateToEnable)
+      .map((s) => s.strategyId);
+    tfMap[tf] = winners;
+    if (winners.length > 0) {
+      recommendedTimeframes.push(tf);
+    }
+  }
+
+  if (recommendedTimeframes.length === 0) {
+    const fallbackTf: BinaryTimeframe =
+      bestRow.expiryMinutes === 5
+        ? "5m"
+        : bestRow.expiryMinutes === 3
+        ? "3m"
+        : bestRow.expiryMinutes === 2
+        ? "2m"
+        : "1m";
+    recommendedTimeframes.push(fallbackTf);
+    tfMap[fallbackTf] = finalRecommended;
+  }
+
   const record: MarketCalibrationRecord = {
     symbol,
     candlesTested: candles.length,
     payoutPctUsed: payoutPct,
     bestExpiryMinutes: bestRow.expiryMinutes,
     bestOverallWinRatePct: bestRow.overallWinRatePct,
+    recommendedTimeframes,
+    strategiesByTimeframe: tfMap,
     recommendedStrategies: finalRecommended,
     avoidStrategies,
     expiries,
@@ -184,8 +224,13 @@ export async function applyMatrixToBotConfig(
     updatedCount += 1;
     return {
       ...sc,
+      timeframes:
+        rec.recommendedTimeframes && rec.recommendedTimeframes.length > 0
+          ? rec.recommendedTimeframes
+          : sc.timeframes,
       expiryCandlesOverride: rec.bestExpiryMinutes,
       enabledStrategies: rec.recommendedStrategies,
+      strategiesByTimeframe: rec.strategiesByTimeframe,
     };
   });
 

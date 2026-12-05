@@ -326,7 +326,7 @@ export default function BinaryTradingPage() {
       {
         symbol: sym,
         label: meta?.label || sym,
-        timeframes: ["1m", "3m"] as BinaryTimeframe[],
+        timeframes: ["1m", "2m", "3m", "5m"] as BinaryTimeframe[],
         enabledStrategies: [
           "LIQUIDITY_SWEEP",
           "SQUEEZE_POP",
@@ -334,11 +334,42 @@ export default function BinaryTradingPage() {
           "VWAP_EMA_PULLBACK",
           "FVG_ENGULFING",
           "MICRO_BOX_RETEST",
+          "STOCH_RSI_SNAP",
+          "MACD_ZERO_CROSS",
+          "PINBAR_REJECTION",
+          "RSI_DIVERGENCE",
         ] as BinaryStrategyId[],
       },
     ];
-    await patchConfig({ symbolConfigs: next, activeSymbol: sym }, `Added ${sym} to scanner`);
-    await fetchStatus(false, sym, config.activeTimeframe, true);
+    await patchConfig(
+      { symbolConfigs: next, activeSymbol: sym },
+      `Added ${sym} — auto-backtesting 5,000 candles across 1m–5m...`
+    );
+    void fetchStatus(false, sym, config.activeTimeframe, true);
+
+    // Automatically run 5,000-candle backtest & assign best strategies per timeframe
+    try {
+      const res = await fetch("/api/binary/matrix", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "calibrate",
+          symbol: sym,
+          candleCount: 5000,
+          minWinRate: 56,
+          autoApply: true,
+        }),
+      });
+      const data = await res.json();
+      if (data.success && data.matrix?.markets?.[sym]) {
+        const rec = data.matrix.markets[sym];
+        showToast(
+          "success",
+          `${sym} calibrated: Best ${rec.bestExpiryMinutes}m (${rec.recommendedStrategies.length} winning strategies auto-enabled)`
+        );
+        await fetchStatus(true);
+      }
+    } catch {}
   };
 
   const handleQuickRemoveMarket = async (sym: string) => {

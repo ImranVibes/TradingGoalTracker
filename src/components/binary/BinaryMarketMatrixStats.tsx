@@ -231,6 +231,33 @@ export function BinaryMarketMatrixStats({
             </div>
           </div>
 
+          {/* Per-Timeframe Auto-Assigned Strategies */}
+          {activeRec.strategiesByTimeframe && (
+            <div className="bg-[#07090E] border border-cyan-500/20 rounded-2xl p-4 space-y-2">
+              <div className="text-xs font-bold text-[#00F0FF]">
+                AUTO-ASSIGNED STRATEGIES BY TIMEFRAME ({activeRec.symbol})
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-[11px]">
+                {(["1m", "2m", "3m", "5m"] as const).map((tf) => {
+                  const list = activeRec.strategiesByTimeframe?.[tf] || [];
+                  return (
+                    <div key={tf} className="p-2.5 rounded-xl bg-[#0D111A] border border-white/10 space-y-1">
+                      <div className="font-mono font-bold text-white flex items-center justify-between">
+                        <span>{tf} Timeframe</span>
+                        <span className={list.length > 0 ? "text-[#10B981]" : "text-slate-500"}>
+                          {list.length > 0 ? `${list.length} Active` : "Disabled"}
+                        </span>
+                      </div>
+                      <div className="text-[10px] font-mono text-slate-300">
+                        {list.length > 0 ? list.join(", ") : "No winning strategy — skipped"}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* 1m to 5m Expiry × Strategy Grade Matrix Table */}
           <div className="bg-[#07090E] border border-white/10 rounded-2xl p-4 overflow-x-auto">
             <table className="w-full text-left text-xs">

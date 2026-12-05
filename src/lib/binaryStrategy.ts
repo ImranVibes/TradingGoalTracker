@@ -6,7 +6,11 @@ export type BinaryStrategyId =
   | "TRIPLE_EXHAUSTION"
   | "VWAP_EMA_PULLBACK"
   | "FVG_ENGULFING"
-  | "MICRO_BOX_RETEST";
+  | "MICRO_BOX_RETEST"
+  | "STOCH_RSI_SNAP"
+  | "MACD_ZERO_CROSS"
+  | "PINBAR_REJECTION"
+  | "RSI_DIVERGENCE";
 
 export type BinaryTimeframe = "1m" | "2m" | "3m" | "5m" | "1h";
 export type BinaryDirection = "CALL" | "PUT" | "NEUTRAL";
@@ -101,7 +105,39 @@ export const ALL_BINARY_STRATEGIES: BinaryStrategyMeta[] = [
     shortName: "Micro-Box Retest",
     defaultExpiryCandles: 3,
     regimeFit: "Breakout Continuation",
-    summary: "Clean breakout of 10-bar range followed by a retest candle holding outside the box.",
+    summary: "Tight 12-bar box breakout & retest aligned with EMA(9/21/50) and ADX > 22.",
+  },
+  {
+    id: "STOCH_RSI_SNAP",
+    name: "Stochastic + RSI(7) Dual Oscillator Snap",
+    shortName: "Stoch RSI Snap",
+    defaultExpiryCandles: 1,
+    regimeFit: "Ranging / Mean Reversion",
+    summary: "Stochastic(5,3,3) & RSI(7) cross out of deep <22 / >78 zones near Bollinger edges.",
+  },
+  {
+    id: "MACD_ZERO_CROSS",
+    name: "MACD Zero-Line Momentum Flip",
+    shortName: "MACD Zero Flip",
+    defaultExpiryCandles: 3,
+    regimeFit: "Trending Momentum",
+    summary: "MACD(12,26,9) histogram flips across zero with EMA(9/21) & ADX > 20.",
+  },
+  {
+    id: "PINBAR_REJECTION",
+    name: "Institutional Pinbar Rejection",
+    shortName: "Pinbar Rejection",
+    defaultExpiryCandles: 2,
+    regimeFit: "Support / Resistance",
+    summary: "Long-wick (>=65%) pinbar rejecting Bollinger Band or EMA(21) dynamic S/R.",
+  },
+  {
+    id: "RSI_DIVERGENCE",
+    name: "RSI(7) Swing Divergence Reversal",
+    shortName: "RSI Divergence",
+    defaultExpiryCandles: 2,
+    regimeFit: "Exhaustion Reversal",
+    summary: "10-bar price vs RSI(7) bullish/bearish divergence confirmed by directional close.",
   },
 ];
 
@@ -271,6 +307,25 @@ export function analyzeBinarySignal(
 ): BinarySignalResult {
   const tf = options?.timeframe ?? "1m";
   const tfMinutes = timeframeToMinutes(tf);
+  if (options?.enabledStrategies && options.enabledStrategies.length === 0) {
+    const price = candles[candles.length - 1]?.close ?? 0;
+    return {
+      direction: "NEUTRAL",
+      confidence: 0,
+      recommendedExpiryCandles: options?.expiryCandlesOverride || 1,
+      recommendedExpiryMinutes: (options?.expiryCandlesOverride || 1) * tfMinutes,
+      strategyUsed: "LIQUIDITY_SWEEP",
+      agreeingStrategies: [],
+      votes: [],
+      reasons: [`No winning strategies enabled for ${tf} on this market`],
+      regime: "RANGING",
+      indicators: {
+        price, ema9: price, ema21: price, vwap: price, rsi7: 50, adx14: 15,
+        bbUpper20: price, bbLower20: price, bbWidthPct: 0, kcUpper: price, kcLower: price, regime: "RANGING",
+      },
+      timestamp: Date.now(),
+    };
+  }
   const enabledSet = new Set<BinaryStrategyId>(
     options?.enabledStrategies && options.enabledStrategies.length > 0
       ? options.enabledStrategies
@@ -639,6 +694,155 @@ export function analyzeBinarySignal(
           reason: `Tight Micro-Box Bearish Breakdown & Retest below ${boxLow.toFixed(4)} (ADX=${adx14.toFixed(1)})`,
         });
       }
+    }
+  }
+
+  // 7. STOCH_RSI_SNAP (Stochastic(5,3,3) + RSI(7) dual oscillator cross in ranging market)
+  if (enabledSet.has("STOCH_RSI_SNAP") && adx14 < 28 && idx >= 12) {
+    // Compute Stochastic(5,3,3) for curr and prev
+    const kRaw: number[] = [];
+    for (let b = idx - 5; b <= idx; b++) {
+      let hi = -Infinity;
+      let lo = Infinity;
+      for (let j = b - 4; j <= b; j++) {
+        if (candles[j].high > hi) hi = candles[j].high;
+        if (candles[j].low < lo) lo = candles[j].low;
+      }
+      kRaw.push(hi === lo ? 50 : ((candles[b].close - lo) / (hi - lo)) * 100);
+    }
+    const kSmooth = (kRaw[3] + kRaw[4] + kRaw[5]) / 3;
+    const prevKSmooth = (kRaw[2] + kRaw[3] + kRaw[4]) / 3;
+    const dCurr = (kRaw[1] + kRaw[2] + kRaw[3] + kRaw[4] + kRaw[5]) / 5;
+
+    if (kSmooth < 26 && kSmooth > prevKSmooth && kSmooth > dCurr && prevRsi7 < 26 && rsi7 > prevRsi7 && curr.close <= bb20.middle) {
+      votes.push({
+        strategyId: "STOCH_RSI_SNAP",
+        direction: "CALL",
+        confidence: 76,
+        expiryCandles: 1,
+        reason: `Stoch(5)=${kSmooth.toFixed(0)} & RSI7=${rsi7.toFixed(1)} bullish cross from oversold`,
+      });
+    } else if (kSmooth > 74 && kSmooth < prevKSmooth && kSmooth < dCurr && prevRsi7 > 74 && rsi7 < prevRsi7 && curr.close >= bb20.middle) {
+      votes.push({
+        strategyId: "STOCH_RSI_SNAP",
+        direction: "PUT",
+        confidence: 76,
+        expiryCandles: 1,
+        reason: `Stoch(5)=${kSmooth.toFixed(0)} & RSI7=${rsi7.toFixed(1)} bearish cross from overbought`,
+      });
+    }
+  }
+
+  // 8. MACD_ZERO_CROSS (MACD(12,26,9) histogram zero-line flip + EMA9/21 + ADX > 20)
+  if (enabledSet.has("MACD_ZERO_CROSS") && adx14 > 20) {
+    const ema12 = calcEMAArray(closes, 12);
+    const ema26 = calcEMAArray(closes, 26);
+    const macdLine = ema12.map((v, i) => v - ema26[i]);
+    const macdSig = calcEMAArray(macdLine, 9);
+    const histCurr = macdLine[idx] - macdSig[idx];
+    const histPrev = macdLine[idx - 1] - macdSig[idx - 1];
+
+    if (histPrev <= 0 && histCurr > 0 && ema9 > ema21 && curr.close > curr.open && rsi7 > 50 && rsi7 < 74) {
+      votes.push({
+        strategyId: "MACD_ZERO_CROSS",
+        direction: "CALL",
+        confidence: 77,
+        expiryCandles: 3,
+        reason: `MACD Histogram bullish zero-cross + EMA9>EMA21 (ADX=${adx14.toFixed(1)})`,
+      });
+    } else if (histPrev >= 0 && histCurr < 0 && ema9 < ema21 && curr.close < curr.open && rsi7 < 50 && rsi7 > 26) {
+      votes.push({
+        strategyId: "MACD_ZERO_CROSS",
+        direction: "PUT",
+        confidence: 77,
+        expiryCandles: 3,
+        reason: `MACD Histogram bearish zero-cross + EMA9<EMA21 (ADX=${adx14.toFixed(1)})`,
+      });
+    }
+  }
+
+  // 9. PINBAR_REJECTION (Institutional >= 65% wick rejection at BB or EMA21 S/R)
+  if (enabledSet.has("PINBAR_REJECTION")) {
+    const range = Math.max(curr.high - curr.low, 1e-9);
+    const body = Math.abs(curr.close - curr.open);
+    const lowerWick = Math.min(curr.open, curr.close) - curr.low;
+    const upperWick = curr.high - Math.max(curr.open, curr.close);
+    const bodyRatio = body / range;
+
+    if (
+      range >= atr20 * 0.7 &&
+      bodyRatio <= 0.28 &&
+      lowerWick / range >= 0.65 &&
+      (curr.low <= bb20.lower || (ema21 > ema50 && curr.low <= ema21)) &&
+      rsi7 < 42
+    ) {
+      votes.push({
+        strategyId: "PINBAR_REJECTION",
+        direction: "CALL",
+        confidence: 78,
+        expiryCandles: 2,
+        reason: `Bullish Pinbar (${((lowerWick / range) * 100).toFixed(0)}% lower wick) rejecting support`,
+      });
+    } else if (
+      range >= atr20 * 0.7 &&
+      bodyRatio <= 0.28 &&
+      upperWick / range >= 0.65 &&
+      (curr.high >= bb20.upper || (ema21 < ema50 && curr.high >= ema21)) &&
+      rsi7 > 58
+    ) {
+      votes.push({
+        strategyId: "PINBAR_REJECTION",
+        direction: "PUT",
+        confidence: 78,
+        expiryCandles: 2,
+        reason: `Bearish Pinbar (${((upperWick / range) * 100).toFixed(0)}% upper wick) rejecting resistance`,
+      });
+    }
+  }
+
+  // 10. RSI_DIVERGENCE (10-bar price vs RSI(7) divergence + directional confirmation candle)
+  if (enabledSet.has("RSI_DIVERGENCE") && idx >= 15) {
+    let minLow = Infinity;
+    let minLowIdx = idx - 1;
+    let maxHigh = -Infinity;
+    let maxHighIdx = idx - 1;
+    for (let k = idx - 10; k <= idx - 3; k++) {
+      if (candles[k].low < minLow) {
+        minLow = candles[k].low;
+        minLowIdx = k;
+      }
+      if (candles[k].high > maxHigh) {
+        maxHigh = candles[k].high;
+        maxHighIdx = k;
+      }
+    }
+
+    if (
+      prev.low < minLow &&
+      rsi7Arr[idx - 1] > rsi7Arr[minLowIdx] + 4 &&
+      rsi7Arr[idx - 1] < 38 &&
+      curr.close > curr.open
+    ) {
+      votes.push({
+        strategyId: "RSI_DIVERGENCE",
+        direction: "CALL",
+        confidence: 77,
+        expiryCandles: 2,
+        reason: `Bullish RSI(7) Divergence (lower price low, higher RSI ${rsi7Arr[idx - 1].toFixed(1)})`,
+      });
+    } else if (
+      prev.high > maxHigh &&
+      rsi7Arr[idx - 1] < rsi7Arr[maxHighIdx] - 4 &&
+      rsi7Arr[idx - 1] > 62 &&
+      curr.close < curr.open
+    ) {
+      votes.push({
+        strategyId: "RSI_DIVERGENCE",
+        direction: "PUT",
+        confidence: 77,
+        expiryCandles: 2,
+        reason: `Bearish RSI(7) Divergence (higher price high, lower RSI ${rsi7Arr[idx - 1].toFixed(1)})`,
+      });
     }
   }
 

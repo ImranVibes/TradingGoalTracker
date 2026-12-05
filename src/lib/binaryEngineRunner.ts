@@ -48,6 +48,7 @@ export interface SymbolBinaryConfig {
   timeframes: BinaryTimeframe[];
   expiryCandlesOverride?: number; // 0 or undefined = use strategy default
   enabledStrategies: BinaryStrategyId[];
+  strategiesByTimeframe?: Partial<Record<BinaryTimeframe, BinaryStrategyId[]>>;
 }
 
 export interface BinaryBotConfig {
@@ -537,7 +538,9 @@ export async function fetchSingleChartFast(
   let opportunity: RadarOpportunity | null = null;
   if (candles.length > 0) {
     const cfg = config.symbolConfigs.find((s) => s.symbol === symbol);
-    const allowedStrats = (cfg?.enabledStrategies || ALL_STRAT_IDS).filter(
+    const tfSpecific = cfg?.strategiesByTimeframe?.[timeframe];
+    const baseStrats = tfSpecific !== undefined ? tfSpecific : (cfg?.enabledStrategies || ALL_STRAT_IDS);
+    const allowedStrats = baseStrats.filter(
       (s) => !config.disabledStrategies.includes(s)
     );
     const sig = analyzeBinarySignal(candles, {
@@ -632,7 +635,9 @@ export async function runBinaryEngineCycle(
           const lastPrice = candles[candles.length - 1].close;
           latestPriceBySymbol[target.symbol] = lastPrice;
 
-          const allowedStrats = (target.cfg?.enabledStrategies || ALL_STRAT_IDS).filter(
+          const tfSpecific = target.cfg?.strategiesByTimeframe?.[target.timeframe];
+          const baseStrats = tfSpecific !== undefined ? tfSpecific : (target.cfg?.enabledStrategies || ALL_STRAT_IDS);
+          const allowedStrats = baseStrats.filter(
             (s) => !config.disabledStrategies.includes(s)
           );
 

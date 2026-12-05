@@ -20,6 +20,7 @@ const SymbolConfigSchema = z.object({
   timeframes: z.array(z.enum(["1m", "2m", "3m", "5m", "1h"])).min(1),
   expiryCandlesOverride: z.number().int().min(0).max(15).optional(),
   enabledStrategies: z.array(z.string()),
+  strategiesByTimeframe: z.record(z.string(), z.array(z.string())).optional(),
 });
 
 const ConfigUpdateSchema = z.object({
@@ -228,6 +229,9 @@ export async function POST(req: NextRequest) {
         ? data.symbolConfigs.map((s) => ({
             ...s,
             enabledStrategies: s.enabledStrategies as BinaryStrategyId[],
+            strategiesByTimeframe: s.strategiesByTimeframe as
+              | Partial<Record<BinaryTimeframe, BinaryStrategyId[]>>
+              | undefined,
           }))
         : current.symbolConfigs,
       disabledStrategies: data.disabledStrategies
