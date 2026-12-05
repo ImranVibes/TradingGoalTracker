@@ -654,7 +654,7 @@ export async function buyDerivContract(
   let duration = Math.max(requestedDuration, cachedMinDuration);
   const amount = Math.max(0.35, Number(params.stakeUsd.toFixed(2)));
 
-  const executeSingleOrderAttempt = async (orderDuration: number) => {
+  const executeSingleOrderAttempt = async (orderDuration: number, propagationDelayMs = 0) => {
     let overrideUrl: string | undefined;
     let otpAccount: DerivAccountInfo | null = null;
     let otpDebugInfo: { keys: string[]; dataKeys: string[]; usedDirectUrl: boolean; otpLen: number } | null = null;
@@ -663,6 +663,9 @@ export async function buyDerivContract(
       overrideUrl = otpRes.wsUrl;
       otpAccount = otpRes.account;
       otpDebugInfo = otpRes.otpDebug;
+      if (propagationDelayMs > 0) {
+        await new Promise((r) => setTimeout(r, propagationDelayMs));
+      }
     }
 
     const proposalReq: Record<string, any> = {
@@ -786,7 +789,8 @@ export async function buyDerivContract(
     let lastError: Error | null = null;
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        return await executeSingleOrderAttempt(duration);
+        const propDelay = attempt === 0 ? 0 : attempt === 1 ? 250 : 400;
+        return await executeSingleOrderAttempt(duration, propDelay);
       } catch (err: any) {
         lastError = err instanceof Error ? err : new Error(String(err));
         const msg = lastError.message.toLowerCase();
@@ -798,9 +802,9 @@ export async function buyDerivContract(
           continue;
         }
 
-        // Transient 401 on single-use OTP WS handshake: wait briefly, fetch a fresh OTP, and retry
+        // Transient 401 on single-use OTP WS handshake: wait, fetch a fresh OTP, and retry
         if ((msg.includes("401") || msg.includes("unexpected server response")) && attempt < 2) {
-          await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+          await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
           continue;
         }
 

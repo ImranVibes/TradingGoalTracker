@@ -775,6 +775,15 @@ export async function runBinaryEngineCycle(
       const stillOpen: BinaryOpenContract[] = [];
       for (const oc of list) {
         if (!oc.contractId) continue;
+        // Do NOT hammer Deriv's single-use /otp endpoint while contract is still running;
+        // live spot & ITM/OTM are already updated from the public candle feed.
+        if (Date.now() < oc.expiryTime - 2000) {
+          if (latestPriceBySymbol[oc.symbol]) {
+            oc.currentSpot = latestPriceBySymbol[oc.symbol];
+          }
+          stillOpen.push(oc);
+          continue;
+        }
         const hint = profile === "DERIV_DEMO" ? "demo" : "real";
         try {
           const st = await fetchDerivContractStatus(config.derivAppId, token, oc.contractId, hint);
