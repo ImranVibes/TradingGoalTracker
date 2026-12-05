@@ -1110,13 +1110,16 @@ export function analyzeBinarySignal(
     }
   }
 
-  const expiryCandles = options?.expiryCandlesOverride || lead.expiryCandles;
+  const expiryCandles =
+    options?.expiryCandlesOverride || (tfMinutes >= 2 ? 1 : lead.expiryCandles);
+  const recommendedExpiryMinutes =
+    tfMinutes >= 2 ? tfMinutes : Math.min(expiryCandles * tfMinutes, 5);
 
   return {
     direction: winningSide,
     confidence: combinedConfidence,
     recommendedExpiryCandles: expiryCandles,
-    recommendedExpiryMinutes: expiryCandles * tfMinutes,
+    recommendedExpiryMinutes,
     strategyUsed: lead.strategyId,
     agreeingStrategies: sideVotes.map((v) => v.strategyId),
     votes,

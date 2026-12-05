@@ -403,21 +403,30 @@ export async function executeBinaryTradeNow(params: {
       return { ok: false, error: `No API token configured for ${config.accountMode}` };
     }
     const support = await getDerivRiseFallSupport(params.symbol);
-    if (!support.supported || support.minMinutes > 60) {
+    const maxAllowedMinutes = Math.max(
+      1,
+      ...(config.allowedTimeframes || ["1m", "2m", "3m", "5m"]).map((tf) =>
+        timeframeToMinutes(tf)
+      )
+    );
+    if (!support.supported || support.minMinutes > maxAllowedMinutes) {
       state.lastTradeTimeBySymbol[params.symbol] = Date.now() + 60 * 60_000;
       appendLog(
         state,
         "INFO",
-        `${params.symbol}: Rise/Fall (CALL/PUT) not offered on Deriv${support.minMinutes > 60 ? ` (min ${support.minMinutes}m)` : ""} — skipped`
+        `${params.symbol}: Rise/Fall min expiry (${support.minMinutes}m) exceeds your max timeframe (${maxAllowedMinutes}m) — skipped`
       );
       await saveBinaryEngineState(state);
       return {
         ok: false,
-        error: `Rise/Fall binary options are not offered on ${params.symbol}`,
+        error: `${params.symbol} requires ${support.minMinutes}m min expiry (above your ${maxAllowedMinutes}m limit)`,
       };
     }
 
-    const effectiveDuration = Math.max(durationMinutes, support.minMinutes);
+    const effectiveDuration = Math.min(
+      Math.max(durationMinutes, support.minMinutes),
+      maxAllowedMinutes
+    );
 
     try {
       state.aiState = "EXECUTING_ORDER";
@@ -969,12 +978,19 @@ export async function runBinaryEngineCycle(
             `${bestOpp.symbol} (${bestOpp.timeframe}) -> ${bestOpp.reasons[0] || bestOpp.strategyUsed} -> Conf ${bestOpp.confidence}% -> Executing ${bestOpp.direction}`
           );
           const nextStake = computeNextStake(config, state, bestOpp.symbol, bankroll);
+          const maxAllowedMinutes = Math.max(
+            1,
+            ...(config.allowedTimeframes || ["1m", "2m", "3m", "5m"]).map((tf) =>
+              timeframeToMinutes(tf)
+            )
+          );
+          const cappedDuration = Math.min(bestOpp.recommendedExpiryMinutes, maxAllowedMinutes);
           await saveBinaryEngineState(state);
           await executeBinaryTradeNow({
             direction: bestOpp.direction as "CALL" | "PUT",
             symbol: bestOpp.symbol,
             timeframe: bestOpp.timeframe,
-            durationMinutes: bestOpp.recommendedExpiryMinutes,
+            durationMinutes: cappedDuration,
             stakeUsd: nextStake,
             strategy: bestOpp.strategyUsed,
             confidence: bestOpp.confidence,

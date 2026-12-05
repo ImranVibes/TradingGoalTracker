@@ -208,7 +208,7 @@ export async function applyMatrixToBotConfig(
     return {
       ...sc,
       timeframes: filteredTfs,
-      expiryCandlesOverride: rec.bestExpiryMinutes,
+      expiryCandlesOverride: 0,
       enabledStrategies: rec.recommendedStrategies || [],
       strategiesByTimeframe: rec.strategiesByTimeframe || {},
     };
