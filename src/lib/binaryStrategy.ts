@@ -26,6 +26,17 @@ export const ALL_TIMEFRAMES: Array<{
   { id: "1h", label: "1h", granularitySec: 3600, minutes: 60 },
 ];
 
+export type StrategyGrade = "S" | "A" | "B" | "C" | "F";
+
+export function gradeStrategy(winRatePct: number, trades: number): StrategyGrade {
+  if (trades < 3) return "C";
+  if (winRatePct >= 68) return "S";
+  if (winRatePct >= 60) return "A";
+  if (winRatePct >= 54.5) return "B";
+  if (winRatePct >= 49) return "C";
+  return "F";
+}
+
 export function timeframeToGranularitySec(tf: BinaryTimeframe): number {
   return ALL_TIMEFRAMES.find((t) => t.id === tf)?.granularitySec ?? 60;
 }
@@ -309,6 +320,7 @@ export function analyzeBinarySignal(
 
   const ema9Arr = calcEMAArray(closes, 9);
   const ema21Arr = calcEMAArray(closes, 21);
+  const ema50Arr = calcEMAArray(closes, 50);
   const ema20Arr = calcEMAArray(closes, 20);
   const atr20Arr = calcATRArray(candles, 20);
   const rsi7Arr = calcRSIArray(closes, 7);
@@ -317,7 +329,10 @@ export function analyzeBinarySignal(
 
   const ema9 = ema9Arr[idx];
   const ema21 = ema21Arr[idx];
+  const ema50 = ema50Arr[idx];
+  const atr20 = Math.max(atr20Arr[idx] || 0, 1e-9);
   const rsi7 = rsi7Arr[idx];
+  const prevRsi7 = rsi7Arr[idx - 1] ?? rsi7;
   const bb20 = calcBollingerAt(closes, idx, 20, 2.0);
   const kcMid = ema20Arr[idx];
   const kcAtr = atr20Arr[idx];
@@ -357,9 +372,9 @@ export function analyzeBinarySignal(
 
   const votes: StrategyVote[] = [];
 
-  // 1. LIQUIDITY_SWEEP (15-candle swing high/low sweep + >= 55% rejection wick)
-  if (enabledSet.has("LIQUIDITY_SWEEP")) {
-    const lookback = candles.slice(idx - 15, idx);
+  // 1. LIQUIDITY_SWEEP (20-candle swing sweep + >= 58% rejection wick + BB/RSI extreme + non-parabolic ADX)
+  if (enabledSet.has("LIQUIDITY_SWEEP") && adx14 < 36) {
+    const lookback = candles.slice(Math.max(0, idx - 20), idx);
     const swingHigh = Math.max(...lookback.map((c) => c.high));
     const swingLow = Math.min(...lookback.map((c) => c.low));
     const range = Math.max(curr.high - curr.low, 1e-9);
@@ -368,31 +383,43 @@ export function analyzeBinarySignal(
     const lowerWickPct = (lowerWick / range) * 100;
     const upperWickPct = (upperWick / range) * 100;
 
-    if (curr.low < swingLow && curr.close > swingLow && lowerWickPct >= 55) {
-      const conf = Math.min(96, Math.round(68 + (lowerWickPct - 55) * 0.6 + (rsi7 < 35 ? 10 : 0)));
+    if (
+      curr.low < swingLow &&
+      curr.close > swingLow &&
+      lowerWickPct >= 58 &&
+      range >= atr20 * 0.65 &&
+      (rsi7 <= 34 || curr.low <= bb20.lower)
+    ) {
+      const conf = Math.min(96, Math.round(70 + (lowerWickPct - 58) * 0.6 + (rsi7 < 30 ? 10 : 0)));
       votes.push({
         strategyId: "LIQUIDITY_SWEEP",
         direction: "CALL",
         confidence: conf,
         expiryCandles: 1,
-        reason: `Liquidity Sweep of 15-bar low (${swingLow.toFixed(4)}) + ${lowerWickPct.toFixed(0)}% rejection wick`,
+        reason: `Liquidity Sweep of 20-bar low (${swingLow.toFixed(4)}) + ${lowerWickPct.toFixed(0)}% wick + RSI7=${rsi7.toFixed(1)}`,
       });
-    } else if (curr.high > swingHigh && curr.close < swingHigh && upperWickPct >= 55) {
-      const conf = Math.min(96, Math.round(68 + (upperWickPct - 55) * 0.6 + (rsi7 > 65 ? 10 : 0)));
+    } else if (
+      curr.high > swingHigh &&
+      curr.close < swingHigh &&
+      upperWickPct >= 58 &&
+      range >= atr20 * 0.65 &&
+      (rsi7 >= 66 || curr.high >= bb20.upper)
+    ) {
+      const conf = Math.min(96, Math.round(70 + (upperWickPct - 58) * 0.6 + (rsi7 > 70 ? 10 : 0)));
       votes.push({
         strategyId: "LIQUIDITY_SWEEP",
         direction: "PUT",
         confidence: conf,
         expiryCandles: 1,
-        reason: `Liquidity Sweep of 15-bar high (${swingHigh.toFixed(4)}) + ${upperWickPct.toFixed(0)}% rejection wick`,
+        reason: `Liquidity Sweep of 20-bar high (${swingHigh.toFixed(4)}) + ${upperWickPct.toFixed(0)}% wick + RSI7=${rsi7.toFixed(1)}`,
       });
     }
   }
 
-  // 2. SQUEEZE_POP (BB contracted inside KC for >= 3 prior bars, first close outside with body > 1.5x avg)
+  // 2. SQUEEZE_POP (BB inside KC >= 4 bars, breakout body > 1.6x avg, EMA9/21 & RSI momentum aligned)
   if (enabledSet.has("SQUEEZE_POP")) {
     let priorSqueezeCount = 0;
-    for (let b = idx - 1; b >= Math.max(20, idx - 6); b--) {
+    for (let b = idx - 1; b >= Math.max(20, idx - 7); b--) {
       const bbB = calcBollingerAt(closes, b, 20, 2.0);
       const kU = ema20Arr[b] + 1.5 * atr20Arr[b];
       const kL = ema20Arr[b] - 1.5 * atr20Arr[b];
@@ -408,20 +435,20 @@ export function analyzeBinarySignal(
         .reduce((s, c) => s + Math.abs(c.close - c.open), 0) / 10;
     const currBody = Math.abs(curr.close - curr.open);
 
-    if (priorSqueezeCount >= 3 && currBody > avgBody * 1.5) {
-      if (curr.close > bb20.upper && curr.close > kcUpper) {
+    if (priorSqueezeCount >= 4 && currBody > avgBody * 1.6) {
+      if (curr.close > bb20.upper && curr.close > kcUpper && ema9 > ema21 && rsi7 > 58 && rsi7 < 84) {
         votes.push({
           strategyId: "SQUEEZE_POP",
           direction: "CALL",
-          confidence: Math.min(94, Math.round(74 + priorSqueezeCount * 3)),
+          confidence: Math.min(95, Math.round(76 + priorSqueezeCount * 3)),
           expiryCandles: 2,
           reason: `Squeeze Pop UP after ${priorSqueezeCount} compressed bars (body ${(currBody / Math.max(avgBody, 1e-9)).toFixed(1)}x avg)`,
         });
-      } else if (curr.close < bb20.lower && curr.close < kcLower) {
+      } else if (curr.close < bb20.lower && curr.close < kcLower && ema9 < ema21 && rsi7 < 42 && rsi7 > 16) {
         votes.push({
           strategyId: "SQUEEZE_POP",
           direction: "PUT",
-          confidence: Math.min(94, Math.round(74 + priorSqueezeCount * 3)),
+          confidence: Math.min(95, Math.round(76 + priorSqueezeCount * 3)),
           expiryCandles: 2,
           reason: `Squeeze Pop DOWN after ${priorSqueezeCount} compressed bars (body ${(currBody / Math.max(avgBody, 1e-9)).toFixed(1)}x avg)`,
         });
@@ -429,14 +456,14 @@ export function analyzeBinarySignal(
     }
   }
 
-  // 3. TRIPLE_EXHAUSTION (>= 3 consecutive candles closing outside BB(20,2.5) + RSI(7) > 82 or < 18)
+  // 3. TRIPLE_EXHAUSTION (>= 3 consecutive candles outside BB(20,2.4) + extreme RSI(7))
   if (enabledSet.has("TRIPLE_EXHAUSTION")) {
     const c1 = candles[idx - 2];
     const c2 = candles[idx - 1];
     const c3 = curr;
-    const bb1 = calcBollingerAt(closes, idx - 2, 20, 2.5);
-    const bb2 = calcBollingerAt(closes, idx - 1, 20, 2.5);
-    const bb3 = calcBollingerAt(closes, idx, 20, 2.5);
+    const bb1 = calcBollingerAt(closes, idx - 2, 20, 2.4);
+    const bb2 = calcBollingerAt(closes, idx - 1, 20, 2.4);
+    const bb3 = calcBollingerAt(closes, idx, 20, 2.4);
 
     const threeGreenOut =
       c1.close > c1.open &&
@@ -454,104 +481,113 @@ export function analyzeBinarySignal(
       c2.close < bb2.lower &&
       c3.close < bb3.lower;
 
-    if (threeGreenOut && rsi7 > 82) {
+    if (threeGreenOut && rsi7 > 83) {
       votes.push({
         strategyId: "TRIPLE_EXHAUSTION",
         direction: "PUT",
-        confidence: Math.min(95, Math.round(76 + (rsi7 - 82) * 1.1)),
+        confidence: Math.min(96, Math.round(78 + (rsi7 - 83) * 1.1)),
         expiryCandles: 1,
-        reason: `Triple-Exhaustion UP outside BB(2.5) + RSI(7)=${rsi7.toFixed(1)} (>82)`,
+        reason: `Triple-Exhaustion UP outside BB(2.4) + RSI(7)=${rsi7.toFixed(1)} (>83)`,
       });
-    } else if (threeRedOut && rsi7 < 18) {
+    } else if (threeRedOut && rsi7 < 17) {
       votes.push({
         strategyId: "TRIPLE_EXHAUSTION",
         direction: "CALL",
-        confidence: Math.min(95, Math.round(76 + (18 - rsi7) * 1.1)),
+        confidence: Math.min(96, Math.round(78 + (17 - rsi7) * 1.1)),
         expiryCandles: 1,
-        reason: `Triple-Exhaustion DOWN outside BB(2.5) + RSI(7)=${rsi7.toFixed(1)} (<18)`,
+        reason: `Triple-Exhaustion DOWN outside BB(2.4) + RSI(7)=${rsi7.toFixed(1)} (<17)`,
       });
     }
   }
 
-  // 4. VWAP_EMA_PULLBACK (ADX > 22, EMA9/21 + VWAP pullback + RSI(7) reset + confirmation candle)
-  if (enabledSet.has("VWAP_EMA_PULLBACK") && adx14 > 22) {
-    const bullTrend = ema9 > ema21 && curr.close > vwap;
-    const bearTrend = ema9 < ema21 && curr.close < vwap;
-    const prevRsi7 = rsi7Arr[idx - 1] ?? rsi7;
+  // 4. VWAP_EMA_PULLBACK (ADX > 24, EMA9>21>50 macro stack + VWAP pullback + RSI(7) hook + strong body)
+  if (enabledSet.has("VWAP_EMA_PULLBACK") && adx14 > 24) {
+    const bullTrend = ema9 > ema21 && ema21 > ema50 && curr.close > vwap;
+    const bearTrend = ema9 < ema21 && ema21 < ema50 && curr.close < vwap;
+    const body = Math.abs(curr.close - curr.open);
 
     if (
       bullTrend &&
-      (prev.low <= ema9Arr[idx - 1] * 1.001 || prev.low <= vwap * 1.001) &&
-      (rsi7 < 40 || prevRsi7 < 40) &&
-      curr.close > curr.open
+      (prev.low <= ema9Arr[idx - 1] * 1.0008 || prev.low <= vwap * 1.0008) &&
+      prevRsi7 < 38 &&
+      rsi7 > prevRsi7 &&
+      curr.close > curr.open &&
+      body >= atr20 * 0.45
     ) {
       votes.push({
         strategyId: "VWAP_EMA_PULLBACK",
         direction: "CALL",
-        confidence: Math.min(92, Math.round(70 + Math.min(adx14 - 22, 18))),
+        confidence: Math.min(94, Math.round(73 + Math.min(adx14 - 24, 18))),
         expiryCandles: 2,
-        reason: `VWAP + 9/21 EMA Bullish Pullback (ADX=${adx14.toFixed(1)}, RSI7=${rsi7.toFixed(1)})`,
+        reason: `VWAP + 9/21/50 EMA Bullish Pullback (ADX=${adx14.toFixed(1)}, RSI7=${rsi7.toFixed(1)})`,
       });
     } else if (
       bearTrend &&
-      (prev.high >= ema9Arr[idx - 1] * 0.999 || prev.high >= vwap * 0.999) &&
-      (rsi7 > 60 || prevRsi7 > 60) &&
-      curr.close < curr.open
+      (prev.high >= ema9Arr[idx - 1] * 0.9992 || prev.high >= vwap * 0.9992) &&
+      prevRsi7 > 62 &&
+      rsi7 < prevRsi7 &&
+      curr.close < curr.open &&
+      body >= atr20 * 0.45
     ) {
       votes.push({
         strategyId: "VWAP_EMA_PULLBACK",
         direction: "PUT",
-        confidence: Math.min(92, Math.round(70 + Math.min(adx14 - 22, 18))),
+        confidence: Math.min(94, Math.round(73 + Math.min(adx14 - 24, 18))),
         expiryCandles: 2,
-        reason: `VWAP + 9/21 EMA Bearish Pullback (ADX=${adx14.toFixed(1)}, RSI7=${rsi7.toFixed(1)})`,
+        reason: `VWAP + 9/21/50 EMA Bearish Pullback (ADX=${adx14.toFixed(1)}, RSI7=${rsi7.toFixed(1)})`,
       });
     }
   }
 
-  // 5. FVG_ENGULFING (Unmitigated 3-candle Fair Value Gap tap + engulfing candle)
+  // 5. FVG_ENGULFING (Significant FVG >= 0.45*ATR + EMA21/50 trend alignment + strong engulfing)
   if (enabledSet.has("FVG_ENGULFING")) {
+    const body = Math.abs(curr.close - curr.open);
     const bullEngulfing =
       curr.close > curr.open &&
       prev.close < prev.open &&
       curr.close >= prev.open &&
-      curr.open <= prev.close;
+      curr.open <= prev.close &&
+      body >= atr20 * 0.65 &&
+      ema21 > ema50 &&
+      rsi7 < 66;
     const bearEngulfing =
       curr.close < curr.open &&
       prev.close > prev.open &&
       curr.close <= prev.open &&
-      curr.open >= prev.close;
+      curr.open >= prev.close &&
+      body >= atr20 * 0.65 &&
+      ema21 < ema50 &&
+      rsi7 > 34;
 
     if (bullEngulfing) {
-      // Search recent 20 bars for unmitigated bullish FVG (c[k-2].high < c[k].low)
-      for (let k = idx - 2; k >= Math.max(2, idx - 22); k--) {
+      for (let k = idx - 2; k >= Math.max(2, idx - 18); k--) {
         const gapLow = candles[k - 2].high;
         const gapHigh = candles[k].low;
-        if (gapHigh > gapLow) {
-          // Check if price tapped this FVG on prev or curr bar
+        if (gapHigh - gapLow >= atr20 * 0.45) {
           if (curr.low <= gapHigh && curr.close >= gapLow) {
             votes.push({
               strategyId: "FVG_ENGULFING",
               direction: "CALL",
               confidence: 78,
               expiryCandles: 3,
-              reason: `Bullish FVG tap (${gapLow.toFixed(4)}-${gapHigh.toFixed(4)}) + Bullish Engulfing`,
+              reason: `Trend-Aligned Bullish FVG tap (${gapLow.toFixed(4)}-${gapHigh.toFixed(4)}) + Strong Engulfing`,
             });
             break;
           }
         }
       }
     } else if (bearEngulfing) {
-      for (let k = idx - 2; k >= Math.max(2, idx - 22); k--) {
+      for (let k = idx - 2; k >= Math.max(2, idx - 18); k--) {
         const gapHigh = candles[k - 2].low;
         const gapLow = candles[k].high;
-        if (gapHigh > gapLow) {
+        if (gapHigh - gapLow >= atr20 * 0.45) {
           if (curr.high >= gapLow && curr.close <= gapHigh) {
             votes.push({
               strategyId: "FVG_ENGULFING",
               direction: "PUT",
               confidence: 78,
               expiryCandles: 3,
-              reason: `Bearish FVG tap (${gapLow.toFixed(4)}-${gapHigh.toFixed(4)}) + Bearish Engulfing`,
+              reason: `Trend-Aligned Bearish FVG tap (${gapLow.toFixed(4)}-${gapHigh.toFixed(4)}) + Strong Engulfing`,
             });
             break;
           }
@@ -560,41 +596,49 @@ export function analyzeBinarySignal(
     }
   }
 
-  // 6. MICRO_BOX_RETEST (10-bar box breakout on prev bar + retest candle holding outside)
-  if (enabledSet.has("MICRO_BOX_RETEST")) {
-    const boxSlice = candles.slice(idx - 11, idx - 1);
+  // 6. MICRO_BOX_RETEST (Tight 12-bar box <= 2.2*ATR + breakout + retest + EMA9>21>50 & ADX > 22)
+  if (enabledSet.has("MICRO_BOX_RETEST") && adx14 > 22) {
+    const boxSlice = candles.slice(Math.max(0, idx - 13), idx - 1);
     const boxHigh = Math.max(...boxSlice.map((c) => c.high));
     const boxLow = Math.min(...boxSlice.map((c) => c.low));
+    const boxHeight = boxHigh - boxLow;
 
-    // Bullish breakout on prev, curr retests near boxHigh and closes above boxHigh
-    if (
-      prev.close > boxHigh &&
-      prev.open <= boxHigh * 1.002 &&
-      curr.low <= boxHigh * 1.001 &&
-      curr.close > boxHigh &&
-      curr.close >= curr.open
-    ) {
-      votes.push({
-        strategyId: "MICRO_BOX_RETEST",
-        direction: "CALL",
-        confidence: 77,
-        expiryCandles: 3,
-        reason: `10-Bar Micro-Box Bullish Breakout & Retest above ${boxHigh.toFixed(4)}`,
-      });
-    } else if (
-      prev.close < boxLow &&
-      prev.open >= boxLow * 0.998 &&
-      curr.high >= boxLow * 0.999 &&
-      curr.close < boxLow &&
-      curr.close <= curr.open
-    ) {
-      votes.push({
-        strategyId: "MICRO_BOX_RETEST",
-        direction: "PUT",
-        confidence: 77,
-        expiryCandles: 3,
-        reason: `10-Bar Micro-Box Bearish Breakdown & Retest below ${boxLow.toFixed(4)}`,
-      });
+    if (boxHeight > 0 && boxHeight <= atr20 * 2.4) {
+      if (
+        ema9 > ema21 &&
+        ema21 > ema50 &&
+        prev.close > boxHigh &&
+        prev.open <= boxHigh &&
+        curr.low <= boxHigh * 1.0006 &&
+        curr.close > boxHigh &&
+        curr.close > curr.open &&
+        rsi7 < 72
+      ) {
+        votes.push({
+          strategyId: "MICRO_BOX_RETEST",
+          direction: "CALL",
+          confidence: 79,
+          expiryCandles: 3,
+          reason: `Tight Micro-Box Bullish Breakout & Retest above ${boxHigh.toFixed(4)} (ADX=${adx14.toFixed(1)})`,
+        });
+      } else if (
+        ema9 < ema21 &&
+        ema21 < ema50 &&
+        prev.close < boxLow &&
+        prev.open >= boxLow &&
+        curr.high >= boxLow * 0.9994 &&
+        curr.close < boxLow &&
+        curr.close < curr.open &&
+        rsi7 > 28
+      ) {
+        votes.push({
+          strategyId: "MICRO_BOX_RETEST",
+          direction: "PUT",
+          confidence: 79,
+          expiryCandles: 3,
+          reason: `Tight Micro-Box Bearish Breakdown & Retest below ${boxLow.toFixed(4)} (ADX=${adx14.toFixed(1)})`,
+        });
+      }
     }
   }
 

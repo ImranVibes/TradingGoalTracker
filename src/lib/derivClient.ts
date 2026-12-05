@@ -470,31 +470,44 @@ export async function fetchDerivCandles(
   count = 150
 ): Promise<DerivCandle[]> {
   const safeCount = Math.min(Math.max(count, 20), 5000);
-  const res = await publicOptionsRpc<any>(
-    {
+  let all: DerivCandle[] = [];
+  let end: string | number = "latest";
+  const maxChunks = Math.ceil(safeCount / 2000);
+
+  for (let chunkIdx = 0; chunkIdx < maxChunks; chunkIdx++) {
+    const remaining = safeCount - all.length;
+    if (remaining <= 0) break;
+    const reqCount = Math.min(remaining, 2000);
+    const payload: Record<string, any> = {
       ticks_history: symbol,
-      adjust_start_time: 1,
-      count: safeCount,
-      end: "latest",
+      count: reqCount,
+      end,
       granularity: granularitySec,
       style: "candles",
-    },
-    safeCount > 1000 ? 25000 : 12000
-  );
+    };
+    if (end === "latest") payload.adjust_start_time = 1;
 
-  const rawCandles = res?.candles;
-  if (!Array.isArray(rawCandles)) {
-    return [];
+    const res = await publicOptionsRpc<any>(payload, safeCount > 1000 ? 25000 : 12000);
+    const rawCandles = res?.candles;
+    if (!Array.isArray(rawCandles) || rawCandles.length === 0) break;
+
+    const mapped: DerivCandle[] = rawCandles
+      .map((c: any) => ({
+        time: Number(c.epoch),
+        open: Number(c.open),
+        high: Number(c.high),
+        low: Number(c.low),
+        close: Number(c.close),
+      }))
+      .filter((c: DerivCandle) => Number.isFinite(c.time) && Number.isFinite(c.close));
+
+    if (mapped.length === 0) break;
+    all = [...mapped, ...all];
+    end = mapped[0].time - 1;
+    if (mapped.length < reqCount) break;
   }
-  return rawCandles
-    .map((c: any) => ({
-      time: Number(c.epoch),
-      open: Number(c.open),
-      high: Number(c.high),
-      low: Number(c.low),
-      close: Number(c.close),
-    }))
-    .filter((c: DerivCandle) => Number.isFinite(c.time) && Number.isFinite(c.close));
+
+  return all.slice(-safeCount);
 }
 
 export async function verifyDerivCredentials(

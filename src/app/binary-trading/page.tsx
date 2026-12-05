@@ -6,6 +6,7 @@ import { BinaryLiveChart } from "@/components/binary/BinaryLiveChart";
 import { BinaryMarketPickerModal } from "@/components/binary/BinaryMarketPickerModal";
 import { BinaryStrategyAnalytics } from "@/components/binary/BinaryStrategyAnalytics";
 import { BinaryBacktestLab } from "@/components/binary/BinaryBacktestLab";
+import { BinaryMarketMatrixStats } from "@/components/binary/BinaryMarketMatrixStats";
 import { NumericInput } from "@/components/binary/NumericInput";
 import {
   Activity,
@@ -118,7 +119,7 @@ export default function BinaryTradingPage() {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const [activeTab, setActiveTab] = useState<
-    "radar" | "analytics" | "backtest" | "settings" | "history"
+    "radar" | "matrix" | "analytics" | "backtest" | "settings" | "history"
   >("radar");
   const [pickerOpen, setPickerOpen] = useState(false);
 
@@ -705,6 +706,7 @@ export default function BinaryTradingPage() {
             {(
               [
                 { id: "radar", label: "AI Radar & Charts", icon: Radar },
+                { id: "matrix", label: "Market Matrix & Grades", icon: Cpu },
                 { id: "analytics", label: "Strategy Analytics", icon: Award },
                 { id: "backtest", label: "Backtest Lab", icon: FlaskConical },
                 { id: "settings", label: "Settings & Risk Control", icon: Settings },
@@ -1118,6 +1120,18 @@ export default function BinaryTradingPage() {
                   )}
                 </div>
               </div>
+            </div>
+          )}
+
+          {/* TAB 1.5: DATABASE MARKET MATRIX & GRADES */}
+          {activeTab === "matrix" && config && (
+            <div className="bg-[#0D111A] border border-[rgba(56,189,248,0.14)] rounded-2xl p-5">
+              <BinaryMarketMatrixStats
+                symbolConfigs={config.symbolConfigs}
+                onApplied={async () => {
+                  await fetchStatus(true);
+                }}
+              />
             </div>
           )}
 
