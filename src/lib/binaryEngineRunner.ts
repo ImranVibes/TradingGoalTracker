@@ -17,10 +17,12 @@ import {
   BinarySignalResult,
   BinaryStrategyId,
   BinaryTimeframe,
+  computeHtfTrendBias,
   MarketRegime,
   timeframeToGranularitySec,
   timeframeToMinutes,
 } from "./binaryStrategy";
+import { fetchEconomicCalendar, type EconomicEventItem } from "./goldNews";
 import {
   DEFAULT_BINARY_TELEGRAM_BOT_TOKEN,
   DEFAULT_BINARY_TELEGRAM_CHAT_ID,
@@ -85,11 +87,18 @@ export interface BinaryBotConfig {
   martingaleScope: "GLOBAL" | "PER_SYMBOL";
   maxSingleStakeUsd: number;
 
-  // Hard Circuit Breakers
+  // Hard Circuit Breakers & Trailing Profit Lock
   dailyStopLossType: "USD" | "PCT";
   dailyStopLossValue: number;
   dailyTakeProfitType: "USD" | "PCT";
   dailyTakeProfitValue: number;
+  trailingProfitLockEnabled: boolean;
+  trailingProfitTriggerUsd: number;
+  trailingProfitLockPct: number;
+
+  // Economic News Blackout (Forex & Metals)
+  newsBlackoutEnabled: boolean;
+  newsBlackoutMins: number;
 
   // AI Auto-Prune Rule
   autoPruneEnabled: boolean;
@@ -153,6 +162,8 @@ export interface BinaryEngineState {
   lossStreakBySymbol: Record<string, number>;
   symbolPausedUntil?: Record<string, number>;
   strategyPausedUntilByKey?: Record<string, number>;
+  peakTodayNetPnl?: number;
+  peakTodayDate?: string;
   radarOpportunities: RadarOpportunity[];
   lastCandlesByKey: Record<string, DerivCandle[]>;
   activityLog: BinaryActivityLogEntry[];
@@ -199,6 +210,11 @@ export const DEFAULT_BINARY_CONFIG: BinaryBotConfig = {
   dailyStopLossValue: 50,
   dailyTakeProfitType: "USD",
   dailyTakeProfitValue: 100,
+  trailingProfitLockEnabled: true,
+  trailingProfitTriggerUsd: 15,
+  trailingProfitLockPct: 60,
+  newsBlackoutEnabled: true,
+  newsBlackoutMins: 20,
 
   autoPruneEnabled: false,
   autoPruneMinWinRate: 55,
@@ -289,6 +305,11 @@ export async function saveBinaryBotConfig(patch: Partial<BinaryBotConfig>): Prom
     maxSingleStakeUsd: Math.max(0.35, Number(patch.maxSingleStakeUsd ?? current.maxSingleStakeUsd) || 25),
     dailyStopLossValue: Math.max(1, Number(patch.dailyStopLossValue ?? current.dailyStopLossValue) || 50),
     dailyTakeProfitValue: Math.max(1, Number(patch.dailyTakeProfitValue ?? current.dailyTakeProfitValue) || 100),
+    trailingProfitLockEnabled: patch.trailingProfitLockEnabled ?? current.trailingProfitLockEnabled ?? true,
+    trailingProfitTriggerUsd: Math.max(1, Number(patch.trailingProfitTriggerUsd ?? current.trailingProfitTriggerUsd) || 15),
+    trailingProfitLockPct: Math.min(Math.max(Number(patch.trailingProfitLockPct ?? current.trailingProfitLockPct) || 60, 10), 95),
+    newsBlackoutEnabled: patch.newsBlackoutEnabled ?? current.newsBlackoutEnabled ?? true,
+    newsBlackoutMins: Math.min(Math.max(Math.round(Number(patch.newsBlackoutMins ?? current.newsBlackoutMins) || 20), 5), 60),
     autoPruneMinWinRate: Math.min(Math.max(Number(patch.autoPruneMinWinRate ?? current.autoPruneMinWinRate) || 55, 30), 85),
     autoPruneWindow: Math.min(Math.max(Math.round(Number(patch.autoPruneWindow ?? current.autoPruneWindow) || 20), 5), 100),
     calibrationMinWinRate: Math.min(Math.max(Number(patch.calibrationMinWinRate ?? current.calibrationMinWinRate) || 60, 45), 85),
@@ -319,6 +340,8 @@ export async function getBinaryEngineState(): Promise<BinaryEngineState> {
     lossStreakBySymbol: saved?.lossStreakBySymbol || {},
     symbolPausedUntil: saved?.symbolPausedUntil || {},
     strategyPausedUntilByKey: saved?.strategyPausedUntilByKey || {},
+    peakTodayNetPnl: saved?.peakTodayNetPnl || 0,
+    peakTodayDate: saved?.peakTodayDate || "",
     radarOpportunities: Array.isArray(saved?.radarOpportunities) ? saved!.radarOpportunities : [],
     lastCandlesByKey: saved?.lastCandlesByKey || {},
     activityLog: Array.isArray(saved?.activityLog) ? saved!.activityLog : [],
@@ -657,6 +680,41 @@ export async function fetchSingleChartFast(
   return { candles, opportunity };
 }
 
+const CURRENCY_MAP: Record<string, string> = {
+  USD: "USD",
+  EUR: "EUR",
+  GBP: "GBP",
+  JPY: "JPY",
+  AUD: "AUD",
+  CAD: "CAD",
+  CHF: "CHF",
+  NZD: "NZD",
+  XAU: "USD",
+  XAG: "USD",
+};
+
+function isNewsBlackoutForSymbol(
+  symbol: string,
+  events: EconomicEventItem[],
+  blackoutMins: number
+): string | null {
+  if (!/^(frx|WLD)/i.test(symbol) || events.length === 0) return null;
+  const upper = symbol.toUpperCase();
+  const matchedCurrencies = Object.keys(CURRENCY_MAP).filter((c) => upper.includes(c));
+  if (matchedCurrencies.length === 0) matchedCurrencies.push("USD");
+  const cSet = new Set(matchedCurrencies.map((c) => CURRENCY_MAP[c]));
+
+  for (const ev of events) {
+    if (ev.impact !== "VERY_HIGH" && ev.impact !== "HIGH") continue;
+    if (Math.abs(ev.minutesUntil) > blackoutMins) continue;
+    const evCountry = (ev.country || "").toUpperCase();
+    if (cSet.has(evCountry) || evCountry === "USD") {
+      return `${ev.title} (${evCountry}, ${ev.minutesUntil >= 0 ? `in ${ev.minutesUntil}m` : `${Math.abs(ev.minutesUntil)}m ago`})`;
+    }
+  }
+  return null;
+}
+
 export function matchesTradeMarketScope(
   symbol: string,
   scope: BinaryBotConfig["tradeMarketScope"] = "ALL"
@@ -735,7 +793,21 @@ export async function settleExpiredContractsIfNeeded(): Promise<void> {
   const hasExpiredLocal = localAcc.openContracts.some((oc) => oc.expiryTime <= now);
   const hasExpiredDemo = state.derivDemoOpenContracts.some((oc) => oc.expiryTime <= now + 1000);
   const hasExpiredReal = state.derivRealOpenContracts.some((oc) => oc.expiryTime <= now + 1000);
-  if (!hasExpiredLocal && !hasExpiredDemo && !hasExpiredReal) return;
+  const hasUnreconciledDemo = state.derivDemoClosedTrades.some(
+    (t) => t.settledByFallback && !t.reconciled && t.contractId && now - t.settledTime <= 5 * 60_000
+  );
+  const hasUnreconciledReal = state.derivRealClosedTrades.some(
+    (t) => t.settledByFallback && !t.reconciled && t.contractId && now - t.settledTime <= 5 * 60_000
+  );
+  if (
+    !hasExpiredLocal &&
+    !hasExpiredDemo &&
+    !hasExpiredReal &&
+    !hasUnreconciledDemo &&
+    !hasUnreconciledReal
+  ) {
+    return;
+  }
 
   const latestPriceBySymbol: Record<string, number> = {};
   const expiredSyms = Array.from(
@@ -824,6 +896,8 @@ export async function settleExpiredContractsIfNeeded(): Promise<void> {
             strategy: oc.strategy,
             confidence: oc.confidence,
             reasons: oc.reasons,
+            settledByFallback: !st.isSold,
+            reconciled: st.isSold,
           });
           recordOutcomeStreaks(state, oc.symbol, result, config.martingaleMaxSteps);
           applyAdaptiveLossCoolOff(state, closedTarget, oc.symbol, oc.strategy, result);
@@ -867,6 +941,8 @@ export async function settleExpiredContractsIfNeeded(): Promise<void> {
             strategy: oc.strategy,
             confidence: oc.confidence,
             reasons: oc.reasons,
+            settledByFallback: true,
+            reconciled: false,
           });
           recordOutcomeStreaks(state, oc.symbol, result, config.martingaleMaxSteps);
           applyAdaptiveLossCoolOff(state, closedTarget, oc.symbol, oc.strategy, result);
@@ -900,6 +976,36 @@ export async function settleExpiredContractsIfNeeded(): Promise<void> {
       "DERIV_REAL"
     );
   }
+
+  // Reconcile any recent spot-fallback settlements with Deriv's exact exit_tick & profit
+  const reconcileFallback = async (
+    closedList: BinaryClosedTrade[],
+    token: string,
+    hint: "demo" | "real"
+  ) => {
+    if (!token) return;
+    for (const t of closedList) {
+      if (!t.settledByFallback || t.reconciled || !t.contractId) continue;
+      if (now - t.settledTime > 5 * 60_000) {
+        t.reconciled = true;
+        continue;
+      }
+      try {
+        const st = await fetchDerivContractStatus(config.derivAppId, token, t.contractId, hint);
+        if (st.isSold) {
+          const exactRes: BinaryClosedTrade["result"] =
+            st.profit > 0 ? "WIN" : st.profit < 0 ? "LOSS" : "TIE";
+          t.result = exactRes;
+          t.netPnlUsd = Number(st.profit.toFixed(2));
+          t.exitSpot = st.exitSpot || st.currentSpot || t.exitSpot;
+          t.reconciled = true;
+          changed = true;
+        }
+      } catch {}
+    }
+  };
+  if (hasUnreconciledDemo) await reconcileFallback(state.derivDemoClosedTrades, config.derivDemoToken, "demo");
+  if (hasUnreconciledReal) await reconcileFallback(state.derivRealClosedTrades, config.derivRealToken, "real");
 
   if (changed) {
     await saveBinaryEngineState(state);
@@ -1015,12 +1121,19 @@ export async function runBinaryEngineCycle(
               (state.strategyPausedUntilByKey?.[`${target.symbol}:${s}`] || 0) <= Date.now()
           );
 
+          const htfCandles =
+            state.lastCandlesByKey[`${target.symbol}:5m`] ||
+            state.lastCandlesByKey[`${target.symbol}:15m`] ||
+            [];
+          const htfBias = computeHtfTrendBias(htfCandles);
+
           const sig = analyzeBinarySignal(candles, {
             enabledStrategies: allowedStrats,
             executionMode: config.executionMode,
             minConfidence: config.minConfidence,
             timeframe: target.timeframe,
             expiryCandlesOverride: target.cfg?.expiryCandlesOverride,
+            htfBias,
           });
 
           const edgeMeta = matrixMarkets[target.symbol]?.strategyEdgeByTf?.[target.timeframe]?.[sig.strategyUsed];
@@ -1333,6 +1446,15 @@ export async function runBinaryEngineCycle(
       const bankroll = getEffectiveBankroll(config, localAcc.balance);
       const metrics = computeBinaryAccountMetrics(bankroll, bankroll, openList, activeClosed);
 
+      // Track peak today's net PnL (UTC day) for Trailing Daily Profit Lock
+      const todayKey = new Date().toISOString().slice(0, 10);
+      if (state.peakTodayDate !== todayKey) {
+        state.peakTodayDate = todayKey;
+        state.peakTodayNetPnl = Math.max(0, metrics.todayNetPnl);
+      } else if (metrics.todayNetPnl > (state.peakTodayNetPnl || 0)) {
+        state.peakTodayNetPnl = metrics.todayNetPnl;
+      }
+
       const stopLossUsd =
         config.dailyStopLossType === "PCT"
           ? (bankroll * config.dailyStopLossValue) / 100
@@ -1341,6 +1463,10 @@ export async function runBinaryEngineCycle(
         config.dailyTakeProfitType === "PCT"
           ? (bankroll * config.dailyTakeProfitValue) / 100
           : config.dailyTakeProfitValue;
+      const trailingLockHit =
+        config.trailingProfitLockEnabled &&
+        (state.peakTodayNetPnl || 0) >= config.trailingProfitTriggerUsd &&
+        metrics.todayNetPnl <= ((state.peakTodayNetPnl || 0) * config.trailingProfitLockPct) / 100;
 
       if (metrics.todayNetPnl <= -Math.abs(stopLossUsd)) {
         config.autoTradeEnabled = false;
@@ -1350,17 +1476,38 @@ export async function runBinaryEngineCycle(
         config.autoTradeEnabled = false;
         await setSettingValue(BINARY_CONFIG_KEY, config);
         appendLog(state, "INFO", `Daily Take-Profit (+$${takeProfitUsd.toFixed(2)}) reached! AI Bot disengaged.`);
-      } else {
-        const bestOpp = radar.find(
-          (o) =>
-            o.direction !== "NEUTRAL" &&
-            matchesTradeMarketScope(o.symbol, config.tradeMarketScope) &&
-            allowedTfSet.has(o.timeframe) &&
-            (state.symbolPausedUntil?.[o.symbol] || 0) <= Date.now() &&
-            o.confidence >= config.minConfidence &&
-            openList.filter((c) => c.symbol === o.symbol).length < config.maxTradesPerSymbol &&
-            (Date.now() - (state.lastTradeTimeBySymbol[o.symbol] || 0)) / 1000 >= config.cooldownSeconds
+      } else if (trailingLockHit) {
+        const lockedFloor = (((state.peakTodayNetPnl || 0) * config.trailingProfitLockPct) / 100).toFixed(2);
+        config.autoTradeEnabled = false;
+        await setSettingValue(BINARY_CONFIG_KEY, config);
+        appendLog(
+          state,
+          "INFO",
+          `Trailing Profit Lock triggered at +$${metrics.todayNetPnl.toFixed(2)} (locked ${config.trailingProfitLockPct}% = +$${lockedFloor} of +$${(state.peakTodayNetPnl || 0).toFixed(2)} peak)`
         );
+      } else {
+        let newsEvents: EconomicEventItem[] = [];
+        if (config.newsBlackoutEnabled) {
+          try {
+            const cal = await fetchEconomicCalendar();
+            newsEvents = cal.events || [];
+          } catch {}
+        }
+
+        const bestOpp = radar.find((o) => {
+          if (o.direction === "NEUTRAL") return false;
+          if (!matchesTradeMarketScope(o.symbol, config.tradeMarketScope)) return false;
+          if (!allowedTfSet.has(o.timeframe)) return false;
+          if ((state.symbolPausedUntil?.[o.symbol] || 0) > Date.now()) return false;
+          if (o.confidence < config.minConfidence) return false;
+          if (openList.filter((c) => c.symbol === o.symbol).length >= config.maxTradesPerSymbol) return false;
+          if ((Date.now() - (state.lastTradeTimeBySymbol[o.symbol] || 0)) / 1000 < config.cooldownSeconds) return false;
+          if (config.newsBlackoutEnabled) {
+            const blackoutReason = isNewsBlackoutForSymbol(o.symbol, newsEvents, config.newsBlackoutMins);
+            if (blackoutReason) return false;
+          }
+          return true;
+        });
 
         if (bestOpp && openList.length < config.maxConcurrentTrades) {
           state.aiState = "ANALYZING_CONFLUENCE";

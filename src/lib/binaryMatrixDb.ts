@@ -158,8 +158,8 @@ export async function calibrateSymbolMatrix(
     runEval(candles15m, "15m", 1, 15);
   }
 
-  const MIN_SAMPLE_TRADES = 6;
-  const MIN_PROFIT_FACTOR = 1.2;
+  const MIN_SAMPLE_TRADES = 8;
+  const MIN_PROFIT_FACTOR = 1.4;
 
   // Find best expiry (highest average win-rate of statistically qualified strategies)
   let bestRow = expiries[0];
@@ -227,7 +227,11 @@ export async function calibrateSymbolMatrix(
           s.winRatePct >= minWinRateToEnable &&
           s.profitFactor >= MIN_PROFIT_FACTOR
       )
-      .sort((a, b) => b.winRatePct * b.profitFactor - a.winRatePct * a.profitFactor)
+      .sort(
+        (a, b) =>
+          b.winRatePct * Math.min(b.profitFactor, 3.0) * Math.min(1, b.trades / 15) -
+          a.winRatePct * Math.min(a.profitFactor, 3.0) * Math.min(1, a.trades / 15)
+      )
       .map((s) => s.strategyId);
     tfMap[tf] = winners;
     if (winners.length > 0) {

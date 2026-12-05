@@ -51,6 +51,8 @@ export interface BinaryClosedTrade {
   confidence: number;
   reasons: string[];
   mtgRecovery?: BinaryMtgRecoveryInfo;
+  settledByFallback?: boolean;
+  reconciled?: boolean;
 }
 
 export interface LocalBinaryDemoState {

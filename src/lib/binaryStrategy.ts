@@ -38,7 +38,7 @@ export const ALL_TIMEFRAMES: Array<{
 export type StrategyGrade = "S" | "A" | "B" | "C" | "F";
 
 export function gradeStrategy(winRatePct: number, trades: number): StrategyGrade {
-  if (trades < 6) return "C";
+  if (trades < 8) return "C";
   if (winRatePct >= 68) return "S";
   if (winRatePct >= 60) return "A";
   if (winRatePct >= 54.5) return "B";
@@ -332,6 +332,30 @@ function calcRollingVWAP(candles: DerivCandle[], lookback = 30): number {
   return vSum === 0 ? slice[slice.length - 1].close : pvSum / vSum;
 }
 
+export function computeHtfTrendBias(
+  candles: DerivCandle[]
+): "BULLISH" | "BEARISH" | "NEUTRAL" {
+  if (candles.length < 30) return "NEUTRAL";
+  const closes = candles.map((c) => c.close);
+  const ema9Arr = calcEMAArray(closes, 9);
+  const ema21Arr = calcEMAArray(closes, 21);
+  const idx = candles.length - 1;
+  const adx = calcADX(candles, 14);
+  if (adx < 22) return "NEUTRAL";
+  if (ema9Arr[idx] > ema21Arr[idx]) return "BULLISH";
+  if (ema9Arr[idx] < ema21Arr[idx]) return "BEARISH";
+  return "NEUTRAL";
+}
+
+const MEAN_REVERSION_STRATEGIES = new Set<BinaryStrategyId>([
+  "TRIPLE_EXHAUSTION",
+  "LIQUIDITY_SWEEP",
+  "DOUBLE_WICK_REVERSAL",
+  "BB_EXTREME_SNAPBACK",
+  "STOCH_RSI_SNAP",
+  "RSI_DIVERGENCE",
+]);
+
 export function analyzeBinarySignal(
   candles: DerivCandle[],
   options?: {
@@ -340,6 +364,7 @@ export function analyzeBinarySignal(
     minConfidence?: number;
     timeframe?: BinaryTimeframe;
     expiryCandlesOverride?: number;
+    htfBias?: "BULLISH" | "BEARISH" | "NEUTRAL";
   }
 ): BinarySignalResult {
   const tf = options?.timeframe ?? "1m";
@@ -1064,7 +1089,19 @@ export function analyzeBinarySignal(
     }
   }
 
-  if (votes.length === 0) {
+  // Higher-Timeframe (5m/15m) Trend Filter: prevent 1m-3m mean-reversion from fading strong breakouts
+  const htfBias = options?.htfBias ?? "NEUTRAL";
+  const filteredVotes =
+    htfBias !== "NEUTRAL" && tfMinutes <= 3
+      ? votes.filter((v) => {
+          if (!MEAN_REVERSION_STRATEGIES.has(v.strategyId)) return true;
+          if (htfBias === "BULLISH" && v.direction === "PUT" && v.confidence < 92) return false;
+          if (htfBias === "BEARISH" && v.direction === "CALL" && v.confidence < 92) return false;
+          return true;
+        })
+      : votes;
+
+  if (filteredVotes.length === 0) {
     return {
       direction: "NEUTRAL",
       confidence: 30,
@@ -1074,7 +1111,9 @@ export function analyzeBinarySignal(
       agreeingStrategies: [],
       votes: [],
       reasons: [
-        `Regime: ${regime.replace("_", " ")} • Scanning ${enabledSet.size} active strategies...`,
+        htfBias !== "NEUTRAL" && votes.length > 0
+          ? `HTF ${htfBias} filter blocked counter-trend fade • Scanning ${enabledSet.size} strategies...`
+          : `Regime: ${regime.replace("_", " ")} • Scanning ${enabledSet.size} active strategies...`,
       ],
       regime,
       indicators,
@@ -1083,8 +1122,8 @@ export function analyzeBinarySignal(
   }
 
   // Aggregate CALL vs PUT votes
-  const callVotes = votes.filter((v) => v.direction === "CALL").sort((a, b) => b.confidence - a.confidence);
-  const putVotes = votes.filter((v) => v.direction === "PUT").sort((a, b) => b.confidence - a.confidence);
+  const callVotes = filteredVotes.filter((v) => v.direction === "CALL").sort((a, b) => b.confidence - a.confidence);
+  const putVotes = filteredVotes.filter((v) => v.direction === "PUT").sort((a, b) => b.confidence - a.confidence);
 
   const callScore = callVotes[0] ? callVotes[0].confidence + (callVotes.length - 1) * 6 : 0;
   const putScore = putVotes[0] ? putVotes[0].confidence + (putVotes.length - 1) * 6 : 0;

@@ -93,6 +93,11 @@ interface BinaryConfigView {
   dailyStopLossValue: number;
   dailyTakeProfitType: "USD" | "PCT";
   dailyTakeProfitValue: number;
+  trailingProfitLockEnabled?: boolean;
+  trailingProfitTriggerUsd?: number;
+  trailingProfitLockPct?: number;
+  newsBlackoutEnabled?: boolean;
+  newsBlackoutMins?: number;
   autoPruneEnabled: boolean;
   autoPruneMinWinRate: number;
   autoPruneWindow: number;
@@ -198,6 +203,11 @@ export default function BinaryTradingPage() {
   const [slValIn, setSlValIn] = useState(50);
   const [tpTypeIn, setTpTypeIn] = useState<"USD" | "PCT">("USD");
   const [tpValIn, setTpValIn] = useState(100);
+  const [trailLockEnabledIn, setTrailLockEnabledIn] = useState(true);
+  const [trailTriggerIn, setTrailTriggerIn] = useState(15);
+  const [trailLockPctIn, setTrailLockPctIn] = useState(60);
+  const [newsBlackoutEnabledIn, setNewsBlackoutEnabledIn] = useState(true);
+  const [newsBlackoutMinsIn, setNewsBlackoutMinsIn] = useState(20);
   const [calMinWinRateIn, setCalMinWinRateIn] = useState(60);
   const [minPayoutIn, setMinPayoutIn] = useState(80);
   const [allowedTfsIn, setAllowedTfsIn] = useState<BinaryTimeframe[]>(["1m", "2m", "3m", "5m"]);
@@ -259,6 +269,11 @@ export default function BinaryTradingPage() {
             setSlValIn(c.dailyStopLossValue);
             setTpTypeIn(c.dailyTakeProfitType);
             setTpValIn(c.dailyTakeProfitValue);
+            setTrailLockEnabledIn(c.trailingProfitLockEnabled ?? true);
+            setTrailTriggerIn(c.trailingProfitTriggerUsd ?? 15);
+            setTrailLockPctIn(c.trailingProfitLockPct ?? 60);
+            setNewsBlackoutEnabledIn(c.newsBlackoutEnabled ?? true);
+            setNewsBlackoutMinsIn(c.newsBlackoutMins ?? 20);
             setCalMinWinRateIn(c.calibrationMinWinRate ?? 60);
             setMinPayoutIn(c.minPayoutPct ?? 80);
             setAllowedTfsIn(
@@ -666,6 +681,11 @@ export default function BinaryTradingPage() {
         dailyStopLossValue: Number(slValIn) || 50,
         dailyTakeProfitType: tpTypeIn,
         dailyTakeProfitValue: Number(tpValIn) || 100,
+        trailingProfitLockEnabled: trailLockEnabledIn,
+        trailingProfitTriggerUsd: Math.max(1, Number(trailTriggerIn) || 15),
+        trailingProfitLockPct: Math.min(Math.max(Number(trailLockPctIn) || 60, 10), 95),
+        newsBlackoutEnabled: newsBlackoutEnabledIn,
+        newsBlackoutMins: Math.min(Math.max(Number(newsBlackoutMinsIn) || 20, 5), 60),
         calibrationMinWinRate: Math.min(Math.max(Number(calMinWinRateIn) || 60, 45), 85),
         minPayoutPct: Math.min(Math.max(Number(minPayoutIn) || 80, 50), 95),
         allowedTimeframes: allowedTfsIn.length > 0 ? allowedTfsIn : ["1m", "2m", "3m", "5m"],
@@ -2164,6 +2184,83 @@ export default function BinaryTradingPage() {
                         }
                         className="w-20 bg-[#07090E] border border-white/15 rounded-xl px-3 py-1.5 font-mono text-white text-center"
                       />
+                    </div>
+
+                    {/* Trailing Daily Profit Lock & News Blackout */}
+                    <div className="pt-2 border-t border-white/5 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <div className="font-semibold text-white">Trailing Daily Profit Lock</div>
+                          <div className="text-[11px] text-slate-400">
+                            Locks {trailLockPctIn}% of peak daily profit once up +${trailTriggerIn}+.
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setTrailLockEnabledIn(!trailLockEnabledIn)}
+                          className={`px-3 py-1 rounded-lg text-[11px] font-bold border ${
+                            trailLockEnabledIn
+                              ? "bg-emerald-500/20 border-emerald-500/40 text-[#10B981]"
+                              : "bg-[#07090E] border-white/10 text-slate-400"
+                          }`}
+                        >
+                          {trailLockEnabledIn ? "ENABLED" : "OFF"}
+                        </button>
+                      </div>
+                      {trailLockEnabledIn && (
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="text-[11px] text-slate-400 block mb-1">Trigger Profit ($)</label>
+                            <NumericInput
+                              min={1}
+                              value={trailTriggerIn}
+                              onChangeValue={setTrailTriggerIn}
+                              className="w-full bg-[#07090E] border border-white/15 rounded-lg px-2.5 py-1.5 font-mono text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[11px] text-slate-400 block mb-1">Lock Peak (%)</label>
+                            <NumericInput
+                              min={10}
+                              max={95}
+                              allowDecimal={false}
+                              value={trailLockPctIn}
+                              onChangeValue={setTrailLockPctIn}
+                              className="w-full bg-[#07090E] border border-white/15 rounded-lg px-2.5 py-1.5 font-mono text-white"
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/5">
+                        <div>
+                          <div className="font-semibold text-white">Forex/Metals News Blackout</div>
+                          <div className="text-[11px] text-slate-400">
+                            Pauses frx*/Gold ±{newsBlackoutMinsIn}m around High-Impact releases.
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <NumericInput
+                            min={5}
+                            max={60}
+                            allowDecimal={false}
+                            value={newsBlackoutMinsIn}
+                            onChangeValue={setNewsBlackoutMinsIn}
+                            className="w-14 bg-[#07090E] border border-white/15 rounded-lg px-2 py-1 font-mono text-white text-center"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setNewsBlackoutEnabledIn(!newsBlackoutEnabledIn)}
+                            className={`px-3 py-1 rounded-lg text-[11px] font-bold border ${
+                              newsBlackoutEnabledIn
+                                ? "bg-emerald-500/20 border-emerald-500/40 text-[#10B981]"
+                                : "bg-[#07090E] border-white/10 text-slate-400"
+                            }`}
+                          >
+                            {newsBlackoutEnabledIn ? "ON" : "OFF"}
+                          </button>
+                        </div>
+                      </div>
                     </div>
                   </div>
                 </div>
