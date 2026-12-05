@@ -105,7 +105,7 @@ export function BinaryMarketMatrixStats({
             Database Market × Strategy Calibration Matrix (5,000 Candles · 1m–5m)
           </h4>
           <p className="text-xs text-slate-400">
-            Tests all 6 strategies on 5,000 candles across 1m, 2m, 3m, 4m &amp; 5m expiries, grades each strategy (S–F), saves to database, and auto-enables only winning strategies per market.
+            Tests all 10 strategies on 5,000 candles across 1m, 2m, 3m, 4m &amp; 5m expiries, grades each strategy (S–F), saves to database, and auto-enables only winning strategies per market.
           </p>
         </div>
 
@@ -151,7 +151,7 @@ export function BinaryMarketMatrixStats({
       )}
 
       {/* Market Selector Pills */}
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2 max-h-40 overflow-y-auto pr-1">
         {symbolConfigs.map((sc) => {
           const rec = matrix?.markets?.[sc.symbol];
           return (

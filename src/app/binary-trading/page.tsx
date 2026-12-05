@@ -153,7 +153,7 @@ export default function BinaryTradingPage() {
   const [deletingTrades, setDeletingTrades] = useState(false);
   const [marketSearch, setMarketSearch] = useState("");
   const [marketCategory, setMarketCategory] = useState<
-    "All" | "Synthetic" | "Forex" | "Commodities" | "Crypto"
+    "All" | "Active" | "Synthetic" | "Forex" | "Commodities" | "Crypto"
   >("All");
   const [calibratingSyms, setCalibratingSyms] = useState<string[]>([]);
   const [bulkAdding, setBulkAdding] = useState(false);
@@ -162,19 +162,18 @@ export default function BinaryTradingPage() {
     const q = marketSearch.trim().toLowerCase();
     const activeSet = new Set((config?.symbolConfigs || []).map((s) => s.symbol));
     const list = symbols.filter((s) => {
-      if (marketCategory !== "All" && s.category !== marketCategory) return false;
+      if (marketCategory === "Active") {
+        if (!activeSet.has(s.symbol)) return false;
+      } else if (marketCategory !== "All" && s.category !== marketCategory) {
+        return false;
+      }
       if (q && !s.symbol.toLowerCase().includes(q) && !s.label.toLowerCase().includes(q)) {
         return false;
       }
       return true;
     });
-    // Sort active markets first, then alphabetically by label
-    return [...list].sort((a, b) => {
-      const aAct = activeSet.has(a.symbol) ? 0 : 1;
-      const bAct = activeSet.has(b.symbol) ? 0 : 1;
-      if (aAct !== bAct) return aAct - bAct;
-      return a.label.localeCompare(b.label);
-    });
+    // Stable alphabetical order so adding/removing a market NEVER jumps your scroll position
+    return [...list].sort((a, b) => a.label.localeCompare(b.label));
   }, [symbols, marketSearch, marketCategory, config?.symbolConfigs]);
   const [execModeIn, setExecModeIn] = useState<BinaryExecutionMode>("OR_MODE");
   const [stakeModeIn, setStakeModeIn] = useState<"FIXED" | "RISK_PCT">("FIXED");
@@ -376,10 +375,9 @@ export default function BinaryTradingPage() {
       },
     ];
     await patchConfig(
-      { symbolConfigs: next, activeSymbol: sym },
+      { symbolConfigs: next },
       `Added ${sym} — auto-calibrating 5,000 candles (1m–5m)...`
     );
-    void fetchStatus(false, sym, config.activeTimeframe, true);
 
     // Automatically run 5,000-candle backtest & assign best strategies per timeframe
     setCalibratingSyms((prev) => (prev.includes(sym) ? prev : [...prev, sym]));
@@ -876,14 +874,14 @@ export default function BinaryTradingPage() {
                 {/* Left: Chart + Open Contracts */}
                 <div className="xl:col-span-8 space-y-4">
                   <div className="bg-[#0D111A] border border-[rgba(56,189,248,0.14)] rounded-2xl p-4 space-y-3">
-                    {/* Quick Market Chips + 1-Click Add/Remove */}
-                    <div className="flex flex-wrap items-center gap-1.5 pb-2 border-b border-white/5">
+                    {/* Quick Market Chips (single-line scrollable so 100 markets never push the chart down) */}
+                    <div className="flex items-center gap-1.5 pb-2 border-b border-white/5 overflow-x-auto">
                       {(config?.symbolConfigs || []).map((sc) => {
                         const isFocused = sc.symbol === config?.activeSymbol;
                         return (
                           <div
                             key={sc.symbol}
-                            className={`inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-lg text-[11px] font-mono font-bold border transition-all ${
+                            className={`shrink-0 inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-lg text-[11px] font-mono font-bold border transition-all ${
                               isFocused
                                 ? "bg-[#00F0FF]/15 border-[#00F0FF]/45 text-[#00F0FF]"
                                 : "bg-[#07090E] border-white/10 text-slate-300 hover:border-cyan-500/30"
@@ -909,29 +907,13 @@ export default function BinaryTradingPage() {
                         );
                       })}
 
-                      <select
-                        value=""
-                        onChange={(e) => {
-                          if (e.target.value) handleQuickAddMarket(e.target.value);
-                        }}
-                        className="bg-[#07090E] border border-dashed border-cyan-500/35 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-[#00F0FF] cursor-pointer"
-                      >
-                        <option value="">+ Add Market...</option>
-                        {symbols
-                          .filter((s) => !config?.symbolConfigs.some((sc) => sc.symbol === s.symbol))
-                          .map((s) => (
-                            <option key={s.symbol} value={s.symbol}>
-                              {s.symbol} — {s.label} ({s.category})
-                            </option>
-                          ))}
-                      </select>
-
                       <button
+                        type="button"
                         onClick={() => setPickerOpen(true)}
-                        className="ml-auto px-2.5 py-1 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-[11px] font-semibold text-[#00F0FF] flex items-center gap-1"
+                        className="shrink-0 ml-auto px-2.5 py-1 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-[11px] font-semibold text-[#00F0FF] flex items-center gap-1"
                       >
                         <Sliders className="w-3 h-3" />
-                        Matrix ({config?.symbolConfigs.length ?? 0}/25)
+                        Matrix ({config?.symbolConfigs.length ?? 0}/100)
                       </button>
                     </div>
 
@@ -1093,10 +1075,31 @@ export default function BinaryTradingPage() {
                         <Sparkles className="w-4 h-4" />
                         Market Explorer
                       </h3>
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-1.5">
                         <span className="text-[10px] font-mono text-slate-400">
-                          {config?.symbolConfigs.length ?? 0}/100 ACTIVE
+                          {config?.symbolConfigs.length ?? 0}/100
                         </span>
+                        {(config?.symbolConfigs.length ?? 0) > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!config) return;
+                              const kept =
+                                config.symbolConfigs.find((s) => s.symbol === config.activeSymbol) ||
+                                config.symbolConfigs[0];
+                              if (kept) {
+                                void patchConfig(
+                                  { symbolConfigs: [kept], activeSymbol: kept.symbol },
+                                  `Cleared extra markets (kept ${kept.symbol})`
+                                );
+                              }
+                            }}
+                            title="Keep only the current chart market"
+                            className="px-2 py-1 rounded-lg text-[10px] font-bold bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-rose-300 transition-all"
+                          >
+                            Clear
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => handleBulkAddMarkets(filteredExplorerSymbols)}
@@ -1136,7 +1139,7 @@ export default function BinaryTradingPage() {
                         )}
                       </div>
                       <div className="flex flex-wrap gap-1">
-                        {(["All", "Synthetic", "Forex", "Commodities", "Crypto"] as const).map(
+                        {(["All", "Active", "Synthetic", "Forex", "Commodities", "Crypto"] as const).map(
                           (cat) => (
                             <button
                               key={cat}
@@ -1148,7 +1151,9 @@ export default function BinaryTradingPage() {
                                   : "bg-[#07090E] text-slate-400 border border-white/5 hover:text-white"
                               }`}
                             >
-                              {cat}
+                              {cat === "Active"
+                                ? `Active (${config?.symbolConfigs.length ?? 0})`
+                                : cat}
                             </button>
                           )
                         )}

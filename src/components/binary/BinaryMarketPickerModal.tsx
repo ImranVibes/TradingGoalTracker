@@ -144,10 +144,10 @@ export function BinaryMarketPickerModal({
           <div>
             <h3 className="text-base font-bold text-white flex items-center gap-2">
               <Sliders className="w-4 h-4 text-[#00F0FF]" />
-              Multi-Market &amp; Timeframe Scanner Matrix ({draft.length}/25)
+              Multi-Market &amp; Timeframe Scanner Matrix ({draft.length}/100)
             </h3>
             <p className="text-xs text-slate-400">
-              Select up to 25 Deriv markets and customize timeframes, expiry candles, and strategies per symbol.
+              Select up to 100 Deriv markets and customize timeframes, expiry candles, and strategies per symbol.
             </p>
           </div>
           <div className="flex items-center gap-2">
