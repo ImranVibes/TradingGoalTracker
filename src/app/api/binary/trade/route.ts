@@ -2,24 +2,31 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import {
   executeBinaryTradeNow,
+  getBinaryBotConfig,
   getBinaryEngineState,
   runBinaryEngineCycle,
   saveBinaryEngineState,
   startBinaryBackgroundWorker,
 } from "@/lib/binaryEngineRunner";
-import { resetLocalBinaryDemoAccount } from "@/lib/binaryDemoAccount";
+import {
+  getLocalBinaryDemoAccount,
+  resetLocalBinaryDemoAccount,
+  saveLocalBinaryDemoAccount,
+} from "@/lib/binaryDemoAccount";
 import type { BinaryTimeframe } from "@/lib/binaryStrategy";
 
 export const dynamic = "force-dynamic";
 
 const TradeActionSchema = z.object({
-  action: z.enum(["place_trade", "reset_local", "run_cycle", "clear_logs"]),
+  action: z.enum(["place_trade", "reset_local", "run_cycle", "clear_logs", "delete_trades"]),
   direction: z.enum(["CALL", "PUT"]).optional(),
   symbol: z.string().min(2).max(32).optional(),
   timeframe: z.enum(["1m", "2m", "3m", "5m", "1h"]).optional(),
   durationMinutes: z.number().int().min(1).max(300).optional(),
   stakeUsd: z.number().min(0.35).max(10000).optional(),
   startingBalance: z.number().min(1).max(1000000).optional(),
+  tradeIds: z.array(z.string()).optional(),
+  deleteAll: z.boolean().optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -45,6 +52,34 @@ export async function POST(req: NextRequest) {
       const state = await getBinaryEngineState();
       state.activityLog = [];
       await saveBinaryEngineState(state);
+      return NextResponse.json({ success: true });
+    }
+
+    if (data.action === "delete_trades") {
+      const [config, state, localAcc] = await Promise.all([
+        getBinaryBotConfig(),
+        getBinaryEngineState(),
+        getLocalBinaryDemoAccount(),
+      ]);
+      const idSet = new Set(data.tradeIds || []);
+      const delAll = Boolean(data.deleteAll);
+
+      if (config.accountMode === "DERIV_DEMO") {
+        state.derivDemoClosedTrades = delAll
+          ? []
+          : state.derivDemoClosedTrades.filter((t) => !idSet.has(t.id));
+        await saveBinaryEngineState(state);
+      } else if (config.accountMode === "DERIV_REAL") {
+        state.derivRealClosedTrades = delAll
+          ? []
+          : state.derivRealClosedTrades.filter((t) => !idSet.has(t.id));
+        await saveBinaryEngineState(state);
+      } else {
+        localAcc.closedTrades = delAll
+          ? []
+          : localAcc.closedTrades.filter((t) => !idSet.has(t.id));
+        await saveLocalBinaryDemoAccount(localAcc);
+      }
       return NextResponse.json({ success: true });
     }
 

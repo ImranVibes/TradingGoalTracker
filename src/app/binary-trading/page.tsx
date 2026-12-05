@@ -30,6 +30,7 @@ import {
   ShieldCheck,
   Sliders,
   Terminal,
+  Trash2,
   Wallet,
   Wifi,
 } from "lucide-react";
@@ -142,6 +143,8 @@ export default function BinaryTradingPage() {
   const [tgTokenIn, setTgTokenIn] = useState("");
   const [tgChatIdIn, setTgChatIdIn] = useState("");
   const [testingTg, setTestingTg] = useState(false);
+  const [selectedTradeIds, setSelectedTradeIds] = useState<string[]>([]);
+  const [deletingTrades, setDeletingTrades] = useState(false);
   const [execModeIn, setExecModeIn] = useState<BinaryExecutionMode>("OR_MODE");
   const [stakeModeIn, setStakeModeIn] = useState<"FIXED" | "RISK_PCT">("FIXED");
   const [stakeUsdIn, setStakeUsdIn] = useState(1.0);
@@ -1700,7 +1703,73 @@ export default function BinaryTradingPage() {
                 </div>
 
                 {/* Trade History Table */}
-                <div className="bg-[#0D111A] border border-[rgba(56,189,248,0.14)] rounded-2xl p-5 overflow-x-auto">
+                <div className="bg-[#0D111A] border border-[rgba(56,189,248,0.14)] rounded-2xl p-5 overflow-x-auto space-y-3">
+                  {closedTrades.length > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/10">
+                      <div className="flex items-center gap-2 text-xs text-slate-300">
+                        <span className="font-mono">
+                          {selectedTradeIds.length} of {closedTrades.length} selected
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {selectedTradeIds.length > 0 && (
+                          <button
+                            type="button"
+                            disabled={deletingTrades}
+                            onClick={async () => {
+                              setDeletingTrades(true);
+                              try {
+                                const res = await fetch("/api/binary/trade", {
+                                  method: "POST",
+                                  headers: { "Content-Type": "application/json" },
+                                  body: JSON.stringify({ action: "delete_trades", tradeIds: selectedTradeIds }),
+                                });
+                                const data = await res.json();
+                                if (data.success) {
+                                  showToast("success", `Deleted ${selectedTradeIds.length} trade(s)`);
+                                  setSelectedTradeIds([]);
+                                  await fetchStatus(true);
+                                }
+                              } finally {
+                                setDeletingTrades(false);
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-xs font-bold text-rose-300 flex items-center gap-1.5 disabled:opacity-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Delete Selected ({selectedTradeIds.length})
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={deletingTrades}
+                          onClick={async () => {
+                            setDeletingTrades(true);
+                            try {
+                              const res = await fetch("/api/binary/trade", {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({ action: "delete_trades", deleteAll: true }),
+                              });
+                              const data = await res.json();
+                              if (data.success) {
+                                showToast("success", "Cleared all trade history");
+                                setSelectedTradeIds([]);
+                                await fetchStatus(true);
+                              }
+                            } finally {
+                              setDeletingTrades(false);
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-500/20 border border-white/10 hover:border-rose-500/30 text-xs font-semibold text-slate-300 hover:text-rose-300 flex items-center gap-1.5 disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Clear All History
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   {closedTrades.length === 0 ? (
                     <div className="text-center py-10 text-xs text-slate-400">
                       No settled binary contracts yet.
@@ -1709,6 +1778,24 @@ export default function BinaryTradingPage() {
                     <table className="w-full text-left text-xs">
                       <thead>
                         <tr className="text-slate-400 border-b border-white/10">
+                          <th className="pb-2.5 pr-2 w-8">
+                            <input
+                              type="checkbox"
+                              checked={
+                                closedTrades.length > 0 &&
+                                selectedTradeIds.length === closedTrades.length
+                              }
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setSelectedTradeIds(closedTrades.map((t) => t.id));
+                                } else {
+                                  setSelectedTradeIds([]);
+                                }
+                              }}
+                              className="rounded border-slate-700 bg-slate-900 text-cyan-400 cursor-pointer"
+                              title="Select All"
+                            />
+                          </th>
                           <th className="pb-2.5">Time</th>
                           <th className="pb-2.5">Symbol</th>
                           <th className="pb-2.5">TF</th>
@@ -1722,8 +1809,23 @@ export default function BinaryTradingPage() {
                       <tbody className="divide-y divide-white/5 font-mono tabular-nums">
                         {closedTrades.map((t) => {
                           const sim = mtgSim.byTradeId[t.id];
+                          const checked = selectedTradeIds.includes(t.id);
                           return (
-                            <tr key={t.id} className="hover:bg-white/[0.02]">
+                            <tr key={t.id} className={`hover:bg-white/[0.02] ${checked ? "bg-cyan-500/[0.05]" : ""}`}>
+                              <td className="py-2.5 pr-2">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) => {
+                                    if (e.target.checked) {
+                                      setSelectedTradeIds((prev) => [...prev, t.id]);
+                                    } else {
+                                      setSelectedTradeIds((prev) => prev.filter((id) => id !== t.id));
+                                    }
+                                  }}
+                                  className="rounded border-slate-700 bg-slate-900 text-cyan-400 cursor-pointer"
+                                />
+                              </td>
                               <td className="py-2.5 text-slate-400">
                                 {new Date(t.settledTime).toLocaleTimeString()}
                               </td>
