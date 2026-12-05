@@ -23,6 +23,7 @@ export function BinaryLiveChart({
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const priceLineRef = useRef<any>(null);
+  const lastFittedSymbolRef = useRef<string>("");
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -87,6 +88,12 @@ export function BinaryLiveChart({
 
   useEffect(() => {
     if (!candleSeriesRef.current || candles.length === 0) return;
+    const chart = chartRef.current;
+    const prevRange =
+      lastFittedSymbolRef.current === symbol
+        ? chart?.timeScale().getVisibleLogicalRange()
+        : null;
+
     const formatted = candles.map((c) => ({
       time: c.time as Time,
       open: c.open,
@@ -112,7 +119,21 @@ export function BinaryLiveChart({
       candleSeriesRef.current.setMarkers([]);
     }
 
-    chartRef.current?.timeScale().fitContent();
+    if (lastFittedSymbolRef.current !== symbol) {
+      lastFittedSymbolRef.current = symbol;
+      if (candles.length > 140) {
+        // Show the latest ~140 candles cleanly while keeping all 2,000 candles scrollable to the left
+        chart?.timeScale().setVisibleLogicalRange({
+          from: candles.length - 140,
+          to: candles.length + 5,
+        });
+      } else {
+        chart?.timeScale().fitContent();
+      }
+    } else if (prevRange) {
+      // Preserve the user's exact scroll & zoom position across 7-second updates
+      chart?.timeScale().setVisibleLogicalRange(prevRange);
+    }
   }, [candles, symbol, signalDirection]);
 
   useEffect(() => {

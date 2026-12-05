@@ -592,8 +592,10 @@ export async function verifyDerivCredentials(
     throw new Error("Deriv API token is required");
   }
   if (token.startsWith("pat_")) {
-    const { account } = await getDerivOtpWsUrl(appId, token, accountTypeHint);
-    return account;
+    return withDerivOrderLock(async () => {
+      const { account } = await getDerivOtpWsUrl(appId, token, accountTypeHint);
+      return account;
+    });
   }
   const [authRes] = await derivAuthRpc<any>(appId, [{ authorize: token }]);
   const auth = authRes?.authorize;
@@ -720,6 +722,27 @@ export async function buyDerivContract(
         }
       });
 
+      ws.on("unexpected-response", (_req, res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+        res.on("end", () => {
+          const rawBody = Buffer.concat(chunks).toString("utf8").slice(0, 600);
+          const safeHost = (() => {
+            try {
+              const u = new URL(wsUrl);
+              return `${u.host}${u.pathname}`;
+            } catch {
+              return "deriv-ws";
+            }
+          })();
+          finish(
+            new Error(
+              `WS HTTP ${res.statusCode} (${res.statusMessage || "Error"}) at ${safeHost} [acct=${otpAccount?.loginid || "legacy"}, sym=${params.symbol}, dur=${orderDuration}m]: ${rawBody || "(empty body)"}`
+            )
+          );
+        });
+      });
+
       ws.on("error", (err) => {
         finish(new Error(err?.message || "Deriv buy WebSocket error"));
       });
@@ -797,8 +820,16 @@ export async function fetchDerivContractStatus(
 
   let pocRes: any;
   if (token.startsWith("pat_")) {
-    const { wsUrl } = await getDerivOtpWsUrl(appId, token, accountTypeHint);
-    [pocRes] = await derivAuthRpc<any>(appId, [{ proposal_open_contract: 1, contract_id: contractId }], 15000, wsUrl);
+    pocRes = await withDerivOrderLock(async () => {
+      const { wsUrl } = await getDerivOtpWsUrl(appId, token, accountTypeHint);
+      const [res] = await derivAuthRpc<any>(
+        appId,
+        [{ proposal_open_contract: 1, contract_id: contractId }],
+        15000,
+        wsUrl
+      );
+      return res;
+    });
   } else {
     [, pocRes] = await derivAuthRpc<any>(appId, [
       { authorize: token },

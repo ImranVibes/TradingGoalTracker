@@ -552,7 +552,7 @@ export async function fetchSingleChartFast(
 
   let candles: DerivCandle[] = [];
   try {
-    candles = await fetchDerivCandles(config.derivAppId, symbol, gran, 110);
+    candles = await fetchDerivCandles(config.derivAppId, symbol, gran, 2000);
     if (candles.length > 0) {
       state.lastCandlesByKey[key] = candles;
     }
@@ -598,6 +598,14 @@ export async function fetchSingleChartFast(
   }
 
   return { candles, opportunity };
+}
+
+export async function waitForBinaryCycleIdle(): Promise<void> {
+  if (g.__binaryCycleInFlight) {
+    try {
+      await g.__binaryCycleInFlight;
+    } catch {}
+  }
 }
 
 export async function runBinaryEngineCycle(
@@ -653,8 +661,10 @@ export async function runBinaryEngineCycle(
           const key = `${target.symbol}:${target.timeframe}`;
           const gran = timeframeToGranularitySec(target.timeframe);
           let candles: DerivCandle[] = [];
+          const isActiveChart = target.symbol === activeSym && target.timeframe === activeTf;
+          const candleCount = isActiveChart ? 2000 : 110;
           try {
-            candles = await fetchDerivCandles(config.derivAppId, target.symbol, gran, 110);
+            candles = await fetchDerivCandles(config.derivAppId, target.symbol, gran, candleCount);
             if (candles.length > 0) {
               state.lastCandlesByKey[key] = candles;
             }

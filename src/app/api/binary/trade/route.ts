@@ -7,6 +7,7 @@ import {
   runBinaryEngineCycle,
   saveBinaryEngineState,
   startBinaryBackgroundWorker,
+  waitForBinaryCycleIdle,
 } from "@/lib/binaryEngineRunner";
 import {
   getLocalBinaryDemoAccount,
@@ -49,6 +50,7 @@ export async function POST(req: NextRequest) {
     }
 
     if (data.action === "clear_logs") {
+      await waitForBinaryCycleIdle();
       const state = await getBinaryEngineState();
       state.activityLog = [];
       await saveBinaryEngineState(state);
@@ -56,6 +58,7 @@ export async function POST(req: NextRequest) {
     }
 
     if (data.action === "delete_trades") {
+      await waitForBinaryCycleIdle();
       const [config, state, localAcc] = await Promise.all([
         getBinaryBotConfig(),
         getBinaryEngineState(),
