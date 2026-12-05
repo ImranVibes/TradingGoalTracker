@@ -22,7 +22,7 @@ const TradeActionSchema = z.object({
   action: z.enum(["place_trade", "reset_local", "run_cycle", "clear_logs", "delete_trades"]),
   direction: z.enum(["CALL", "PUT"]).optional(),
   symbol: z.string().min(2).max(32).optional(),
-  timeframe: z.enum(["1m", "2m", "3m", "5m", "1h"]).optional(),
+  timeframe: z.enum(["1m", "2m", "3m", "5m", "15m", "1h"]).optional(),
   durationMinutes: z.number().int().min(1).max(300).optional(),
   stakeUsd: z.number().min(0.35).max(10000).optional(),
   startingBalance: z.number().min(1).max(1000000).optional(),

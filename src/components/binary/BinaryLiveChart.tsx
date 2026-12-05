@@ -18,6 +18,7 @@ function tfToSec(tf?: string): number {
   if (tf === "2m") return 120;
   if (tf === "3m") return 180;
   if (tf === "5m") return 300;
+  if (tf === "15m") return 900;
   if (tf === "1h") return 3600;
   return 60;
 }

@@ -98,6 +98,7 @@ export interface BinaryBotConfig {
 
   // Scanner & Calibration Defaults
   calibrationMinWinRate: number;
+  minPayoutPct: number;
   allowedTimeframes: BinaryTimeframe[];
   tradeMarketScope: "ALL" | "FOREX" | "OTC" | "CRYPTO" | "COMMODITIES";
 
@@ -118,6 +119,9 @@ export interface RadarOpportunity {
   strategyUsed: BinaryStrategyId;
   agreeingCount: number;
   payoutPct: number;
+  provenWinRatePct?: number;
+  provenProfitFactor?: number;
+  edgeScore?: number;
   recommendedExpiryMinutes: number;
   reasons: string[];
   updatedAt: number;
@@ -201,6 +205,7 @@ export const DEFAULT_BINARY_CONFIG: BinaryBotConfig = {
   autoPruneWindow: 20,
 
   calibrationMinWinRate: 60,
+  minPayoutPct: 80,
   allowedTimeframes: ["1m", "2m", "3m", "5m"],
   tradeMarketScope: "ALL",
 
@@ -257,6 +262,7 @@ export async function getBinaryBotConfig(): Promise<BinaryBotConfig> {
         : DEFAULT_BINARY_CONFIG.symbolConfigs,
     disabledStrategies: Array.isArray(saved?.disabledStrategies) ? saved!.disabledStrategies : [],
     calibrationMinWinRate: Math.min(Math.max(Number(saved?.calibrationMinWinRate ?? 60) || 60, 45), 85),
+    minPayoutPct: Math.min(Math.max(Number(saved?.minPayoutPct ?? 80) || 80, 50), 95),
     allowedTimeframes:
       Array.isArray(saved?.allowedTimeframes) && saved!.allowedTimeframes.length > 0
         ? saved!.allowedTimeframes
@@ -286,6 +292,7 @@ export async function saveBinaryBotConfig(patch: Partial<BinaryBotConfig>): Prom
     autoPruneMinWinRate: Math.min(Math.max(Number(patch.autoPruneMinWinRate ?? current.autoPruneMinWinRate) || 55, 30), 85),
     autoPruneWindow: Math.min(Math.max(Math.round(Number(patch.autoPruneWindow ?? current.autoPruneWindow) || 20), 5), 100),
     calibrationMinWinRate: Math.min(Math.max(Number(patch.calibrationMinWinRate ?? current.calibrationMinWinRate) || 60, 45), 85),
+    minPayoutPct: Math.min(Math.max(Number(patch.minPayoutPct ?? current.minPayoutPct) || 80, 50), 95),
     allowedTimeframes:
       Array.isArray(patch.allowedTimeframes) && patch.allowedTimeframes.length > 0
         ? patch.allowedTimeframes
@@ -451,6 +458,7 @@ export async function executeBinaryTradeNow(params: {
             ? config.derivDemoAccountInfo?.currency
             : config.derivRealAccountInfo?.currency) || "USD",
         accountTypeHint: config.accountMode === "DERIV_DEMO" ? "demo" : "real",
+        minPayoutPct: config.minPayoutPct ?? 80,
       });
 
       if (config.accountMode === "DERIV_DEMO") {
@@ -507,6 +515,13 @@ export async function executeBinaryTradeNow(params: {
     } catch (err: any) {
       const errMsg = err?.message || "Unknown error";
       const lower = errMsg.toLowerCase();
+      if (lower.includes("low_payout")) {
+        // Skip low-payout contract for 10 minutes without Telegram error spam
+        state.lastTradeTimeBySymbol[params.symbol] = Date.now() + 10 * 60_000;
+        appendLog(state, "INFO", `Skipped ${params.symbol}: ${errMsg}`);
+        await saveBinaryEngineState(state);
+        return { ok: false, error: errMsg };
+      }
       if (lower.includes("duration") || lower.includes("closed") || lower.includes("not offered")) {
         // Pause incompatible/closed symbol for 2 hours so it stops firing & spamming alerts
         state.symbolPausedUntil = state.symbolPausedUntil || {};
@@ -772,7 +787,7 @@ export async function settleExpiredContractsIfNeeded(): Promise<void> {
       const hint = profile === "DERIV_DEMO" ? "demo" : "real";
       try {
         const st = await fetchDerivContractStatus(config.derivAppId, token, oc.contractId, hint);
-        if (st.isSold || Date.now() >= oc.expiryTime + 3000) {
+        if (st.isSold || Date.now() >= oc.expiryTime + 25_000) {
           const spot =
             st.exitSpot || st.currentSpot || latestPriceBySymbol[oc.symbol] || oc.currentSpot || oc.entrySpot;
           const won = st.isSold
@@ -822,7 +837,7 @@ export async function settleExpiredContractsIfNeeded(): Promise<void> {
           stillOpen.push(oc);
         }
       } catch {
-        if (Date.now() >= oc.expiryTime + 3000) {
+        if (Date.now() >= oc.expiryTime + 25_000) {
           const spot = latestPriceBySymbol[oc.symbol] || oc.currentSpot || oc.entrySpot;
           const won = oc.direction === "CALL" ? spot > oc.entrySpot : spot < oc.entrySpot;
           const tied = spot === oc.entrySpot;
@@ -952,6 +967,14 @@ export async function runBinaryEngineCycle(
       chartTargets.unshift({ symbol: activeSym, timeframe: activeTf });
     }
 
+    // Load calibrated edge metrics so Radar ranks by Proven Edge x Signal Confidence
+    let matrixMarkets: Record<string, any> = {};
+    try {
+      const { getBinaryMarketMatrix } = await import("./binaryMatrixDb");
+      const m = await getBinaryMarketMatrix();
+      matrixMarkets = m.markets || {};
+    } catch {}
+
     // Fetch candles concurrently in batches of 10
     const radar: RadarOpportunity[] = [];
     const latestPriceBySymbol: Record<string, number> = {};
@@ -1000,6 +1023,13 @@ export async function runBinaryEngineCycle(
             expiryCandlesOverride: target.cfg?.expiryCandlesOverride,
           });
 
+          const edgeMeta = matrixMarkets[target.symbol]?.strategyEdgeByTf?.[target.timeframe]?.[sig.strategyUsed];
+          const provenWr = Number(edgeMeta?.winRatePct ?? 55);
+          const provenPf = Number(edgeMeta?.profitFactor ?? 1.0);
+          const edgeScore = Number(
+            (sig.confidence * 0.4 + provenWr * 0.6 + Math.min(20, Math.max(0, provenPf - 1) * 10)).toFixed(2)
+          );
+
           radar.push({
             key,
             symbol: target.symbol,
@@ -1011,6 +1041,9 @@ export async function runBinaryEngineCycle(
             strategyUsed: sig.strategyUsed,
             agreeingCount: sig.agreeingStrategies.length,
             payoutPct: getSymbolDefaultPayoutPct(target.symbol),
+            provenWinRatePct: provenWr,
+            provenProfitFactor: provenPf,
+            edgeScore,
             recommendedExpiryMinutes: sig.recommendedExpiryMinutes,
             reasons: sig.reasons,
             updatedAt: Date.now(),
@@ -1021,11 +1054,14 @@ export async function runBinaryEngineCycle(
 
     state.wsLatencyMs = getLastDerivLatencyMs();
 
-    // Sort radar by confidence descending (actionable signals first)
+    // Sort radar by Proven Edge x Confidence descending (actionable signals first)
     radar.sort((a, b) => {
       const aAct = a.direction === "NEUTRAL" ? 0 : 1;
       const bAct = b.direction === "NEUTRAL" ? 0 : 1;
       if (aAct !== bAct) return bAct - aAct;
+      const aEdge = a.edgeScore ?? a.confidence;
+      const bEdge = b.edgeScore ?? b.confidence;
+      if (bEdge !== aEdge) return bEdge - aEdge;
       return b.confidence - a.confidence;
     });
     state.radarOpportunities = radar;
@@ -1107,8 +1143,8 @@ export async function runBinaryEngineCycle(
               else config.derivRealAccountInfo = info;
               await setSettingValue(BINARY_CONFIG_KEY, config);
             } catch {}
-          } else if (Date.now() > oc.expiryTime + 12_000) {
-            // Contract is >12s past expiry and Deriv hasn't flagged is_sold yet: settle immediately via spot
+          } else if (Date.now() > oc.expiryTime + 25_000) {
+            // Contract is >25s past expiry and Deriv hasn't flagged is_sold yet: settle via spot
             const spot = st.exitSpot || st.currentSpot || latestPriceBySymbol[oc.symbol] || oc.currentSpot || oc.entrySpot;
             const won =
               oc.direction === "CALL" ? spot > oc.entrySpot : spot < oc.entrySpot;
@@ -1150,8 +1186,8 @@ export async function runBinaryEngineCycle(
             stillOpen.push(oc);
           }
         } catch {
-          // If contract is >12s past expiry and status polling failed, settle via spot fallback ASAP
-          if (Date.now() > oc.expiryTime + 12_000) {
+          // If contract is >25s past expiry and status polling failed, settle via spot fallback ASAP
+          if (Date.now() > oc.expiryTime + 25_000) {
             const spot = latestPriceBySymbol[oc.symbol] || oc.currentSpot || oc.entrySpot;
             const won =
               oc.direction === "CALL" ? spot > oc.entrySpot : spot < oc.entrySpot;

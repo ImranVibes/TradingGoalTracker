@@ -947,6 +947,7 @@ export async function buyDerivContract(
     durationMinutes: number;
     currency?: string;
     accountTypeHint?: "demo" | "real";
+    minPayoutPct?: number;
   }
 ): Promise<{ account: DerivAccountInfo; buy: DerivBuyResult }> {
   const token = (apiToken || "").trim();
@@ -985,12 +986,20 @@ export async function buyDerivContract(
       if (!proposal?.id) {
         throw new Error("Failed to price Deriv contract");
       }
+      const askPrice = Number(proposal.ask_price ?? amount);
+      const propPayout = Number(proposal.payout ?? 0);
+      const actualPayoutPct = askPrice > 0 && propPayout > 0 ? ((propPayout - askPrice) / askPrice) * 100 : 85;
+      if (params.minPayoutPct && actualPayoutPct < params.minPayoutPct) {
+        throw new Error(
+          `LOW_PAYOUT: ${params.symbol} payout ${actualPayoutPct.toFixed(1)}% is below ${params.minPayoutPct}% minimum`
+        );
+      }
       const buyRes = await authOptionsRpc<any>(
         appId,
         token,
         {
           buy: proposal.id,
-          price: Number(proposal.ask_price ?? amount) * 1.05,
+          price: askPrice * 1.05,
         },
         params.accountTypeHint,
         15000

@@ -26,21 +26,28 @@ export interface MatrixStrategyCell {
 }
 
 export interface MatrixExpiryRow {
-  expiryMinutes: 1 | 2 | 3 | 4 | 5;
+  expiryMinutes: 1 | 2 | 3 | 4 | 5 | 15;
   overallWinRatePct: number;
   overallTrades: number;
   overallNetPnlUsd: number;
   strategies: MatrixStrategyCell[];
 }
 
+export interface StrategyEdgeMeta {
+  winRatePct: number;
+  profitFactor: number;
+  trades: number;
+}
+
 export interface MarketCalibrationRecord {
   symbol: string;
   candlesTested: number;
   payoutPctUsed: number;
-  bestExpiryMinutes: 1 | 2 | 3 | 4 | 5;
+  bestExpiryMinutes: 1 | 2 | 3 | 4 | 5 | 15;
   bestOverallWinRatePct: number;
   recommendedTimeframes: BinaryTimeframe[];
   strategiesByTimeframe: Partial<Record<BinaryTimeframe, BinaryStrategyId[]>>;
+  strategyEdgeByTf?: Partial<Record<BinaryTimeframe, Partial<Record<BinaryStrategyId, StrategyEdgeMeta>>>>;
   recommendedStrategies: BinaryStrategyId[];
   avoidStrategies: BinaryStrategyId[];
   expiries: MatrixExpiryRow[];
@@ -72,21 +79,38 @@ export async function calibrateSymbolMatrix(
 ): Promise<MarketCalibrationRecord> {
   const config = await getBinaryBotConfig();
   const safeCount = Math.min(Math.max(candleCount, 500), 5000);
-  const candles = await fetchDerivCandles(config.derivAppId, symbol, 60, safeCount);
-  if (candles.length < 100) {
-    throw new Error(`Insufficient candles returned for ${symbol} (${candles.length})`);
+  const allowedTfs = new Set<BinaryTimeframe>(config.allowedTimeframes || ["1m", "2m", "3m", "5m"]);
+  const needs15m = allowedTfs.has("15m") || /^(frx|WLD)/i.test(symbol);
+
+  // Fetch native candles for 1m, 3m, 5m (and 15m for Forex/15m-enabled) in parallel
+  const [candles1m, candles3m, candles5m, candles15m] = await Promise.all([
+    fetchDerivCandles(config.derivAppId, symbol, 60, safeCount),
+    fetchDerivCandles(config.derivAppId, symbol, 180, Math.min(3000, safeCount)).catch(() => []),
+    fetchDerivCandles(config.derivAppId, symbol, 300, Math.min(2500, safeCount)).catch(() => []),
+    needs15m
+      ? fetchDerivCandles(config.derivAppId, symbol, 900, Math.min(1500, safeCount)).catch(() => [])
+      : Promise.resolve([]),
+  ]);
+
+  if (candles1m.length < 100) {
+    throw new Error(`Insufficient candles returned for ${symbol} (${candles1m.length})`);
   }
 
   const payoutPct = getSymbolDefaultPayoutPct(symbol);
   const allStratIds = ALL_BINARY_STRATEGIES.map((s) => s.id);
   const expiries: MatrixExpiryRow[] = [];
 
-  for (const exp of [1, 2, 3, 4, 5] as const) {
+  const runEval = (
+    candles: typeof candles1m,
+    tf: BinaryTimeframe,
+    expiryCandles: number,
+    expiryMinutes: 1 | 2 | 3 | 4 | 5 | 15
+  ) => {
     const res = runBinaryBacktest({
       candles,
       symbol,
-      timeframe: "1m",
-      expiryCandles: exp,
+      timeframe: tf,
+      expiryCandles,
       payoutPct,
       startingBalance: 100,
       stakeMode: "FIXED",
@@ -114,19 +138,39 @@ export async function calibrateSymbolMatrix(
     }));
 
     expiries.push({
-      expiryMinutes: exp,
+      expiryMinutes,
       overallWinRatePct: res.winRatePct,
       overallTrades: res.totalTrades,
       overallNetPnlUsd: res.netPnlUsd,
       strategies: cells,
     });
+  };
+
+  // Native 1m, 2m, 4m on 1m candles + native 3m, 5m, 15m on their real timeframe candles
+  runEval(candles1m, "1m", 1, 1);
+  runEval(candles1m, "2m", 2, 2);
+  if (candles3m.length >= 100) runEval(candles3m, "3m", 1, 3);
+  else runEval(candles1m, "3m", 3, 3);
+  runEval(candles1m, "1m", 4, 4);
+  if (candles5m.length >= 100) runEval(candles5m, "5m", 1, 5);
+  else runEval(candles1m, "5m", 5, 5);
+  if (needs15m && candles15m.length >= 100) {
+    runEval(candles15m, "15m", 1, 15);
   }
 
-  // Find best expiry (highest average win-rate of qualified strategies or overall)
+  const MIN_SAMPLE_TRADES = 6;
+  const MIN_PROFIT_FACTOR = 1.2;
+
+  // Find best expiry (highest average win-rate of statistically qualified strategies)
   let bestRow = expiries[0];
   let bestScore = -Infinity;
   for (const row of expiries) {
-    const qualified = row.strategies.filter((s) => s.trades >= 4 && s.winRatePct >= minWinRateToEnable);
+    const qualified = row.strategies.filter(
+      (s) =>
+        s.trades >= MIN_SAMPLE_TRADES &&
+        s.winRatePct >= minWinRateToEnable &&
+        s.profitFactor >= MIN_PROFIT_FACTOR
+    );
     const score =
       qualified.length > 0
         ? qualified.reduce((sum, s) => sum + s.winRatePct, 0) / qualified.length + qualified.length * 2
@@ -137,32 +181,53 @@ export async function calibrateSymbolMatrix(
     }
   }
 
-  // Aggregate strictly qualifying strategies across the best expiry (no losing fallback!)
+  // Aggregate strictly qualifying strategies across the best expiry (min 6 trades, PF >= 1.2)
   const finalRecommended = bestRow.strategies
-    .filter((s) => s.trades >= 3 && s.winRatePct >= minWinRateToEnable)
+    .filter(
+      (s) =>
+        s.trades >= MIN_SAMPLE_TRADES &&
+        s.winRatePct >= minWinRateToEnable &&
+        s.profitFactor >= MIN_PROFIT_FACTOR
+    )
     .map((s) => s.strategyId);
 
   const recSet = new Set(finalRecommended);
   const avoidStrategies = allStratIds.filter((id) => !recSet.has(id));
 
-  // Build per-timeframe winning strategy mapping (1m, 2m, 3m, 5m)
+  // Build per-timeframe winning strategy mapping (1m, 2m, 3m, 5m, 15m) + edge metadata
   const tfMap: Partial<Record<BinaryTimeframe, BinaryStrategyId[]>> = {};
+  const strategyEdgeByTf: Partial<Record<BinaryTimeframe, Partial<Record<BinaryStrategyId, StrategyEdgeMeta>>>> = {};
   const recommendedTimeframes: BinaryTimeframe[] = [];
-  const tfPairs: Array<{ tf: BinaryTimeframe; exp: 1 | 2 | 3 | 5 }> = [
+  const tfPairs: Array<{ tf: BinaryTimeframe; exp: 1 | 2 | 3 | 5 | 15 }> = [
     { tf: "1m", exp: 1 },
     { tf: "2m", exp: 2 },
     { tf: "3m", exp: 3 },
     { tf: "5m", exp: 5 },
+    { tf: "15m", exp: 15 },
   ];
-
-  const allowedTfs = new Set<BinaryTimeframe>(config.allowedTimeframes || ["1m", "2m", "3m", "5m"]);
 
   for (const { tf, exp } of tfPairs) {
     if (!allowedTfs.has(tf)) continue;
     const row = expiries.find((r) => r.expiryMinutes === exp);
     if (!row) continue;
+    const edgeObj: Partial<Record<BinaryStrategyId, StrategyEdgeMeta>> = {};
+    for (const s of row.strategies) {
+      edgeObj[s.strategyId] = {
+        winRatePct: s.winRatePct,
+        profitFactor: s.profitFactor,
+        trades: s.trades,
+      };
+    }
+    strategyEdgeByTf[tf] = edgeObj;
+
     const winners = row.strategies
-      .filter((s) => s.trades >= 3 && s.winRatePct >= minWinRateToEnable)
+      .filter(
+        (s) =>
+          s.trades >= MIN_SAMPLE_TRADES &&
+          s.winRatePct >= minWinRateToEnable &&
+          s.profitFactor >= MIN_PROFIT_FACTOR
+      )
+      .sort((a, b) => b.winRatePct * b.profitFactor - a.winRatePct * a.profitFactor)
       .map((s) => s.strategyId);
     tfMap[tf] = winners;
     if (winners.length > 0) {
@@ -172,12 +237,13 @@ export async function calibrateSymbolMatrix(
 
   const record: MarketCalibrationRecord = {
     symbol,
-    candlesTested: candles.length,
+    candlesTested: candles1m.length,
     payoutPctUsed: payoutPct,
     bestExpiryMinutes: bestRow.expiryMinutes,
     bestOverallWinRatePct: bestRow.overallWinRatePct,
     recommendedTimeframes,
     strategiesByTimeframe: tfMap,
+    strategyEdgeByTf,
     recommendedStrategies: finalRecommended,
     avoidStrategies,
     expiries,

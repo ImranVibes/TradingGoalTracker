@@ -16,7 +16,7 @@ export type BinaryStrategyId =
   | "EMA_RIBBON_SNIPER"
   | "DOUBLE_WICK_REVERSAL";
 
-export type BinaryTimeframe = "1m" | "2m" | "3m" | "5m" | "1h";
+export type BinaryTimeframe = "1m" | "2m" | "3m" | "5m" | "15m" | "1h";
 export type BinaryDirection = "CALL" | "PUT" | "NEUTRAL";
 export type MarketRegime = "TRENDING_UP" | "TRENDING_DOWN" | "RANGING" | "SQUEEZE";
 export type BinaryExecutionMode = "OR_MODE" | "CONFLUENCE_MODE";
@@ -31,13 +31,14 @@ export const ALL_TIMEFRAMES: Array<{
   { id: "2m", label: "2m", granularitySec: 120, minutes: 2 },
   { id: "3m", label: "3m", granularitySec: 180, minutes: 3 },
   { id: "5m", label: "5m", granularitySec: 300, minutes: 5 },
+  { id: "15m", label: "15m", granularitySec: 900, minutes: 15 },
   { id: "1h", label: "1h", granularitySec: 3600, minutes: 60 },
 ];
 
 export type StrategyGrade = "S" | "A" | "B" | "C" | "F";
 
 export function gradeStrategy(winRatePct: number, trades: number): StrategyGrade {
-  if (trades < 3) return "C";
+  if (trades < 6) return "C";
   if (winRatePct >= 68) return "S";
   if (winRatePct >= 60) return "A";
   if (winRatePct >= 54.5) return "B";

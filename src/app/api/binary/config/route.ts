@@ -17,7 +17,7 @@ export const dynamic = "force-dynamic";
 const SymbolConfigSchema = z.object({
   symbol: z.string().min(2).max(32),
   label: z.string().optional(),
-  timeframes: z.array(z.enum(["1m", "2m", "3m", "5m", "1h"])),
+  timeframes: z.array(z.enum(["1m", "2m", "3m", "5m", "15m", "1h"])),
   expiryCandlesOverride: z.number().int().min(0).max(15).optional(),
   enabledStrategies: z.array(z.string()),
   strategiesByTimeframe: z.record(z.string(), z.array(z.string())).optional(),
@@ -36,7 +36,7 @@ const ConfigUpdateSchema = z.object({
   autoTradeEnabled: z.boolean().optional(),
   executionMode: z.enum(["OR_MODE", "CONFLUENCE_MODE"]).optional(),
   activeSymbol: z.string().min(2).max(32).optional(),
-  activeTimeframe: z.enum(["1m", "2m", "3m", "5m", "1h"]).optional(),
+  activeTimeframe: z.enum(["1m", "2m", "3m", "5m", "15m", "1h"]).optional(),
   symbolConfigs: z.array(SymbolConfigSchema).max(150).optional(),
   disabledStrategies: z.array(z.string()).optional(),
 
@@ -64,7 +64,8 @@ const ConfigUpdateSchema = z.object({
   autoPruneWindow: z.number().int().min(5).max(100).optional(),
 
   calibrationMinWinRate: z.number().min(45).max(85).optional(),
-  allowedTimeframes: z.array(z.enum(["1m", "2m", "3m", "5m", "1h"])).min(1).optional(),
+  minPayoutPct: z.number().min(50).max(95).optional(),
+  allowedTimeframes: z.array(z.enum(["1m", "2m", "3m", "5m", "15m", "1h"])).min(1).optional(),
   tradeMarketScope: z.enum(["ALL", "FOREX", "OTC", "CRYPTO", "COMMODITIES"]).optional(),
 
   telegramEnabled: z.boolean().optional(),
@@ -261,6 +262,7 @@ export async function POST(req: NextRequest) {
       autoPruneMinWinRate: data.autoPruneMinWinRate ?? current.autoPruneMinWinRate,
       autoPruneWindow: data.autoPruneWindow ?? current.autoPruneWindow,
       calibrationMinWinRate: data.calibrationMinWinRate ?? current.calibrationMinWinRate,
+      minPayoutPct: data.minPayoutPct ?? current.minPayoutPct,
       allowedTimeframes: data.allowedTimeframes ?? current.allowedTimeframes,
       tradeMarketScope: data.tradeMarketScope ?? current.tradeMarketScope,
       telegramEnabled: data.telegramEnabled ?? current.telegramEnabled,

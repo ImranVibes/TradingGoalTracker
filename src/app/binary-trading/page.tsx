@@ -97,6 +97,7 @@ interface BinaryConfigView {
   autoPruneMinWinRate: number;
   autoPruneWindow: number;
   calibrationMinWinRate?: number;
+  minPayoutPct?: number;
   allowedTimeframes?: BinaryTimeframe[];
   tradeMarketScope?: "ALL" | "FOREX" | "OTC" | "CRYPTO" | "COMMODITIES";
   telegramEnabled: boolean;
@@ -198,6 +199,7 @@ export default function BinaryTradingPage() {
   const [tpTypeIn, setTpTypeIn] = useState<"USD" | "PCT">("USD");
   const [tpValIn, setTpValIn] = useState(100);
   const [calMinWinRateIn, setCalMinWinRateIn] = useState(60);
+  const [minPayoutIn, setMinPayoutIn] = useState(80);
   const [allowedTfsIn, setAllowedTfsIn] = useState<BinaryTimeframe[]>(["1m", "2m", "3m", "5m"]);
   const [tradeScopeIn, setTradeScopeIn] = useState<"ALL" | "FOREX" | "OTC" | "CRYPTO" | "COMMODITIES">("ALL");
   const [savingSettings, setSavingSettings] = useState(false);
@@ -258,6 +260,7 @@ export default function BinaryTradingPage() {
             setTpTypeIn(c.dailyTakeProfitType);
             setTpValIn(c.dailyTakeProfitValue);
             setCalMinWinRateIn(c.calibrationMinWinRate ?? 60);
+            setMinPayoutIn(c.minPayoutPct ?? 80);
             setAllowedTfsIn(
               c.allowedTimeframes && c.allowedTimeframes.length > 0
                 ? c.allowedTimeframes
@@ -664,6 +667,7 @@ export default function BinaryTradingPage() {
         dailyTakeProfitType: tpTypeIn,
         dailyTakeProfitValue: Number(tpValIn) || 100,
         calibrationMinWinRate: Math.min(Math.max(Number(calMinWinRateIn) || 60, 45), 85),
+        minPayoutPct: Math.min(Math.max(Number(minPayoutIn) || 80, 50), 95),
         allowedTimeframes: allowedTfsIn.length > 0 ? allowedTfsIn : ["1m", "2m", "3m", "5m"],
         tradeMarketScope: tradeScopeIn,
         telegramEnabled: tgEnabledIn,
@@ -1012,7 +1016,7 @@ export default function BinaryTradingPage() {
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div className="flex items-center gap-2.5 flex-wrap">
                         <div className="flex items-center gap-1 bg-[#07090E] border border-white/10 rounded-xl p-1">
-                          {(["1m", "2m", "3m", "5m", "1h"] as const).map((tf) => (
+                          {(["1m", "2m", "3m", "5m", "15m", "1h"] as const).map((tf) => (
                             <button
                               key={tf}
                               onClick={() => handleFocusChart(config?.activeSymbol || "R_100", tf)}
@@ -1303,8 +1307,8 @@ export default function BinaryTradingPage() {
                         <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                           Trade Timeframes
                         </span>
-                        <div className="flex items-center gap-1">
-                          {(["1m", "2m", "3m", "5m", "1h"] as BinaryTimeframe[]).map((tf) => {
+                        <div className="flex flex-wrap items-center gap-1 justify-end">
+                          {(["1m", "2m", "3m", "5m", "15m", "1h"] as BinaryTimeframe[]).map((tf) => {
                             const active = allowedTfsIn.includes(tf);
                             return (
                               <button
@@ -1360,9 +1364,17 @@ export default function BinaryTradingPage() {
                                 else if (sc.id === "CRYPTO") setMarketCategory("Crypto");
                                 else if (sc.id === "COMMODITIES") setMarketCategory("Commodities");
                                 else setMarketCategory("All");
+                                // Forex requires 15m+ minimum expiry on Deriv; auto-enable 15m if needed
+                                const nextTfs =
+                                  (sc.id === "FOREX" || sc.id === "COMMODITIES") &&
+                                  !allowedTfsIn.includes("15m") &&
+                                  !allowedTfsIn.includes("1h")
+                                    ? ([...allowedTfsIn, "15m"] as BinaryTimeframe[])
+                                    : allowedTfsIn;
+                                if (nextTfs !== allowedTfsIn) setAllowedTfsIn(nextTfs);
                                 void patchConfig(
-                                  { tradeMarketScope: sc.id },
-                                  `Trading Scope: ${sc.label} markets only`
+                                  { tradeMarketScope: sc.id, allowedTimeframes: nextTfs },
+                                  `Trading Scope: ${sc.label} markets${nextTfs !== allowedTfsIn ? " (15m auto-enabled)" : ""}`
                                 );
                               }}
                               className={`px-2 py-0.5 rounded text-[10px] font-bold transition-all ${
@@ -2088,8 +2100,8 @@ export default function BinaryTradingPage() {
                           Bot will only scan &amp; trade these selected timeframes (e.g. select only 1m for 1-minute trades).
                         </div>
                       </div>
-                      <div className="flex items-center gap-1.5">
-                        {(["1m", "2m", "3m", "5m", "1h"] as BinaryTimeframe[]).map((tf) => {
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(["1m", "2m", "3m", "5m", "15m", "1h"] as BinaryTimeframe[]).map((tf) => {
                           const active = allowedTfsIn.includes(tf);
                           return (
                             <button
@@ -2131,6 +2143,24 @@ export default function BinaryTradingPage() {
                         value={calMinWinRateIn}
                         onChangeValue={(v) =>
                           setCalMinWinRateIn(Math.min(Math.max(Math.round(v || 60), 45), 85))
+                        }
+                        className="w-20 bg-[#07090E] border border-white/15 rounded-xl px-3 py-1.5 font-mono text-white text-center"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-3 pt-2 border-t border-white/5">
+                      <div>
+                        <div className="font-semibold text-white">Min Deriv Live Payout (%)</div>
+                        <div className="text-[11px] text-slate-400">
+                          Aborts trade if Deriv live proposal payout drops below this % (protects expectancy).
+                        </div>
+                      </div>
+                      <NumericInput
+                        min={50}
+                        max={95}
+                        allowDecimal={false}
+                        value={minPayoutIn}
+                        onChangeValue={(v) =>
+                          setMinPayoutIn(Math.min(Math.max(Math.round(v || 80), 50), 95))
                         }
                         className="w-20 bg-[#07090E] border border-white/15 rounded-xl px-3 py-1.5 font-mono text-white text-center"
                       />
