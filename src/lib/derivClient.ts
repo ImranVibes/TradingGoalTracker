@@ -107,36 +107,45 @@ function parseDerivDurationToMinutes(raw: string | undefined, roundUp = true): n
 export async function getDerivRiseFallSupport(
   symbol: string
 ): Promise<{ supported: boolean; minMinutes: number; maxMinutes: number }> {
+  // Known Deriv non-Rise/Fall indices (Boom/Crash & Range Break only offer Multipliers/Turbos)
+  if (/^(BOOM|CRASH|RB\d)/i.test(symbol)) {
+    return { supported: false, minMinutes: 0, maxMinutes: 0 };
+  }
+
   const cached = symbolRiseFallSupportCache.get(symbol);
   if (cached && Date.now() - cached.cachedAt < 30 * 60_000) {
     return { supported: cached.supported, minMinutes: cached.minMinutes, maxMinutes: cached.maxMinutes };
   }
-  try {
-    const data = await publicOptionsRpc<any>({ contracts_for: symbol }, 8000);
-    const available: any[] = data?.contracts_for?.available || [];
-    const callPut = available.filter(
-      (c) => (c.contract_type === "CALL" || c.contract_type === "PUT") && c.contract_category === "callput"
-    );
-    if (callPut.length === 0) {
-      const res = { supported: false, minMinutes: 0, maxMinutes: 0, cachedAt: Date.now() };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const data = await publicOptionsRpc<any>({ contracts_for: symbol }, 8000);
+      const available: any[] = data?.contracts_for?.available || [];
+      const callPut = available.filter(
+        (c) => (c.contract_type === "CALL" || c.contract_type === "PUT") && c.contract_category === "callput"
+      );
+      if (callPut.length === 0) {
+        const res = { supported: false, minMinutes: 0, maxMinutes: 0, cachedAt: Date.now() };
+        symbolRiseFallSupportCache.set(symbol, res);
+        return { supported: false, minMinutes: 0, maxMinutes: 0 };
+      }
+      const mins = callPut
+        .map((c) => parseDerivDurationToMinutes(c.min_contract_duration, true))
+        .filter((n): n is number => n !== null && n > 0);
+      const maxs = callPut
+        .map((c) => parseDerivDurationToMinutes(c.max_contract_duration, false))
+        .filter((n): n is number => n !== null && n > 0);
+      const minMinutes = mins.length > 0 ? Math.min(...mins) : 1;
+      const maxMinutes = maxs.length > 0 ? Math.max(...maxs) : 1440;
+      symbolMinDurationCache.set(symbol, minMinutes);
+      const res = { supported: true, minMinutes, maxMinutes, cachedAt: Date.now() };
       symbolRiseFallSupportCache.set(symbol, res);
-      return { supported: false, minMinutes: 0, maxMinutes: 0 };
+      return { supported: true, minMinutes, maxMinutes };
+    } catch {
+      if (attempt === 0) continue;
     }
-    const mins = callPut
-      .map((c) => parseDerivDurationToMinutes(c.min_contract_duration, true))
-      .filter((n): n is number => n !== null && n > 0);
-    const maxs = callPut
-      .map((c) => parseDerivDurationToMinutes(c.max_contract_duration, false))
-      .filter((n): n is number => n !== null && n > 0);
-    const minMinutes = mins.length > 0 ? Math.min(...mins) : 1;
-    const maxMinutes = maxs.length > 0 ? Math.max(...maxs) : 1440;
-    symbolMinDurationCache.set(symbol, minMinutes);
-    const res = { supported: true, minMinutes, maxMinutes, cachedAt: Date.now() };
-    symbolRiseFallSupportCache.set(symbol, res);
-    return { supported: true, minMinutes, maxMinutes };
-  } catch {
-    return { supported: true, minMinutes: symbolMinDurationCache.get(symbol) ?? 1, maxMinutes: 1440 };
   }
+  const fallbackMin = /^(frx|WLD)/i.test(symbol) ? 15 : 1;
+  return { supported: true, minMinutes: symbolMinDurationCache.get(symbol) ?? fallbackMin, maxMinutes: 1440 };
 }
 
 export interface DerivContractStatus {

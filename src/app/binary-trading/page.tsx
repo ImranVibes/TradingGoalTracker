@@ -463,7 +463,7 @@ export default function BinaryTradingPage() {
       return;
     }
     const toAdd = candidates
-      .filter((c) => !activeSet.has(c.symbol) && !/^(BOOM|CRASH)/i.test(c.symbol))
+      .filter((c) => !activeSet.has(c.symbol) && !/^(BOOM|CRASH|RB\d)/i.test(c.symbol))
       .slice(0, Math.min(20, availableSlots));
     if (toAdd.length === 0) {
       showToast("success", "All filtered Rise/Fall markets are already active");

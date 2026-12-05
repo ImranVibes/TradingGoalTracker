@@ -66,7 +66,7 @@ export async function POST(req: NextRequest) {
       const nextConfigs = [...config.symbolConfigs];
 
       for (const m of allActive) {
-        if (/^(BOOM|CRASH)/i.test(m.symbol)) continue; // Boom/Crash has no Rise/Fall binary contracts
+        if (/^(BOOM|CRASH|RB\d)/i.test(m.symbol)) continue; // No Rise/Fall binary contracts on Boom/Crash/RangeBreak
         if (!existingMap.has(m.symbol) && nextConfigs.length < 150) {
           nextConfigs.push({
             symbol: m.symbol,
@@ -85,7 +85,7 @@ export async function POST(req: NextRequest) {
       ? requestedSymbols.slice(0, 100)
       : config.symbolConfigs
           .map((s) => s.symbol)
-          .filter((sym) => !/^(BOOM|CRASH)/i.test(sym))
+          .filter((sym) => !/^(BOOM|CRASH|RB\d)/i.test(sym))
           .slice(0, 100);
 
     const results = [];

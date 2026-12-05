@@ -501,8 +501,10 @@ export async function executeBinaryTradeNow(params: {
       const errMsg = err?.message || "Unknown error";
       const lower = errMsg.toLowerCase();
       if (lower.includes("duration") || lower.includes("closed") || lower.includes("not offered")) {
-        // Cool down symbol for 5 minutes to prevent repeated order & Telegram spam
-        state.lastTradeTimeBySymbol[params.symbol] = Date.now() + 5 * 60_000;
+        // Pause incompatible/closed symbol for 2 hours so it stops firing & spamming alerts
+        state.symbolPausedUntil = state.symbolPausedUntil || {};
+        state.symbolPausedUntil[params.symbol] = Date.now() + 2 * 60 * 60_000;
+        state.lastTradeTimeBySymbol[params.symbol] = Date.now() + 2 * 60 * 60_000;
       }
       appendLog(state, "ERROR", `Deriv order failed (${params.symbol}): ${errMsg}`);
       await saveBinaryEngineState(state);
@@ -887,7 +889,7 @@ export async function runBinaryEngineCycle(
     const nowMs = Date.now();
     const allowedTfSet = new Set<BinaryTimeframe>(config.allowedTimeframes || ["1m", "2m", "3m", "5m"]);
     for (const sc of config.symbolConfigs) {
-      if (/^(BOOM|CRASH)/i.test(sc.symbol)) continue;
+      if (/^(BOOM|CRASH|RB\d)/i.test(sc.symbol)) continue;
       // Skip symbols temporarily paused due to live loss streak (unless user is viewing it)
       if ((state.symbolPausedUntil?.[sc.symbol] || 0) > nowMs && sc.symbol !== activeSym) continue;
       for (const tf of sc.timeframes) {
