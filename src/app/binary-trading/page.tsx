@@ -2315,7 +2315,7 @@ export default function BinaryTradingPage() {
                           <th className="pb-2.5">Side</th>
                           <th className="pb-2.5">Entry → Exit</th>
                           <th className="pb-2.5">Actual Stake / PnL</th>
-                          <th className="pb-2.5 text-amber-300">With MTG (Step · Stake · PnL)</th>
+                          <th className="pb-2.5 text-amber-300">MTG Recovery (Max S1–S3 on Loss)</th>
                           <th className="pb-2.5">Strategy</th>
                         </tr>
                       </thead>
@@ -2386,18 +2386,47 @@ export default function BinaryTradingPage() {
                                 </span>
                               </td>
                               <td className="py-2.5">
-                                {sim && (
+                                {t.result !== "LOSS" ? (
+                                  <span className="text-[11px] text-slate-500 font-mono">
+                                    — ({t.result === "WIN" ? "Direct Win" : "Tie"})
+                                  </span>
+                                ) : t.mtgRecovery?.status === "S1_WIN" ||
+                                  t.mtgRecovery?.status === "S2_WIN" ||
+                                  t.mtgRecovery?.status === "S3_WIN" ? (
                                   <span className="inline-flex items-center gap-1.5">
-                                    <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[10px]">
-                                      S{sim.mtgStep}
+                                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-[#10B981] text-[10px] font-bold">
+                                      S{t.mtgRecovery.step} WIN
                                     </span>
-                                    <span className="text-slate-300">${sim.mtgStakeUsd.toFixed(2)}</span>
+                                    <span className="text-slate-300">
+                                      Need ${t.mtgRecovery.stepStakeUsd.toFixed(2)}
+                                    </span>
                                     <span
                                       className={`font-bold ${
-                                        sim.mtgNetPnlUsd >= 0 ? "text-[#10B981]" : "text-[#EF4444]"
+                                        t.mtgRecovery.netAfterRecoveryUsd >= 0
+                                          ? "text-[#10B981]"
+                                          : "text-[#EF4444]"
                                       }`}
                                     >
-                                      ({sim.mtgNetPnlUsd >= 0 ? "+" : ""}${sim.mtgNetPnlUsd.toFixed(2)})
+                                      ({t.mtgRecovery.netAfterRecoveryUsd >= 0 ? "+" : ""}$
+                                      {t.mtgRecovery.netAfterRecoveryUsd.toFixed(2)})
+                                    </span>
+                                  </span>
+                                ) : t.mtgRecovery?.status === "FAILED" ? (
+                                  <span className="inline-flex items-center gap-1.5">
+                                    <span className="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/35 text-[#EF4444] text-[10px] font-bold">
+                                      S1–S3 FAILED
+                                    </span>
+                                    <span className="text-slate-400">
+                                      Risked ${t.mtgRecovery.totalMtgStakeUsd.toFixed(2)}
+                                    </span>
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1.5">
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[10px] font-bold">
+                                      Analyzing S1–S3...
+                                    </span>
+                                    <span className="text-slate-400 text-[10px]">
+                                      S1: ${(t.stakeUsd * whatIfMult).toFixed(2)}
                                     </span>
                                   </span>
                                 )}

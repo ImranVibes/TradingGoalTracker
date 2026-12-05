@@ -20,6 +20,15 @@ export interface BinaryOpenContract {
   reasons: string[];
 }
 
+export interface BinaryMtgRecoveryInfo {
+  status: "S1_WIN" | "S2_WIN" | "S3_WIN" | "FAILED" | "PENDING";
+  step: 1 | 2 | 3;
+  stepStakeUsd: number;
+  totalMtgStakeUsd: number;
+  netAfterRecoveryUsd: number;
+  checkedUpToMs: number;
+}
+
 export interface BinaryClosedTrade {
   id: string;
   accountMode: BinaryAccountProfile;
@@ -40,6 +49,7 @@ export interface BinaryClosedTrade {
   strategy: string;
   confidence: number;
   reasons: string[];
+  mtgRecovery?: BinaryMtgRecoveryInfo;
 }
 
 export interface LocalBinaryDemoState {
@@ -413,5 +423,76 @@ export function simulateWhatIfMartingale(
     peakMtgStake: Number(peakMtgStake.toFixed(2)),
     maxStepReached,
     byTradeId,
+  };
+}
+
+/**
+ * Analyzes up to `maxSteps` (default 3: S1, S2, S3) subsequent recovery windows
+ * after a LOSING trade's expiryTime to determine which Martingale step would have
+ * recovered the loss and how much stake was required.
+ */
+export function analyzeLossMartingaleRecovery(
+  trade: BinaryClosedTrade,
+  candles: Array<{ time: number; open: number; close: number }>,
+  multiplier = 2.1,
+  maxSteps = 3
+): BinaryMtgRecoveryInfo {
+  const stepMs = Math.max(1, trade.durationMinutes || 1) * 60_000;
+  const payoutRatio = (trade.payoutPct || 85) / 100;
+  let cumulativeLoss = -Math.abs(trade.netPnlUsd || trade.stakeUsd);
+  let totalMtgStake = 0;
+
+  for (let step = 1; step <= maxSteps; step++) {
+    const stepStartMs = trade.expiryTime + (step - 1) * stepMs;
+    const stepEndMs = stepStartMs + stepMs;
+    const stepStake = Number((trade.stakeUsd * Math.pow(multiplier, step)).toFixed(2));
+    totalMtgStake = Number((totalMtgStake + stepStake).toFixed(2));
+
+    // Find entry candle (at/right after stepStartMs) and exit candle (covering stepEndMs)
+    const entryCandle = candles.find((c) => c.time * 1000 >= stepStartMs - 60_000);
+    const exitCandle = [...candles]
+      .reverse()
+      .find((c) => c.time * 1000 <= stepEndMs && c.time * 1000 >= stepEndMs - 120_000);
+
+    const lastCandleMs = candles.length > 0 ? candles[candles.length - 1].time * 1000 : 0;
+    if (!entryCandle || !exitCandle || lastCandleMs < stepEndMs - 60_000) {
+      return {
+        status: "PENDING",
+        step: step as 1 | 2 | 3,
+        stepStakeUsd: stepStake,
+        totalMtgStakeUsd: totalMtgStake,
+        netAfterRecoveryUsd: Number(cumulativeLoss.toFixed(2)),
+        checkedUpToMs: lastCandleMs,
+      };
+    }
+
+    const entryPrice = entryCandle.open;
+    const exitPrice = exitCandle.close;
+    const won =
+      trade.direction === "CALL" ? exitPrice > entryPrice : exitPrice < entryPrice;
+
+    if (won) {
+      const winProfit = stepStake * payoutRatio;
+      const netRecovered = Number((cumulativeLoss + winProfit).toFixed(2));
+      return {
+        status: step === 1 ? "S1_WIN" : step === 2 ? "S2_WIN" : "S3_WIN",
+        step: step as 1 | 2 | 3,
+        stepStakeUsd: stepStake,
+        totalMtgStakeUsd: totalMtgStake,
+        netAfterRecoveryUsd: netRecovered,
+        checkedUpToMs: stepEndMs,
+      };
+    }
+
+    cumulativeLoss -= stepStake;
+  }
+
+  return {
+    status: "FAILED",
+    step: 3,
+    stepStakeUsd: Number((trade.stakeUsd * Math.pow(multiplier, 3)).toFixed(2)),
+    totalMtgStakeUsd: totalMtgStake,
+    netAfterRecoveryUsd: Number(cumulativeLoss.toFixed(2)),
+    checkedUpToMs: trade.expiryTime + maxSteps * stepMs,
   };
 }

@@ -326,7 +326,11 @@ async function getDerivOtpWsUrl(
   appId: string | undefined,
   apiToken: string,
   accountTypeHint?: "demo" | "real"
-): Promise<{ wsUrl: string; account: DerivAccountInfo }> {
+): Promise<{
+  wsUrl: string;
+  account: DerivAccountInfo;
+  otpDebug: { keys: string[]; dataKeys: string[]; usedDirectUrl: boolean; otpLen: number };
+}> {
   const safeAppId = sanitizeAppId(appId);
   const headers = {
     Authorization: `Bearer ${apiToken.trim()}`,
@@ -405,6 +409,12 @@ async function getDerivOtpWsUrl(
       currency: String(chosen.currency || "USD"),
       isVirtual,
     },
+    otpDebug: {
+      keys: Object.keys(otpJson || {}),
+      dataKeys: otpJson?.data && typeof otpJson.data === "object" ? Object.keys(otpJson.data) : [],
+      usedDirectUrl: Boolean(directWsUrl),
+      otpLen: String(otp || "").length,
+    },
   };
 }
 
@@ -418,7 +428,10 @@ async function derivAuthRpc<T = any>(
   const url = overrideWsUrl || `${DERIV_WS_BASE}?app_id=${encodeURIComponent(safeAppId)}`;
 
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(url, { perMessageDeflate: false });
+    const ws = new WebSocket(url, {
+      perMessageDeflate: false,
+      headers: { "Deriv-App-ID": safeAppId },
+    });
     const results: T[] = new Array(requests.length);
     let currentIndex = 0;
     let settled = false;
@@ -644,10 +657,12 @@ export async function buyDerivContract(
   const executeSingleOrderAttempt = async (orderDuration: number) => {
     let overrideUrl: string | undefined;
     let otpAccount: DerivAccountInfo | null = null;
+    let otpDebugInfo: { keys: string[]; dataKeys: string[]; usedDirectUrl: boolean; otpLen: number } | null = null;
     if (token.startsWith("pat_")) {
       const otpRes = await getDerivOtpWsUrl(appId, token, params.accountTypeHint);
       overrideUrl = otpRes.wsUrl;
       otpAccount = otpRes.account;
+      otpDebugInfo = otpRes.otpDebug;
     }
 
     const proposalReq: Record<string, any> = {
@@ -663,9 +678,13 @@ export async function buyDerivContract(
 
     // Run authorize (if legacy), proposal, and buy on ONE single WebSocket connection
     // so single-use OTP URLs are never consumed before the buy step.
-    const wsUrl = overrideUrl || `${DERIV_WS_BASE}?app_id=${encodeURIComponent(sanitizeAppId(appId))}`;
+    const safeAppId = sanitizeAppId(appId);
+    const wsUrl = overrideUrl || `${DERIV_WS_BASE}?app_id=${encodeURIComponent(safeAppId)}`;
     return new Promise<{ auth: any; proposal: any; b: any }>((resolve, reject) => {
-      const ws = new WebSocket(wsUrl, { perMessageDeflate: false });
+      const ws = new WebSocket(wsUrl, {
+        perMessageDeflate: false,
+        headers: { "Deriv-App-ID": safeAppId },
+      });
       let settled = false;
       let step: "AUTH" | "PROPOSAL" | "BUY" = overrideUrl ? "PROPOSAL" : "AUTH";
       let authData: any = otpAccount;
@@ -742,9 +761,12 @@ export async function buyDerivContract(
               return "deriv-ws";
             }
           })();
+          const dbgStr = otpDebugInfo
+            ? ` otpKeys=[${otpDebugInfo.keys.join(",")}] dataKeys=[${otpDebugInfo.dataKeys.join(",")}] direct=${otpDebugInfo.usedDirectUrl} otpLen=${otpDebugInfo.otpLen}`
+            : "";
           finish(
             new Error(
-              `WS HTTP ${res.statusCode} (${res.statusMessage || "Error"}) at ${safeHost} [acct=${otpAccount?.loginid || "legacy"}, sym=${params.symbol}, dur=${orderDuration}m]: ${rawBody || "(empty body)"}`
+              `WS HTTP ${res.statusCode} (${res.statusMessage || "Error"}) at ${safeHost} [acct=${otpAccount?.loginid || "legacy"}, sym=${params.symbol}, dur=${orderDuration}m${dbgStr}]: ${rawBody || "(empty body)"}`
             )
           );
         });

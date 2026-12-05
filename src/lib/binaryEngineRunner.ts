@@ -27,6 +27,7 @@ import {
   notifyBinaryError,
 } from "./binaryTelegram";
 import {
+  analyzeLossMartingaleRecovery,
   BinaryAccountProfile,
   BinaryClosedTrade,
   BinaryOpenContract,
@@ -836,6 +837,28 @@ export async function runBinaryEngineCycle(
         : config.accountMode === "DERIV_REAL"
         ? state.derivRealClosedTrades
         : localAcc.closedTrades;
+
+    // Analyze S1-S3 Martingale recovery ONLY for recent LOSING trades once post-expiry candles form
+    let updatedLocalRecovery = false;
+    for (const ct of activeClosed.slice(0, 25)) {
+      if (ct.result !== "LOSS") continue;
+      if (ct.mtgRecovery && ct.mtgRecovery.status !== "PENDING") continue;
+      const cKey = `${ct.symbol}:${ct.timeframe || "1m"}`;
+      const recoveryCandles =
+        state.lastCandlesByKey[cKey] || state.lastCandlesByKey[`${ct.symbol}:1m`] || [];
+      if (recoveryCandles.length > 0) {
+        ct.mtgRecovery = analyzeLossMartingaleRecovery(
+          ct,
+          recoveryCandles,
+          config.martingaleMultiplier,
+          3
+        );
+        if (config.accountMode === "LOCAL") updatedLocalRecovery = true;
+      }
+    }
+    if (updatedLocalRecovery) {
+      await saveLocalBinaryDemoAccount(localAcc);
+    }
 
     if (config.autoPruneEnabled) {
       for (const sId of ALL_STRAT_IDS) {
