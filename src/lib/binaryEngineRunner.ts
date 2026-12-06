@@ -1655,6 +1655,15 @@ export function getActiveAccountView(
 export function startBinaryBackgroundWorker(): void {
   if (g.__binaryBgWorkerStarted) return;
   g.__binaryBgWorkerStarted = true;
+  // Clear any transient/false-positive symbol pauses from previous boot
+  void getBinaryEngineState()
+    .then(async (st) => {
+      if (st.symbolPausedUntil && Object.keys(st.symbolPausedUntil).length > 0) {
+        st.symbolPausedUntil = {};
+        await saveBinaryEngineState(st);
+      }
+    })
+    .catch(() => {});
   g.__binaryBgWorkerStats = {
     running: true,
     startedAt: Date.now(),

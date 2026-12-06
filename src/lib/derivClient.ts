@@ -135,7 +135,7 @@ export async function getDerivRiseFallSupport(
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const data = await publicOptionsRpc<any>(
-        { contracts_for: symbol, currency: "USD", product_type: "basic" },
+        { contracts_for: symbol },
         8000
       );
       const available: any[] = data?.contracts_for?.available || [];
