@@ -438,8 +438,8 @@ export function analyzeBinarySignal(
       recent5.reduce((s, c) => s + Math.max(c.high - c.low, 0), 0) / recent5.length;
     const avg50Range =
       base50.reduce((s, c) => s + Math.max(c.high - c.low, 0), 0) / base50.length;
-    if (avg50Range > 0 && avg5Range < avg50Range * 0.35) {
-      return emptyResult("Dead volatility / flat compression (<35% of 50-bar range) — skipped");
+    if (avg50Range > 0 && avg5Range < avg50Range * 0.15) {
+      return emptyResult("Dead volatility / flatline (<15% of 50-bar range) — skipped");
     }
   }
 
@@ -1147,7 +1147,7 @@ export function analyzeBinarySignal(
   const combinedConfidence = Math.min(98, lead.confidence + (sideVotes.length - 1) * 6);
 
   if (execMode === "CONFLUENCE_MODE") {
-    const ultraExtremeThreshold = Math.max(minConfidence + 12, 92);
+    const ultraExtremeThreshold = Math.max(minConfidence + 6, 82);
     const passesConfluence = sideVotes.length >= 2 || combinedConfidence >= ultraExtremeThreshold;
     if (!passesConfluence) {
       return {

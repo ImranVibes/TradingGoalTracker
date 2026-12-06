@@ -238,6 +238,7 @@ const g = globalThis as unknown as {
   __binaryCycleInFlight?: Promise<any> | null;
   __binaryBgWorkerStarted?: boolean;
   __lastAutoCalibrateAt?: number;
+  __lastScannerHeartbeatAt?: number;
   __autoCalibrateInFlight?: boolean;
   __activeChartCandlesCache?: Map<string, DerivCandle[]>;
   __binaryBgWorkerStats?: {
@@ -1586,6 +1587,15 @@ export async function runBinaryEngineCycle(
             candles: activeCandles.length > 0 ? activeCandles : state.lastCandlesByKey[activeKey] || [],
             radar,
           };
+        } else if (Date.now() - (g.__lastScannerHeartbeatAt || 0) >= 5 * 60_000) {
+          g.__lastScannerHeartbeatAt = Date.now();
+          const nonNeutral = radar.filter((o) => o.direction !== "NEUTRAL");
+          const aboveConf = nonNeutral.filter((o) => o.confidence >= config.minConfidence);
+          appendLog(
+            state,
+            "INFO",
+            `Scanner heartbeat: ${chartTargets.length} charts scanned (scope=${effectiveScope}, mode=${config.executionMode}, minConf=${config.minConfidence}%), ${nonNeutral.length} signals (${aboveConf.length} >= minConf), open=${openList.length}/${config.maxConcurrentTrades}`
+          );
         }
       }
     }

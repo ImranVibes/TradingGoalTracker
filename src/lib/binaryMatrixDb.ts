@@ -121,7 +121,7 @@ export async function calibrateSymbolMatrix(
       martingaleMaxSteps: 3,
       maxSingleStakeUsd: 25,
       executionMode: "OR_MODE",
-      minConfidence: 74,
+      minConfidence: 68,
       enabledStrategies: allStratIds,
     });
 
@@ -145,7 +145,7 @@ export async function calibrateSymbolMatrix(
         martingaleMaxSteps: 3,
         maxSingleStakeUsd: 25,
         executionMode: "OR_MODE",
-        minConfidence: 74,
+        minConfidence: 68,
         enabledStrategies: allStratIds,
       });
       for (const s of oosRes.strategyStats) {
@@ -153,11 +153,11 @@ export async function calibrateSymbolMatrix(
       }
     }
 
-    const minOosWr = Math.max(55, minWinRateToEnable - 8);
+    const minOosWr = Math.max(50, minWinRateToEnable - 12);
     const cells: MatrixStrategyCell[] = res.strategyStats.map((s) => {
       const oos = oosWinMap.get(s.strategyId);
-      // If recent out-of-sample has >= 3 trades and collapsed below threshold, penalize winRatePct slightly
-      const oosPassed = !oos || oos.trades < 3 || oos.wr >= minOosWr;
+      // Only penalize if recent out-of-sample has >= 5 trades and collapsed badly (< minOosWr)
+      const oosPassed = !oos || oos.trades < 5 || oos.wr >= minOosWr;
       const effectiveWr = oosPassed ? s.winRatePct : Math.min(s.winRatePct, minWinRateToEnable - 5);
       return {
         strategyId: s.strategyId,
@@ -193,8 +193,8 @@ export async function calibrateSymbolMatrix(
     runEval(candles15m, "15m", 1, 15);
   }
 
-  const MIN_SAMPLE_TRADES = 8;
-  const MIN_PROFIT_FACTOR = 1.4;
+  const MIN_SAMPLE_TRADES = 5;
+  const MIN_PROFIT_FACTOR = 1.15;
 
   // Find best expiry (highest average win-rate of statistically qualified strategies)
   let bestRow = expiries[0];
@@ -308,8 +308,17 @@ export async function applyMatrixToBotConfig(
     const rec = store.markets[sc.symbol];
     if (!rec) return sc;
     updatedCount += 1;
-    // Filter recommended timeframes by user's allowedTimeframes; if empty, scanner skips weak chart
+    // Filter recommended timeframes by user's allowedTimeframes; if empty, preserve existing if needed
     const filteredTfs = (rec.recommendedTimeframes || []).filter((tf) => allowedTfs.has(tf));
+    if (filteredTfs.length === 0 && (rec.recommendedStrategies || []).length === 0) {
+      return {
+        ...sc,
+        timeframes: [],
+        expiryCandlesOverride: 0,
+        enabledStrategies: [],
+        strategiesByTimeframe: {},
+      };
+    }
     return {
       ...sc,
       timeframes: filteredTfs,
@@ -319,8 +328,16 @@ export async function applyMatrixToBotConfig(
     };
   });
 
-  if (updatedCount > 0) {
+  const activeAfterCount = nextConfigs.filter(
+    (sc) =>
+      sc.timeframes.length > 0 &&
+      (sc.enabledStrategies.length > 0 ||
+        Object.values(sc.strategiesByTimeframe || {}).some((arr) => (arr || []).length > 0))
+  ).length;
+
+  // Safety guard: never wipe the bot down to 0 active charts!
+  if (updatedCount > 0 && activeAfterCount > 0) {
     await saveBinaryBotConfig({ symbolConfigs: nextConfigs });
   }
-  return { updatedCount };
+  return { updatedCount: activeAfterCount > 0 ? updatedCount : 0 };
 }
