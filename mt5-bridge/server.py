@@ -346,11 +346,14 @@ def prewarm_mql5_library(term_dir: str):
             continue
     # The terminal decides to rebuild when its recorded build stamp differs from the ex5 stamps.
     # Touch every compiled artifact so the comparison finds nothing stale.
+    # Stamp them slightly ahead of the sources: os.utime with no argument keeps the old mtime on
+    # some Wine/NTFS pairings, and an unchanged stamp still reads as "stale, rebuild me".
+    stamp = time.time() + 5
     for root, _dirs, files in os.walk(os.path.join(term_dir, "MQL5")):
         for name in files:
             if name.endswith(".ex5"):
                 try:
-                    os.utime(os.path.join(root, name))
+                    os.utime(os.path.join(root, name), (stamp, stamp))
                 except OSError:
                     pass
     subprocess.run(["chown", "-R", "abc:abc", term_dir], check=False)
@@ -499,15 +502,28 @@ def debug_info():
     }
 
 
+_CONNECT_LOCK = threading.Lock()
+
+
 @app.post("/connect")
 def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)):
+    # Serialise logins. Two overlapping /connect calls used to kill and relaunch the terminal
+    # under each other, cancelling the EA init that the first call was still waiting on.
+    grabbed = _CONNECT_LOCK.acquire(timeout=CONNECT_WAIT_SEC + 30)
     try:
-        return _connect(req, authorization)
-    except HTTPException:
-        raise
-    except Exception as exc:  # never surface a bare 500 to the app
-        import traceback
-        raise HTTPException(status_code=500, detail=f"MT5 connect crashed: {type(exc).__name__}: {exc} | {traceback.format_exc()[-900:]}")
+        try:
+            return _connect(req, authorization)
+        except HTTPException:
+            raise
+        except Exception as exc:  # never surface a bare 500 to the app
+            import traceback
+            raise HTTPException(
+                status_code=500,
+                detail=f"MT5 connect crashed: {type(exc).__name__}: {exc} | {traceback.format_exc()[-900:]}",
+            )
+    finally:
+        if grabbed:
+            _CONNECT_LOCK.release()
 
 
 def _connect(req: ConnectReq, authorization: Optional[str]):
