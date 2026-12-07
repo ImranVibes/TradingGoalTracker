@@ -50,7 +50,27 @@ export interface Mt5GoldSnapshot {
 
 export async function getGoldMt5Config(): Promise<StoredGoldMt5Config | null> {
   const raw = await getSettingValue(MT5_CONFIG_KEY);
-  if (!raw) return null;
+  if (!raw) {
+    // A redeploy replaces the container filesystem, so a saved account would silently vanish
+    // and the bot would report "MT5 terminal not connected" until someone re-entered it.
+    // Seed from the deployment environment once, then persist it like any other saved account.
+    const envLogin = (process.env.MT5_ACC_LOGIN || "").trim();
+    const envPassword = (process.env.MT5_ACC_PASSWORD || "").trim();
+    const envServer = (process.env.MT5_ACC_SERVER || "").trim();
+    if (!envLogin || !envPassword || !envServer) return null;
+    const seeded: StoredGoldMt5Config = {
+      enabled: true,
+      isDemo: !/real|live/i.test(envServer),
+      label: (process.env.MT5_ACC_LABEL || `${envServer} • ${envLogin}`).slice(0, 40),
+      login: envLogin,
+      encryptedPassword: encryptSecret(envPassword),
+      server: envServer,
+      symbol: (process.env.MT5_ACC_SYMBOL || "").trim() || undefined,
+      maxMarginUsagePct: Number(process.env.MT5_ACC_MAX_MARGIN_PCT || 35),
+    };
+    await setSettingValue(MT5_CONFIG_KEY, JSON.stringify(seeded));
+    return seeded;
+  }
   try {
     return JSON.parse(raw) as StoredGoldMt5Config;
   } catch {
