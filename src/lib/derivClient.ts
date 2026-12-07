@@ -407,16 +407,18 @@ async function getPublicOptionsSocket(): Promise<WebSocket> {
       } catch {}
     });
 
+    // Only the socket currently held by the pool may tear it down: a replaced socket fires its
+    // close event later, and tearing the pool down then would kill the healthy replacement.
     ws.on("error", (err) => {
       clearTimeout(connTimer);
       const msg = err?.message || "Deriv public WebSocket error";
-      cleanupPublicPool(msg);
+      if (poolState.ws === ws) cleanupPublicPool(msg);
       reject(new Error(msg));
     });
 
     ws.on("close", () => {
       clearTimeout(connTimer);
-      cleanupPublicPool("Deriv public WebSocket closed");
+      if (poolState.ws === ws) cleanupPublicPool("Deriv public WebSocket closed");
     });
   });
 
