@@ -305,6 +305,12 @@ def find_terminal_dir(server_name: str) -> str:
     """
     terminals = discover_terminals()
     if not terminals:
+        # Nothing installed yet. A fresh container (or a rebuilt image) has no Wine drive C, so
+        # install the broker terminal here instead of refusing -- otherwise the very first login
+        # after a deploy always fails and the app shows "MT5 terminal not connected".
+        if install_for_broker(server_name):
+            terminals = discover_terminals()
+    if not terminals:
         raise HTTPException(status_code=503, detail="MT5 terminal64.exe not installed yet")
 
     for path in terminals:
