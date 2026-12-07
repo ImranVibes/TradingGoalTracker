@@ -1228,32 +1228,40 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                   Next Upcoming News (One by One)
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-                  {upcomingQueue.map((ev, idx) => (
+                  {upcomingQueue.map((ev, idx) => {
+                    const isPast = ev.minutesUntil < 0;
+                    return (
                     <div
                       key={`next_${ev.id}`}
                       className={`p-2.5 rounded-xl border space-y-1 ${
-                        idx === 0
+                        isPast
+                          ? "bg-slate-900/40 border-slate-800/60 opacity-45"
+                          : idx === 0
                           ? "bg-amber-500/10 border-amber-500/40"
                           : "bg-slate-900/60 border-slate-800"
                       }`}
                     >
                       <div className="flex items-center justify-between gap-1 font-mono text-[10px]">
-                        <span className={idx === 0 ? "text-amber-300 font-bold" : "text-slate-400"}>
-                          #{idx + 1} {idx === 0 ? "NEXT" : "UPCOMING"}
+                        <span className={isPast ? "text-slate-500 font-bold" : idx === 0 ? "text-amber-300 font-bold" : "text-slate-400"}>
+                          #{idx + 1} {isPast ? "RELEASED" : idx === 0 ? "NEXT" : "UPCOMING"}
                         </span>
-                        <span className={ev.minutesUntil <= 15 ? "text-rose-300 font-bold" : "text-sky-300 font-semibold"}>
+                        <span className={isPast ? "text-slate-500" : ev.minutesUntil <= 15 ? "text-rose-300 font-bold" : "text-sky-300 font-semibold"}>
                           {fmtCountdown(ev.minutesUntil)}
                         </span>
                       </div>
-                      <div className="text-white font-semibold truncate" title={ev.title}>
+                      <div
+                        className={`font-semibold truncate ${isPast ? "text-slate-500 line-through decoration-slate-600" : "text-white"}`}
+                        title={ev.title}
+                      >
                         [{ev.country}] {ev.title}
                       </div>
-                      <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
+                      <div className={`flex items-center justify-between text-[10px] font-mono ${isPast ? "text-slate-600" : "text-slate-400"}`}>
                         <span>{ev.impact}</span>
                         <span>{ev.bdtTime}</span>
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -1275,12 +1283,21 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                     </tr>
                   </thead>
                   <tbody>
-                    {sortedEvents.slice(0, 25).map((ev) => (
-                      <tr key={ev.id} className="border-b border-slate-800/50">
+                    {sortedEvents.slice(0, 25).map((ev) => {
+                      // An event whose countdown already ran past its release time has happened:
+                      // it stays listed for context, but reads as history instead of a live risk.
+                      const isPast = ev.minutesUntil < 0;
+                      return (
+                      <tr
+                        key={ev.id}
+                        className={`border-b border-slate-800/50 ${isPast ? "opacity-45" : ""}`}
+                      >
                         <td className="py-2 pr-3">
                           <span
                             className={`px-2 py-0.5 rounded text-[11px] font-mono font-bold ${
-                              ev.impact === "VERY_HIGH"
+                              isPast
+                                ? "bg-slate-800/60 text-slate-500"
+                                : ev.impact === "VERY_HIGH"
                                 ? "bg-rose-500/20 text-rose-300"
                                 : ev.impact === "HIGH"
                                 ? "bg-orange-500/20 text-orange-300"
@@ -1292,16 +1309,41 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                             {ev.impact}
                           </span>
                         </td>
-                        <td className="py-2 pr-3 font-mono font-semibold text-slate-300">{ev.country}</td>
-                        <td className="py-2 pr-3 text-white font-medium">{ev.title}</td>
-                        <td className="py-2 pr-3 font-mono text-sky-300">{ev.bdtTime}</td>
-                        <td className="py-2 pr-3 font-mono text-slate-300">{ev.forecast}</td>
-                        <td className="py-2 pr-3 font-mono text-slate-400">{ev.previous}</td>
-                        <td className="py-2 text-right font-mono text-slate-300">
-                          {fmtCountdown(ev.minutesUntil)}
+                        <td className={`py-2 pr-3 font-mono font-semibold ${isPast ? "text-slate-500" : "text-slate-300"}`}>
+                          {ev.country}
+                        </td>
+                        <td
+                          className={`py-2 pr-3 font-medium ${isPast ? "text-slate-500 line-through decoration-slate-600" : "text-white"}`}
+                          title={isPast ? "Already released" : undefined}
+                        >
+                          {ev.title}
+                        </td>
+                        <td className={`py-2 pr-3 font-mono ${isPast ? "text-slate-600" : "text-sky-300"}`}>
+                          {ev.bdtTime}
+                        </td>
+                        <td className={`py-2 pr-3 font-mono ${isPast ? "text-slate-500" : "text-slate-300"}`}>
+                          {ev.forecast}
+                        </td>
+                        <td className={`py-2 pr-3 font-mono ${isPast ? "text-slate-600" : "text-slate-400"}`}>
+                          {ev.previous}
+                        </td>
+                        <td
+                          className={`py-2 text-right font-mono ${isPast ? "text-slate-500" : "text-slate-300"}`}
+                        >
+                          {isPast ? (
+                            <span className="inline-flex items-center gap-1.5">
+                              <span className="px-1.5 py-0.5 rounded bg-slate-800/70 text-[9px] font-bold tracking-wider text-slate-400">
+                                PAST
+                              </span>
+                              <span>{fmtCountdown(ev.minutesUntil)}</span>
+                            </span>
+                          ) : (
+                            fmtCountdown(ev.minutesUntil)
+                          )}
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

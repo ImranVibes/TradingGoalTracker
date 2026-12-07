@@ -7,7 +7,14 @@ import WebSocket from "ws";
 export const DEFAULT_DERIV_APP_ID = "1089";
 export const DERIV_OPTIONS_REST_BASE = "https://api.derivws.com/trading/v1/options";
 export const DERIV_OPTIONS_PUBLIC_WS = "wss://api.derivws.com/trading/v1/options/ws/public";
-export const DERIV_WS_BASE = "wss://ws.derivws.com/websockets/v3";
+/**
+ * Path prefix of Deriv's authenticated Options socket (the URL returned by the /otp endpoint).
+ *
+ * The legacy API (wss://ws.derivws.com/websockets/v3) is gone: that host now answers every
+ * upgrade request with a Cloudflare 520 ("<none>"), so it can no longer be used as a fallback
+ * or for legacy non-pat_ tokens.
+ */
+export const DERIV_OPTIONS_WS_PATH = "/trading/v1/options/ws/";
 
 export interface DerivMarketSymbol {
   symbol: string;
@@ -378,6 +385,45 @@ async function getPublicOptionsSocket(): Promise<WebSocket> {
   return poolState.connecting;
 }
 
+const DERIV_METHOD_KEYS = [
+  "proposal",
+  "buy",
+  "ticks_history",
+  "active_symbols",
+  "proposal_open_contract",
+  "portfolio",
+  "balance",
+];
+
+/**
+ * Deriv's Options WebSocket has no "method" field: it resolves the call from a method key in the
+ * body ({"proposal": 1, ...}) and otherwise answers {"code":"UnknownMethod",
+ * "message":"no recognized method in request"}. The legacy wss://…/websockets/v3 socket accepted
+ * {"proposal": {...}}; this one takes the bare integer, so a payload carrying proposal:{...} must
+ * be flattened to proposal:1 with the request fields alongside it.
+ */
+export function withDerivMethod(payload: Record<string, any>): Record<string, any> {
+  for (const key of DERIV_METHOD_KEYS) {
+    if (!Object.prototype.hasOwnProperty.call(payload, key)) continue;
+    const value = payload[key];
+    if (value === null || typeof value !== "object" || Array.isArray(value)) {
+      return payload; // already in the shape this socket expects
+    }
+    // Legacy shape {"proposal": {...fields}} -> {"proposal": 1, ...fields}
+    const flattened: Record<string, any> = { ...payload, [key]: 1 };
+    delete flattened[key];
+    return { ...value, [key]: 1, ...flattened };
+  }
+  const body: Record<string, any> = {};
+  for (const [key, value] of Object.entries(payload)) {
+    if (key === "req_id") continue;
+    if (key === "symbol") body.underlying_symbol = value;
+    else body[key] = value;
+  }
+  body.proposal = 1;
+  return body;
+}
+
 async function publicOptionsRpc<T = any>(
   payload: Record<string, any>,
   timeoutMs = 15000
@@ -400,7 +446,7 @@ async function publicOptionsRpc<T = any>(
     });
 
     try {
-      ws.send(JSON.stringify({ ...payload, req_id: reqId }));
+      ws.send(JSON.stringify({ ...withDerivMethod(payload), req_id: reqId }));
     } catch (err: any) {
       clearTimeout(timer);
       poolState.pending.delete(reqId);
@@ -534,7 +580,11 @@ async function derivAuthRpc<T = any>(
   overrideWsUrl?: string
 ): Promise<T[]> {
   const safeAppId = sanitizeAppId(appId);
-  const url = overrideWsUrl || `${DERIV_WS_BASE}?app_id=${encodeURIComponent(safeAppId)}`;
+  if (!overrideWsUrl) {
+    // The legacy socket is retired; every caller must pass an Options /otp URL.
+    throw new Error("Deriv requires an authenticated Options socket URL (from /otp); the legacy endpoint is retired.");
+  }
+  const url = overrideWsUrl;
 
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url, {
@@ -571,7 +621,7 @@ async function derivAuthRpc<T = any>(
         finish();
         return;
       }
-      ws.send(JSON.stringify({ ...requests[0], req_id: 1 }));
+      ws.send(JSON.stringify({ ...withDerivMethod(requests[0]), req_id: 1 }));
     });
 
     ws.on("message", (raw) => {
@@ -584,7 +634,7 @@ async function derivAuthRpc<T = any>(
         results[currentIndex] = data as T;
         currentIndex += 1;
         if (currentIndex < requests.length) {
-          ws.send(JSON.stringify({ ...requests[currentIndex], req_id: currentIndex + 1 }));
+          ws.send(JSON.stringify({ ...withDerivMethod(requests[currentIndex]), req_id: currentIndex + 1 }));
         } else {
           finish();
         }
@@ -795,18 +845,22 @@ async function openAuthPoolSocketOnce(
   const token = apiToken.trim();
   const isPat = token.startsWith("pat_");
 
-  let wsUrl = `${DERIV_WS_BASE}?app_id=${encodeURIComponent(safeAppId)}`;
-  let otpAccount: DerivAccountInfo | null = null;
-  let otpDebugInfo: { keys: string[]; dataKeys: string[]; usedDirectUrl: boolean; otpLen: number } | null = null;
+  // Only the Options socket obtained from /otp is usable; the legacy endpoint is retired.
+  if (!isPat) {
+    throw new Error(
+      "Deriv tokens of the legacy format are no longer supported: the old wss://ws.derivws.com/websockets/v3 " +
+        "endpoint is retired (every connection is refused). Create an Options API token (pat_…) in the Deriv " +
+        "developer portal and reconnect the account."
+    );
+  }
 
-  if (isPat) {
-    const otpRes = await getDerivOtpWsUrl(appId, token, accountTypeHint);
-    wsUrl = otpRes.wsUrl;
-    otpAccount = otpRes.account;
-    otpDebugInfo = otpRes.otpDebug;
-    if (propagationDelayMs > 0) {
-      await new Promise((r) => setTimeout(r, propagationDelayMs));
-    }
+  const otpRes = await getDerivOtpWsUrl(appId, token, accountTypeHint);
+  const wsUrl = otpRes.wsUrl;
+  let otpAccount: DerivAccountInfo | null = otpRes.account;
+  let otpDebugInfo: { keys: string[]; dataKeys: string[]; usedDirectUrl: boolean; otpLen: number } | null =
+    otpRes.otpDebug;
+  if (propagationDelayMs > 0) {
+    await new Promise((r) => setTimeout(r, propagationDelayMs));
   }
 
   return new Promise<AuthPoolEntry>((resolve, reject) => {
