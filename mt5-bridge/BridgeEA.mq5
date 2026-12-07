@@ -233,16 +233,18 @@ void HandleCandles(string id, string sym, string tf, int count)
       return;
    }
 
+   // Never block inside OnTimer: the chart heartbeat and the snapshot writes live there.
+   // A cold terminal has to download history first, so ask for it and answer on a later tick.
+   if(!SeriesInfoInteger(rsym, period, SERIES_SYNCHRONIZED))
+   {
+      WriteTextFileAtomic("bridge\\res_" + id + ".json", "bridge\\res_" + id + ".tmp",
+                          "{\"success\":false,\"retry\":1,\"error\":\"history still downloading\"}");
+      return;
+   }
+
    MqlRates rates[];
    int want = count * 4 + 100;
-   int got = 0;
-   // History may still be downloading on a cold start; retry briefly.
-   for(int attempt = 0; attempt < 12; attempt++)
-   {
-      got = CopyRates(rsym, period, 0, want, rates);
-      if(got > 0) break;
-      Sleep(400);
-   }
+   int got = CopyRates(rsym, period, 0, want, rates);
    if(got <= 0)
    {
       WriteTextFileAtomic("bridge\\res_" + id + ".json", "bridge\\res_" + id + ".tmp",
