@@ -48,16 +48,27 @@ echo "[mt5-bridge] Starting FastAPI MT5 BridgeEA server on port 8000..."
 uvicorn server:app --host 0.0.0.0 --port 8000 &
 
 (
-  sleep 20
-  stop_stock
-
-  EXE=$(find_terminal)
+  # 1. Let the image finish its own install first. Killing it mid-install leaves drive C without
+  #    any terminal, and nothing to launch (which is exactly how the bridge ended up empty).
+  i=0
+  while [ $i -lt 90 ]; do
+    EXE=$(find_terminal)
+    if [ -n "$EXE" ]; then break; fi
+    sleep 5; i=$((i+1))
+  done
   if [ -z "$EXE" ]; then
-    echo "[mt5-bridge] no BridgeEA install present; leaving terminal management to the API"
+    echo "[mt5-bridge] no BridgeEA install appeared; leaving terminal management to the API"
     exit 0
   fi
+  echo "[mt5-bridge] install ready after $((i*5))s: $EXE"
+
+  # 2. Only now stop the installer and any stock terminal it left behind.
+  stop_stock
+  EXE=$(find_terminal)
+  if [ -z "$EXE" ]; then echo "[mt5-bridge] install vanished; waiting for the API"; exit 0; fi
+
   if [ ! -f "$INI" ]; then
-    echo "[mt5-bridge] no persisted login yet; waiting for the API"
+    echo "[mt5-bridge] no persisted login yet; waiting for the API to connect"
     exit 0
   fi
 
