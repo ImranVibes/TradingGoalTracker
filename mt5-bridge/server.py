@@ -185,9 +185,17 @@ def staged_installers() -> list:
 
 
 def install_for_broker(server_name: str) -> bool:
-    """Install a staged broker terminal if one is known to serve this server. Blocking."""
+    """Install a staged broker terminal if one is known to serve this server. Blocking.
+
+    Ordering matters: the broker that names the installer wins, and MetaQuotes' own generic
+    installer is a last resort, because it installs a terminal carrying no broker servers at all.
+    """
     srv_l = (server_name or "").lower().strip()
-    for exe in staged_installers():
+    hint = srv_l.split("-")[0].replace(".", "").replace(" ", "")
+    installers = staged_installers()
+    named = [e for e in installers if hint and hint in os.path.basename(e).lower()]
+    generic = [e for e in installers if "metaquotes" in os.path.basename(e).lower()]
+    for exe in named + [e for e in installers if e not in named and e not in generic] + generic:
         try:
             with open(exe, "rb") as f:
                 head = f.read(4096)
@@ -196,7 +204,6 @@ def install_for_broker(server_name: str) -> bool:
         # Cheap heuristic: the installer's embedded server list mentions the broker's server.
         blob = head.decode("utf-16-le", errors="ignore").lower() + head.decode("latin-1", errors="ignore").lower()
         name = os.path.basename(exe).lower()
-        hint = srv_l.split("-")[0].replace(".", "")
         if hint and (hint in name or hint in blob):
             subprocess.run(
                 [
@@ -519,19 +526,24 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
         time.sleep(0.5)
 
     detail = f"MT5 login timed out (last snapshot: login={last_snap.get('login') if last_snap else None}, connected={last_snap.get('connected') if last_snap else None})"
-    # Flush MT5 logs cleanly via WM_CLOSE (taskkill without /F) to see exact Network error
-    subprocess.run(
-        ["su", "-s", "/bin/bash", "abc", "-c", 'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all wine taskkill /IM terminal64.exe'],
-        check=False,
-    )
-    time.sleep(2.0)
+    # Do NOT stop the terminal here. A first launch recompiles the MQL5 library and then starts
+    # the EA; killing it mid-flight logs "initializing of BridgeEA failed ... (execution canceled)"
+    # and throws away the whole warm-up, so a retry could never converge. The terminal keeps
+    # warming up and the next /connect returns immediately from the snapshot fast path.
     log_dir = os.path.join(term_dir, "logs")
     log_tail = subprocess.getoutput(
         "python3 -c \"import glob,os,shlex,sys; d=sys.argv[1]; files=sorted(glob.glob(os.path.join(d,'*.log')), key=os.path.getmtime); "
         "print(open(files[-1],'rb').read().decode('utf-16-le', errors='ignore')[-1500:] if files else 'no MT5 logs yet')\" "
         + shlex.quote(log_dir) + " 2>&1"
     )
-    raise HTTPException(status_code=503, detail=f"{detail} | term={term_dir} | log={log_tail}")
+    raise HTTPException(
+        status_code=503,
+        detail=(
+            f"{detail} | term={term_dir} | log={log_tail} | "
+            "The terminal is still warming up in the background (first launch recompiles MQL5 and starts "
+            "the EA); retry in a minute and it will attach to the running session."
+        ),
+    )
 
 
 @app.get("/snapshot")
