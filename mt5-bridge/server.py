@@ -342,22 +342,40 @@ def health():
 
 @app.get("/debug")
 def debug_info():
-    ps_out = subprocess.getoutput("ps aux | grep -i -E 'terminal64|wine|MetaEditor|fpmarkets' | head -n 25")
+    ps_out = subprocess.getoutput("ps aux | grep -i -E 'terminal64|wine|MetaEditor|fpmarkets|setup' | head -n 25")
     xwin = subprocess.getoutput("DISPLAY=:1 xwininfo -root -tree 2>&1 | grep '\"' | tail -n 20")
     snap = read_snapshot(max_age_sec=3600.0)
-    bridge_ls = subprocess.getoutput(
-        f"ls -la '{COMMON_BRIDGE_DIR}' '/config/.wine/drive_c/Program Files/FP Markets MetaTrader 5/MQL5/Experts/' "
-        "'/config/.wine/drive_c/Program Files/FP Markets MetaTrader 5/MQL5/Profiles/Charts/Default/' 2>&1"
-    )
+    terminals = discover_terminals()
+    folders = sorted({os.path.dirname(p) for p in terminals})
+    bridge_ls = subprocess.getoutput(f"ls -la '{COMMON_BRIDGE_DIR}' " + " ".join(f"'{d}'" for d in folders[:3]) + " 2>&1")
     mt5_logs = subprocess.getoutput(
-        "python3 -c \"import glob; files=sorted(glob.glob('/config/.wine/drive_c/Program Files/FP Markets MetaTrader 5/**/[lL]ogs/*.log', recursive=True)); "
-        "print('\\n---\\n'.join(f + ':\\n' + open(f,'rb').read().decode('utf-16-le', errors='ignore')[-2000:] for f in files[-4:]))\" 2>&1"
+        "python3 -c \"import glob,os,sys; files=sorted(glob.glob('/config/.wine/drive_c/**/[lL]ogs/*.log', recursive=True), key=os.path.getmtime); "
+        "print('\\n---\\n'.join(f + ':\\n' + open(f,'rb').read().decode('utf-16-le', errors='ignore')[-2000:] for f in files[-4:]) or 'no logs')\" 2>&1"
     )
-    return {"ps": ps_out, "xwin": xwin, "snap": snap, "bridge_ls": bridge_ls, "mt5_logs": mt5_logs}
+    return {
+        "ps": ps_out,
+        "xwin": xwin,
+        "snap": snap,
+        "terminals": terminals,
+        "bridge_ls": bridge_ls,
+        "mt5_logs": mt5_logs,
+        "drive_c": subprocess.getoutput("ls -la /config/.wine/drive_c/ 2>&1 | head -n 30"),
+        "installers": staged_installers(),
+    }
 
 
 @app.post("/connect")
 def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)):
+    try:
+        return _connect(req, authorization)
+    except HTTPException:
+        raise
+    except Exception as exc:  # never surface a bare 500 to the app
+        import traceback
+        raise HTTPException(status_code=500, detail=f"MT5 connect crashed: {type(exc).__name__}: {exc} | {traceback.format_exc()[-900:]}")
+
+
+def _connect(req: ConnectReq, authorization: Optional[str]):
     check_auth(authorization)
     os.makedirs(COMMON_BRIDGE_DIR, exist_ok=True)
     subprocess.run(["chown", "-R", "abc:abc", "/config/.wine/drive_c/users/abc/AppData/Roaming/MetaQuotes"], check=False)
