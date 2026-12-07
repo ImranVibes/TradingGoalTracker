@@ -486,6 +486,17 @@ def diag_install(payload: dict):
     }
 
 
+@app.get("/diag/ls")
+def diag_ls(path: str = "/config/.wine/drive_c/Program Files"):
+    """Directory listing for diagnosing installs. Authenticated like every other route."""
+    base = os.path.abspath(path)
+    if not base.startswith("/config/.wine") and not base.startswith("/app"):
+        raise HTTPException(status_code=400, detail="path not allowed")
+    out = subprocess.run(["ls", "-la", base], capture_output=True, text=True, timeout=20)
+    ini = subprocess.run(["ls", "-la", "/config/.wine/drive_c"], capture_output=True, text=True, timeout=20)
+    return {"path": base, "listing": out.stdout[-1500:], "err": out.stderr[-300:], "drive_c_root": ini.stdout[-900:]}
+
+
 @app.get("/diag/terminal")
 def diag_terminal():
     """What autostart would pick, and what is on disk. Authenticated like every other route."""
