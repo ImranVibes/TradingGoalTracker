@@ -493,8 +493,8 @@ def diag_ls(path: str = "/config/.wine/drive_c/Program Files"):
     if not base.startswith("/config/.wine") and not base.startswith("/app"):
         raise HTTPException(status_code=400, detail="path not allowed")
     out = subprocess.run(["ls", "-la", base], capture_output=True, text=True, timeout=20)
-    ini = subprocess.run(["ls", "-la", "/config/.wine/drive_c"], capture_output=True, text=True, timeout=20)
-    return {"path": base, "listing": out.stdout[-1500:], "err": out.stderr[-300:], "drive_c_root": ini.stdout[-900:]}
+    ini = subprocess.run(["ls", "-la", "/config/.wine/drive_c/Program Files"], capture_output=True, text=True, timeout=20)
+    return {"path": base, "listing": out.stdout[-2000:], "err": out.stderr[-300:], "program_files": ini.stdout[-1200:]}
 
 
 @app.get("/diag/terminal")
