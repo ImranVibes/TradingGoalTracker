@@ -780,6 +780,29 @@ def close_position(req: CloseReq, authorization: Optional[str] = Header(default=
     return res
 
 
+@app.get("/candles")
+def candles(
+    timeframe: str = "5m",
+    count: int = 500,
+    symbol: Optional[str] = None,
+    authorization: Optional[str] = Header(default=None),
+):
+    """Broker-native OHLC straight from the terminal, so the portal analyses the symbol it trades."""
+    check_auth(authorization)
+    res = send_ea_cmd(
+        {
+            "action": "candles",
+            "symbol": symbol or STATE["symbol"] or "",
+            "timeframe": timeframe,
+            "count": max(1, min(5000, int(count))),
+        },
+        timeout_sec=25.0,
+    )
+    if not res.get("success"):
+        raise HTTPException(status_code=400, detail=f"MT5 candles failed: {res.get('error')}")
+    return res
+
+
 @app.get("/history")
 def history(days: int = 14, authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)

@@ -11,6 +11,9 @@ import {
   SignalFrequencyMode,
 } from "./goldEngine";
 
+/** Conservative default overnight swap for 1 lot of gold (broker dependent). */
+export const DEFAULT_GOLD_SWAP_PER_LOT_PER_DAY = -0.35;
+
 export interface BacktestParams {
   strategies: GoldStrategyId[];
   timeframe: "5m" | "15m" | "1h" | "4h" | "1d";
@@ -21,6 +24,9 @@ export interface BacktestParams {
   spreadUsd: number;
   commissionPerLot: number;
   slippageUsd: number;
+  /** Overnight swap/financing in USD per lot per night. Defaults to a conservative gold estimate. */
+  swapPerLotPerDay?: number;
+  /** Fraction of bars held overnight EOD-style, used to estimate swap drag. */
   candleLimit: number;
   configOverrides?: Partial<GoldPortalConfig>;
 }
@@ -340,6 +346,15 @@ export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): 
   } | null = null;
 
   const halfSpread = params.spreadUsd / 2;
+  // Swap/financing drag: without this a backtest quietly assumes free overnight carry,
+  // which overstates swing-strategy edge on gold.
+  const swapPerLotPerDay = Number.isFinite(params.swapPerLotPerDay)
+    ? Number(params.swapPerLotPerDay)
+    : DEFAULT_GOLD_SWAP_PER_LOT_PER_DAY;
+  const swapCostFor = (lots: number, entryTime: number, exitTime: number): number => {
+    const nights = Math.max(0, Math.floor((exitTime - entryTime) / 86400));
+    return nights * swapPerLotPerDay * Math.abs(lots);
+  };
   const startIdx = Math.min(80, Math.max(60, Math.floor(n * 0.05)));
 
   // Post-close re-entry guard state (mirrors goldEngineRunner.checkPostCloseReentry)
@@ -454,7 +469,8 @@ export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): 
           openPos.remainingLots *
           100;
         const comm = params.commissionPerLot * openPos.remainingLots;
-        const netPnl = Number((openPos.realizedPartialPnl + gross - comm).toFixed(2));
+        const swap = swapCostFor(openPos.remainingLots, openPos.entryTime, bar.time);
+        const netPnl = Number((openPos.realizedPartialPnl + gross - comm + swap).toFixed(2));
         equity = Number((equity + netPnl).toFixed(2));
 
         let forensicNote = "";

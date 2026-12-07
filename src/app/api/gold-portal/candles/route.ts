@@ -4,6 +4,7 @@ import {
   SUPPORTED_TIMEFRAMES,
   SupportedTimeframe,
 } from "@/lib/goldData";
+import { fetchGoldFeed } from "@/lib/goldFeed";
 
 export const dynamic = "force-dynamic";
 
@@ -28,6 +29,30 @@ export async function GET(req: NextRequest) {
       }
     }
 
+    // Chat/analysis view: the broker terminal is what we actually trade, so it wins whenever the
+    // MT5 bridge is connected. Deep history still comes from the exchange feed (the terminal only
+    // holds a limited archive locally).
+    if (!resolvedEndTimeSec && targetCount <= 1500) {
+      const feed = await fetchGoldFeed(timeframe, targetCount);
+      if (feed.candles.length > 0) {
+        return NextResponse.json({
+          success: true,
+          timeframe,
+          candles: feed.candles,
+          totalLoaded: feed.candles.length,
+          oldestTimestamp: feed.candles[0]?.time ?? null,
+          newestTimestamp: feed.candles[feed.candles.length - 1]?.time ?? null,
+          hasMoreHistory: false,
+          source:
+            feed.source === "MT5_BROKER"
+              ? "MT5 Broker (XAUUSD)"
+              : "Binance Futures (XAUUSDT) - exchange proxy",
+          feedSource: feed.source,
+          feedError: feed.error,
+        });
+      }
+    }
+
     const result = await fetchPaginatedGoldCandles({
       timeframe,
       targetCount,
@@ -38,6 +63,7 @@ export async function GET(req: NextRequest) {
       success: true,
       timeframe,
       ...result,
+      feedSource: result.source.includes("cTrader") ? "CTRADER" : "BINANCE_XAUUSDT",
     });
   } catch (err: any) {
     return NextResponse.json(

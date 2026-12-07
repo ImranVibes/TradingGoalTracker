@@ -55,6 +55,9 @@ import {
   Mt5GoldSnapshot,
   placeMt5GoldMarketOrder,
 } from "@/lib/goldMt5";
+import { fetchGoldFeed, getLastGoldFeedMeta } from "@/lib/goldFeed";
+import { reconcileBrokerPositions } from "@/lib/goldReconcile";
+import { evaluateGoldGuards, currentSessionBucket, DEFAULT_GOLD_GUARDS } from "@/lib/goldGuards";
 import {
   clampSlDistanceInsideLiquidation,
   detectBinancePartialTpTriggered,
@@ -84,7 +87,9 @@ async function getCachedHtfCandles(tf: "1h" | "4h" | "1d", ttlMs: number): Promi
   if (entry && Date.now() - entry.fetchedAt < ttlMs) {
     return entry.candles;
   }
-  const candles = await fetchFallbackGoldCandles(tf, 120);
+  // HTF context must come from the same feed as the entry timeframe (broker first).
+  const feed = await fetchGoldFeed(tf, 120);
+  const candles = feed.candles;
   if (candles.length > 0) {
     htfCache[tf] = { candles, fetchedAt: Date.now() };
   }
@@ -206,6 +211,43 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       }
     }
 
+    // Broker is the source of truth: adopt orphans, drop ghosts after a bridge/terminal restart.
+    if (mt5Snap) {
+      const brokerPositions = (mt5Snap.positions || []).map((p: any) => ({
+        positionId: p.positionId,
+        symbol: String(p.symbol || ""),
+        side: String(p.side || ""),
+        lots: Number(p.lots || 0),
+        entryPrice: Number(p.entryPrice || 0),
+        stopLoss: p.stopLoss ?? null,
+        takeProfit: p.takeProfit ?? null,
+        unrealizedPnl: Number(p.unrealizedPnl || 0),
+        openTime: p.openTime,
+        strategy: p.strategy,
+      }));
+      const reconciled = reconcileBrokerPositions(state.lastLivePositions || [], brokerPositions);
+      if (reconciled.changed) {
+        state.lastLivePositions = brokerPositions.map((p) => ({
+          id: String(p.positionId),
+          side: (p.side === "BUY" ? "BUY" : "SELL") as "BUY" | "SELL",
+          entryPrice: p.entryPrice,
+          stopLoss: p.stopLoss ?? undefined,
+          takeProfit: p.takeProfit ?? undefined,
+          strategy: p.strategy || "Adopted",
+          entryTime: p.openTime,
+        }));
+        for (const note of reconciled.notes) {
+          state.auditLog.unshift({
+            id: `recon_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            timestamp: Date.now(),
+            type: "RISK_GUARD",
+            message: note,
+          });
+        }
+        await saveGoldEngineState(state);
+      }
+    }
+
     if (!mt5Snap && binanceCfg?.enabled && binanceCfg.apiKey) {
       try {
         binanceSnap = await getBinanceGoldSnapshot(binanceCfg);
@@ -233,7 +275,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
 
     const [fallbackCandles, h1Candles, h4Candles, d1Candles, cal, macro, newsRestrictions, localDemo, seasonality] =
       await Promise.all([
-        candles.length === 0 ? fetchFallbackGoldCandles(timeframe, 240) : Promise.resolve([]),
+        candles.length === 0 ? fetchGoldFeed(timeframe, 240).then((f) => f.candles) : Promise.resolve([]),
         getCachedHtfCandles("1h", 60 * 1000),
         getCachedHtfCandles("4h", 3 * 60 * 1000),
         getCachedHtfCandles("1d", 10 * 60 * 1000),
@@ -302,7 +344,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       const extraResults = await Promise.all(
         extraTfs.map(async (etf) => {
           try {
-            const ec = await fetchFallbackGoldCandles(etf, 240);
+            const ec = (await fetchGoldFeed(etf, 240)).candles;
             if (ec.length < 55) return [];
             const ea = analyzeGoldSignals({
               candles: ec,
@@ -1009,6 +1051,45 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
 
         if (!blockReason && throttle.paused) {
           blockReason = `Strategy Auto-Throttled: ${throttle.statusLabel}`;
+        }
+
+        // Execution guards: spread, quote age, session, rollover, exposure and risk caps.
+        // They only ever block NEW entries - exits are always allowed.
+        if (!blockReason) {
+          const feedMeta = getLastGoldFeedMeta();
+          const guardVerdict = evaluateGoldGuards(
+            {
+              now: new Date(),
+              spreadUsd: mt5Snap?.spot?.spread ?? null,
+              quoteAgeSec: null,
+              feedSource: feedMeta?.source || "BINANCE_XAUUSDT",
+              openPositions: (mt5Snap?.positions || []).map((p: any) => ({
+                lots: Number(p.lots || 0),
+                entryPrice: Number(p.entryPrice || 0),
+                side: String(p.side || ""),
+              })),
+              newLots: topSignal.suggestedLots,
+              entryPrice: topSignal.entryPrice,
+              stopLossPrice: topSignal.stopLoss,
+            },
+            {
+              ...DEFAULT_GOLD_GUARDS,
+              maxSpreadUsd: config.maxSpreadUsd ?? DEFAULT_GOLD_GUARDS.maxSpreadUsd,
+              maxOpenPositions: config.maxOpenPositions ?? DEFAULT_GOLD_GUARDS.maxOpenPositions,
+              session: {
+                ...DEFAULT_GOLD_GUARDS.session,
+                allowAsian: config.allowAsianSession ?? DEFAULT_GOLD_GUARDS.session.allowAsian,
+                allowLondon: config.allowLondonSession ?? DEFAULT_GOLD_GUARDS.session.allowLondon,
+                allowNewYork: config.allowNySession ?? DEFAULT_GOLD_GUARDS.session.allowNewYork,
+              },
+            }
+          );
+          if (!guardVerdict.allowed) {
+            blockReason = `Execution Guard: ${guardVerdict.blockers[0]}`;
+            if (guardVerdict.blockers.length > 1) {
+              blockReason += ` (+${guardVerdict.blockers.length - 1} more)`;
+            }
+          }
         }
 
         if (blockReason) {

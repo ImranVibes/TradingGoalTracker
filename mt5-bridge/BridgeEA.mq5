@@ -203,6 +203,77 @@ void HandleOrder(string id, string sym, string side, double lots, double sl, dou
    WriteTextFileAtomic("bridge\\res_" + id + ".json", "bridge\\res_" + id + ".tmp", out);
 }
 
+// Broker-native OHLC. The portal must analyse the instrument it actually trades, not an
+// exchange proxy priced in USDT (which runs ~$4 away from the broker feed at times).
+void HandleCandles(string id, string sym, string tf, int count)
+{
+   string rsym = ResolveGoldSymbol(sym);
+   if(rsym == "")
+   {
+      WriteTextFileAtomic("bridge\\res_" + id + ".json", "bridge\\res_" + id + ".tmp",
+                          "{\"success\":false,\"error\":\"symbol not found\"}");
+      return;
+   }
+   if(count <= 0 || count > 5000) count = 500;
+   ENUM_TIMEFRAMES period = PERIOD_M5;
+   if(tf == "1m") period = PERIOD_M1;
+   else if(tf == "3m") period = PERIOD_M3;
+   else if(tf == "5m") period = PERIOD_M5;
+   else if(tf == "15m") period = PERIOD_M15;
+   else if(tf == "30m") period = PERIOD_M30;
+   else if(tf == "1h") period = PERIOD_H1;
+   else if(tf == "4h") period = PERIOD_H4;
+   else if(tf == "1d") period = PERIOD_D1;
+
+   // Make sure the terminal has history for this symbol before reading.
+   if(SymbolSelect(rsym, true) == false)
+   {
+      WriteTextFileAtomic("bridge\\res_" + id + ".json", "bridge\\res_" + id + ".tmp",
+                          "{\"success\":false,\"error\":\"symbol select failed\"}");
+      return;
+   }
+
+   MqlRates rates[];
+   int want = count * 4 + 100;
+   int got = 0;
+   // History may still be downloading on a cold start; retry briefly.
+   for(int attempt = 0; attempt < 12; attempt++)
+   {
+      got = CopyRates(rsym, period, 0, want, rates);
+      if(got > 0) break;
+      Sleep(400);
+   }
+   if(got <= 0)
+   {
+      WriteTextFileAtomic("bridge\\res_" + id + ".json", "bridge\\res_" + id + ".tmp",
+                          "{\"success\":false,\"error\":\"no history available\"}");
+      return;
+   }
+
+   int start = (got > count) ? got - count : 0;
+   int digits = (int)SymbolInfoInteger(rsym, SYMBOL_DIGITS);
+   if(digits <= 0) digits = 2;
+
+   string arr = "[";
+   for(int i = start; i < got; i++)
+   {
+      if(i > start) arr += ",";
+      arr += StringFormat("{\"time\":%I64d,\"open\":%s,\"high\":%s,\"low\":%s,\"close\":%s,\"volume\":%I64d}",
+                          (long)rates[i].time,
+                          DoubleToString(rates[i].open, digits),
+                          DoubleToString(rates[i].high, digits),
+                          DoubleToString(rates[i].low, digits),
+                          DoubleToString(rates[i].close, digits),
+                          (long)rates[i].tick_volume);
+   }
+   arr += "]";
+
+   string out = StringFormat(
+      "{\"success\":true,\"symbol\":\"%s\",\"timeframe\":\"%s\",\"count\":%d,\"candles\":%s}",
+      EscapeJson(rsym), EscapeJson(tf), got - start, arr);
+   WriteTextFileAtomic("bridge\\res_" + id + ".json", "bridge\\res_" + id + ".tmp", out);
+}
+
 void HandleAmend(string id, ulong ticket, double sl, double tp)
 {
    if(!PositionSelectByTicket(ticket))
@@ -347,7 +418,8 @@ void ProcessCommand()
    double lots = 0.01, sl = 0.0, tp = 0.0;
    long magic = 77001;
    ulong ticket = 0;
-   int pct = 100, days = 14;
+   int pct = 100, days = 14, count = 500;
+   string timeframe = "5m";
 
    while(!FileIsEnding(h))
    {
@@ -368,6 +440,8 @@ void ProcessCommand()
       else if(k == "ticket") ticket = (ulong)StringToInteger(v);
       else if(k == "pct") pct = (int)StringToInteger(v);
       else if(k == "days") days = (int)StringToInteger(v);
+      else if(k == "timeframe") timeframe = v;
+      else if(k == "count") count = (int)StringToInteger(v);
    }
    FileClose(h);
    FileDelete("bridge\\cmd.txt", FILE_COMMON);
@@ -377,6 +451,7 @@ void ProcessCommand()
    else if(action == "amend") HandleAmend(id, ticket, sl, tp);
    else if(action == "close") HandleClose(id, ticket, pct);
    else if(action == "history") HandleHistory(id, days);
+   else if(action == "candles") HandleCandles(id, sym, timeframe, count);
    WriteSnapshot();
 }
 

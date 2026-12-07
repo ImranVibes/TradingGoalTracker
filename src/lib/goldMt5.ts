@@ -1,5 +1,6 @@
 import { getSettingValue, setSettingValue } from "./db";
 import { decryptSecret, encryptSecret } from "./goldBinance";
+import type { GoldCandle } from "./ctrader";
 
 const MT5_CONFIG_KEY = "gold_portal_mt5_config";
 
@@ -158,6 +159,34 @@ export async function getMt5GoldSnapshot(cfg: StoredGoldMt5Config): Promise<Mt5G
     if (String(err?.message || "").includes("not connected") || String(err?.message || "").includes("503")) {
       await connectMt5Account(cfg);
       return await mt5Fetch<Mt5GoldSnapshot>(cfg, "GET", `/snapshot${qs}`);
+    }
+    throw err;
+  }
+}
+
+/**
+ * Broker-native candles from the MT5 terminal itself.
+ *
+ * This is the feed the bot must analyse: it is the exact instrument being traded, on the broker
+ * clock, with broker spreads and session gaps. Exchange proxies (Binance XAUUSDT) are a different
+ * instrument priced in USDT and can sit dollars away, so signals computed on them do not transfer.
+ */
+export async function getMt5GoldCandles(
+  cfg: StoredGoldMt5Config,
+  timeframe: string,
+  count = 500
+): Promise<GoldCandle[]> {
+  const qs = `?timeframe=${encodeURIComponent(timeframe)}&count=${count}` +
+    (cfg.symbol ? `&symbol=${encodeURIComponent(cfg.symbol)}` : "");
+  try {
+    const res = await mt5Fetch<{ candles: GoldCandle[] }>(cfg, "GET", `/candles${qs}`);
+    return (res.candles || []).filter((c) => Number.isFinite(c.close) && c.close > 0);
+  } catch (err: any) {
+    const msg = String(err?.message || "");
+    if (msg.includes("not connected") || msg.includes("503")) {
+      await connectMt5Account(cfg).catch(() => {});
+      const res = await mt5Fetch<{ candles: GoldCandle[] }>(cfg, "GET", `/candles${qs}`).catch(() => ({ candles: [] }));
+      return (res.candles || []).filter((c) => Number.isFinite(c.close) && c.close > 0);
     }
     throw err;
   }

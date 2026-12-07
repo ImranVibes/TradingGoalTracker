@@ -49,6 +49,12 @@ export interface GoldPortalConfig {
   maxOpenPositions: number;
   maxDailyLossPct: number;
   maxSpreadUsd: number;
+  /** Total notional exposure cap in USD across all gold positions. */
+  maxExposureUsd?: number;
+  /** Max USD at risk between entry and stop for one trade. */
+  maxRiskPerTradeUsd?: number;
+  /** Flight recorder: adopt broker positions and drop ghosts after a restart. */
+  reconcileBrokerState?: boolean;
   cooldownMinutes: number;
   autoBreakeven: boolean;
   autoTrailingStop: boolean;
