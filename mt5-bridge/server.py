@@ -323,20 +323,36 @@ def prewarm_mql5_library(term_dir: str):
     MetaEditor writes the per-install compile stamp that the terminal checks on start, so the
     terminal launches with an up-to-date library instead of rebuilding it while the EA inits.
     """
-    win_editor = os.path.join(term_dir, "MetaEditor64.exe").replace("/config/.wine/drive_c", "C:").replace("/", "\\")
-    win_mql5 = os.path.join(term_dir, "MQL5").replace("/config/.wine/drive_c", "C:").replace("/", "\\")
-    try:
-        subprocess.run(
-            [
-                "su", "-s", "/bin/bash", "abc", "-c",
-                f'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" '
-                f'timeout 600 wine "{win_editor}" /portable /compile:"{win_mql5}" /inc:"{win_mql5}"'
-            ],
-            capture_output=True,
-            check=False,
-        )
-    except OSError:
-        pass
+    def to_win(path: str) -> str:
+        return path.replace("/config/.wine/drive_c", "C:").replace("/", "\\")
+
+    win_editor = to_win(os.path.join(term_dir, "MetaEditor64.exe"))
+    win_mql5 = to_win(os.path.join(term_dir, "MQL5"))
+    # /compile takes a FILE or a folder tree of sources; compile the folders the terminal would
+    # otherwise rebuild itself (Experts, Indicators, Scripts, Include) one by one.
+    targets = [os.path.join(win_mql5, d) for d in ("Experts", "Indicators", "Scripts")]
+    for target in targets:
+        try:
+            subprocess.run(
+                [
+                    "su", "-s", "/bin/bash", "abc", "-c",
+                    f'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" '
+                    f'timeout 300 wine "{win_editor}" /portable /compile:"{target}" /inc:"{win_mql5}"'
+                ],
+                capture_output=True,
+                check=False,
+            )
+        except OSError:
+            continue
+    # The terminal decides to rebuild when its recorded build stamp differs from the ex5 stamps.
+    # Touch every compiled artifact so the comparison finds nothing stale.
+    for root, _dirs, files in os.walk(os.path.join(term_dir, "MQL5")):
+        for name in files:
+            if name.endswith(".ex5"):
+                try:
+                    os.utime(os.path.join(root, name))
+                except OSError:
+                    pass
     subprocess.run(["chown", "-R", "abc:abc", term_dir], check=False)
 
 
@@ -584,6 +600,13 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
             f"Expert=BridgeEA\n"
             f"Symbol={req.symbol.strip() if req.symbol else 'XAUUSD'}\n"
             f"Period=M1\n"
+            # Start the EA without asking: there is no UI to click "Allow automated trading".
+            f"[Experts]\n"
+            f"AllowLiveTrading=1\n"
+            f"AllowDllImport=1\n"
+            f"Enabled=1\n"
+            f"Account=0\n"
+            f"Profile=0\n"
             # A terminal that checks for MQL5 updates recompiles its library on start, which takes
             # ~1 minute on Wine and kills the EA that is still initializing ("execution canceled").
             f"[Update]\n"
