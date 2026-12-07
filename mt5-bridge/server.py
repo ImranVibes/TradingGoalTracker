@@ -16,7 +16,26 @@ from pydantic import BaseModel
 app = FastAPI(title="MT5 Headless Bridge", version="3.0.0")
 
 BRIDGE_TOKEN = os.environ.get("MT5_BRIDGE_TOKEN", "").strip()
-COMMON_BRIDGE_DIR = "/config/.wine/drive_c/users/abc/AppData/Roaming/MetaQuotes/Terminal/Common/Files/bridge"
+# MT5's FILE_COMMON folder moves with the terminal's data root. Launched with /portable it lives
+# beside the terminal exe (drive_c/Common/Files); launched normally in the user profile. The EA
+# always writes where its own terminal resolves FILE_COMMON, so every candidate must be read.
+COMMON_FILES_DIRS = [
+    "/config/.wine/drive_c/Common/Files",
+    "/config/.wine/drive_c/users/abc/AppData/Roaming/MetaQuotes/Terminal/Common/Files",
+    "/config/.wine/drive_c/users/abc/Application Data/MetaQuotes/Terminal/Common/Files",
+]
+
+
+def bridge_dir() -> str:
+    """The Common\Files\bridge folder the RUNNING terminal is actually using."""
+    for base in COMMON_FILES_DIRS:
+        candidate = os.path.join(base, "bridge")
+        if os.path.isdir(candidate):
+            return candidate
+    return os.path.join(COMMON_FILES_DIRS[1], "bridge")
+
+
+COMMON_BRIDGE_DIR = os.path.join(COMMON_FILES_DIRS[1], "bridge")
 SNAP_PATH = os.path.join(COMMON_BRIDGE_DIR, "snapshot.json")
 CMD_PATH = os.path.join(COMMON_BRIDGE_DIR, "cmd.txt")
 CMD_TMP_PATH = os.path.join(COMMON_BRIDGE_DIR, "cmd.tmp")
@@ -45,22 +64,34 @@ def check_auth(authorization: Optional[str]):
 
 
 def read_snapshot(max_age_sec: float = 15.0) -> Optional[dict]:
-    if not os.path.isfile(SNAP_PATH):
-        return None
-    try:
-        age = time.time() - os.path.getmtime(SNAP_PATH)
-        if age > max_age_sec:
-            return None
-        with open(SNAP_PATH, "r", encoding="utf-8", errors="ignore") as f:
-            return json.load(f)
-    except Exception:
-        return None
+    """Newest fresh snapshot across every possible FILE_COMMON root."""
+    best = None
+    best_mtime = -1.0
+    for base in COMMON_FILES_DIRS:
+        path = os.path.join(base, "bridge", "snapshot.json")
+        if not os.path.isfile(path):
+            continue
+        try:
+            mtime = os.path.getmtime(path)
+            if time.time() - mtime > max_age_sec:
+                continue
+            if mtime <= best_mtime:
+                continue
+            with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                parsed = json.load(f)
+            best, best_mtime = parsed, mtime
+        except Exception:
+            continue
+    return best
 
 
 def send_ea_cmd(params: dict, timeout_sec: float = 12.0) -> dict:
-    os.makedirs(COMMON_BRIDGE_DIR, exist_ok=True)
+    # Write into the folder the running terminal actually uses, and mirror into the legacy path so
+    # a terminal launched either way picks the command up.
+    active = bridge_dir()
+    os.makedirs(active, exist_ok=True)
     cmd_id = uuid.uuid4().hex[:12]
-    res_path = os.path.join(COMMON_BRIDGE_DIR, f"res_{cmd_id}.json")
+    res_path = os.path.join(active, f"res_{cmd_id}.json")
     lines = [f"id={cmd_id}"]
     for k, v in params.items():
         if v is not None:
@@ -70,14 +101,16 @@ def send_ea_cmd(params: dict, timeout_sec: float = 12.0) -> dict:
 
     with _cmd_lock:
         # Clean stale cmd if any
-        if os.path.exists(CMD_PATH):
+        if os.path.exists(cmd_path):
             try:
-                os.remove(CMD_PATH)
+                os.remove(cmd_path)
             except Exception:
                 pass
-        with open(CMD_TMP_PATH, "w", encoding="utf-8") as f:
+        tmp_path = os.path.join(active, "cmd.tmp")
+        cmd_path = os.path.join(active, "cmd.txt")
+        with open(tmp_path, "w", encoding="utf-8") as f:
             f.write(body)
-        os.replace(CMD_TMP_PATH, CMD_PATH)
+        os.replace(tmp_path, cmd_path)
 
         deadline = time.time() + timeout_sec
         while time.time() < deadline:
@@ -379,7 +412,15 @@ def debug_info():
     snap = read_snapshot(max_age_sec=3600.0)
     terminals = discover_terminals()
     folders = sorted({os.path.dirname(p) for p in terminals})
-    bridge_ls = subprocess.getoutput(f"ls -la '{COMMON_BRIDGE_DIR}' " + " ".join(f"'{d}'" for d in folders[:3]) + " 2>&1")
+    bridge_ls = subprocess.getoutput(f"ls -la '{bridge_dir()}' " + " ".join(f"'{d}'" for d in folders[:2]) + " 2>&1")
+    common_roots = {}
+    for base in COMMON_FILES_DIRS:
+        path = os.path.join(base, "bridge")
+        try:
+            entries = sorted(os.listdir(path))
+        except OSError:
+            entries = None
+        common_roots[base] = entries
     mt5_logs = subprocess.getoutput(
         "python3 -c \"import glob,os,sys; files=sorted(glob.glob('/config/.wine/drive_c/**/[lL]ogs/*.log', recursive=True), key=os.path.getmtime); "
         "print('\\n---\\n'.join(f + ':\\n' + open(f,'rb').read().decode('utf-16-le', errors='ignore')[-2000:] for f in files[-4:]) or 'no logs')\" 2>&1"
@@ -390,6 +431,8 @@ def debug_info():
         "snap": snap,
         "terminals": terminals,
         "bridge_ls": bridge_ls,
+        "bridge_dir": bridge_dir(),
+        "common_roots": common_roots,
         "mt5_logs": mt5_logs,
         "drive_c": subprocess.getoutput("ls -la /config/.wine/drive_c/ 2>&1 | head -n 30"),
         "installers": staged_installers(),
