@@ -797,15 +797,43 @@ export async function closeCTraderPosition(params: {
 export async function fetchFallbackGoldCandles(timeframe: string, limit = 200): Promise<GoldCandle[]> {
   const binanceInterval = ["1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d"].includes(timeframe) ? timeframe : "5m";
   const url = `https://fapi.binance.com/fapi/v1/klines?symbol=XAUUSDT&interval=${binanceInterval}&limit=${limit}`;
-  const res = await fetch(url, { cache: "no-store" });
-  if (!res.ok) return [];
-  const data: any[] = await res.json();
-  return data.map((k) => ({
-    time: Math.floor(Number(k[0]) / 1000),
-    open: Number(k[1]),
-    high: Number(k[2]),
-    low: Number(k[3]),
-    close: Number(k[4]),
-    volume: Number(k[5]),
-  }));
+
+  // The 24/7 background worker calls this every cycle. A transient network/DNS
+  // hiccup must never reject the promise and abort the whole trading cycle.
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const res = await fetch(url, {
+        cache: "no-store",
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (!res.ok) {
+        console.warn(`[GoldFeed] Binance XAUUSDT ${timeframe} returned HTTP ${res.status}`);
+        return [];
+      }
+      const data: any[] = await res.json();
+      if (!Array.isArray(data)) {
+        console.warn(`[GoldFeed] Binance XAUUSDT ${timeframe} returned an unexpected payload`);
+        return [];
+      }
+      return data.map((k) => ({
+        time: Math.floor(Number(k[0]) / 1000),
+        open: Number(k[1]),
+        high: Number(k[2]),
+        low: Number(k[3]),
+        close: Number(k[4]),
+        volume: Number(k[5]),
+      }));
+    } catch (err: any) {
+      const cause = err?.cause?.code || err?.cause?.message || err?.name || err?.message || "unknown error";
+      if (attempt === 2) {
+        console.error(
+          `[GoldFeed] Binance XAUUSDT ${timeframe} fetch failed after retry (${cause}) — cycle will continue without fresh candles`
+        );
+        return [];
+      }
+      console.warn(`[GoldFeed] Binance XAUUSDT ${timeframe} fetch failed (${cause}), retrying…`);
+      await new Promise((resolve) => setTimeout(resolve, 750));
+    }
+  }
+  return [];
 }

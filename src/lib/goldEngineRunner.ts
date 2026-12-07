@@ -83,6 +83,16 @@ async function getCachedHtfCandles(tf: "1h" | "4h" | "1d", ttlMs: number): Promi
   return candles;
 }
 
+function describeWorkerError(err: any): string {
+  const message = err?.message || "Unknown worker error";
+  const cause = err?.cause;
+  const detail = cause?.code || cause?.errno || cause?.message || err?.code;
+  if (detail && !String(message).includes(String(detail))) {
+    return `${message} (${detail})`;
+  }
+  return message;
+}
+
 const g = globalThis as unknown as {
   __goldCycleInFlight?: Promise<any> | null;
   __goldBgWorkerStarted?: boolean;
@@ -127,14 +137,16 @@ export function startGoldBackgroundWorker() {
         g.__goldBgWorkerStats.lastError = null;
       }
     } catch (err: any) {
+      const reason = describeWorkerError(err);
+      console.error("[GoldWorker] Background cycle failed:", reason, err?.cause || "");
       if (g.__goldBgWorkerStats) {
         g.__goldBgWorkerStats.lastRunAt = Date.now();
-        g.__goldBgWorkerStats.lastError = err?.message || "Worker tick error";
+        g.__goldBgWorkerStats.lastError = reason;
       }
       void notifyGoldError({
         accountMode: "24/7 Cloud Worker",
         action: "Background Cycle",
-        error: err?.message || "Unknown worker error",
+        error: reason,
       });
     }
   };
@@ -228,7 +240,23 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       candles = fallbackCandles;
     }
 
-    const livePrice = mt5Snap?.spot?.mid || binanceSnap?.spot?.mid || snapshot?.spot?.mid || candles[candles.length - 1]?.close || 2650;
+    const brokerPrice = mt5Snap?.spot?.mid || binanceSnap?.spot?.mid || snapshot?.spot?.mid;
+    if (!brokerPrice && candles.length === 0) {
+      // Never tick demo SL/TP or auto-trade on a synthetic fallback price.
+      console.warn("[GoldWorker] No gold price source available this cycle — skipping analysis and demo tick");
+      void notifyGoldError({
+        accountMode: "24/7 Cloud Worker",
+        action: "Market Data",
+        error: "No gold price feed available — cycle skipped (Binance XAUUSDT and all broker feeds are unreachable)",
+      });
+      return {
+        success: false,
+        error: "No gold price feed available (Binance XAUUSDT and all broker feeds are unreachable)",
+        config,
+      };
+    }
+
+    const livePrice = brokerPrice || candles[candles.length - 1]?.close || 2650;
     const isMt5Live = Boolean(mt5Cfg?.enabled && mt5Snap);
     const isBinanceLive = !isMt5Live && Boolean(binanceCfg?.enabled && binanceSnap);
     const isCTraderLive = !isMt5Live && !isBinanceLive && Boolean(accessToken && active && snapshot);

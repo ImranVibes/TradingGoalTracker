@@ -85,26 +85,37 @@ async function mt5Fetch<T = any>(
   body?: Record<string, any>,
   timeoutMs = 15000
 ): Promise<T> {
-  const url = `${getBridgeBaseUrl(cfg)}${path}`;
+  const baseUrl = getBridgeBaseUrl(cfg);
+  const url = `${baseUrl}${path}`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let res: Response;
   try {
-    const res = await fetch(url, {
+    res = await fetch(url, {
       method,
       headers: getBridgeHeaders(cfg),
       body: body ? JSON.stringify(body) : undefined,
       cache: "no-store",
       signal: controller.signal,
     });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const msg = data?.detail || data?.error || `MT5 bridge HTTP ${res.status}`;
-      throw new Error(String(msg));
-    }
-    return data as T;
+  } catch (err: any) {
+    const cause = err?.cause?.code || err?.cause?.message || err?.message || "unknown error";
+    const reason =
+      err?.name === "AbortError"
+        ? `timed out after ${Math.round(timeoutMs / 1000)}s`
+        : cause;
+    throw new Error(
+      `MT5 bridge unreachable at ${baseUrl} (${reason}). Check that the bridge container is running and reachable from this app.`
+    );
   } finally {
     clearTimeout(timer);
   }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const msg = data?.detail || data?.error || `MT5 bridge HTTP ${res.status}`;
+    throw new Error(String(msg));
+  }
+  return data as T;
 }
 
 export async function connectMt5Account(cfg: StoredGoldMt5Config, plainPassword?: string) {
