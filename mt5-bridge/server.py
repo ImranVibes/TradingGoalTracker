@@ -65,6 +65,12 @@ STATE = {
     "symbol": None,
 }
 
+# Last successful login, so a restart resumes trading instead of sitting disconnected until the
+# app happens to call /connect again (which it only does when it thinks the bridge is idle).
+# The file lives in the persistent /config volume, next to the terminal's own credentials.
+LAST_CREDS_PATH = "/config/.bridge_session.json"
+STARTUP_SESSION_RESTORE_SEC = float(os.environ.get("MT5_RESTORE_SEC", "300"))
+
 
 def check_auth(authorization: Optional[str]):
     if not BRIDGE_TOKEN:
@@ -455,13 +461,13 @@ class CloseReq(BaseModel):
 
 @app.get("/health")
 def health():
+    # Unauthenticated on purpose: Docker/Coolify probe it without a token. It must therefore
+    # reveal nothing about the account - no login, no broker server name.
     snap = read_snapshot(max_age_sec=30.0)
     return {
         "ok": True,
         "bridge": "BridgeEA",
         "connected": bool(snap and snap.get("connected")),
-        "login": snap.get("login") if snap else STATE["login"],
-        "server": snap.get("server") if snap else STATE["server"],
     }
 
 
@@ -526,6 +532,56 @@ def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)
             _CONNECT_LOCK.release()
 
 
+def _remember_session(login: int, password: str, server: str, symbol: Optional[str]) -> None:
+    """Persist the login so a container restart can resume MT5 without the app re-sending it."""
+    try:
+        payload = {"login": int(login), "password": password, "server": server, "symbol": symbol}
+        tmp = LAST_CREDS_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f)
+        os.replace(tmp, LAST_CREDS_PATH)
+        try:
+            os.chmod(LAST_CREDS_PATH, 0o600)
+        except OSError:
+            pass
+    except Exception:
+        pass
+
+
+def _restore_session() -> None:
+    """Resume the last known MT5 session after a restart (best effort, never fatal)."""
+    try:
+        if not os.path.isfile(LAST_CREDS_PATH):
+            return
+        with open(LAST_CREDS_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        login = int(data.get("login") or 0)
+        password = str(data.get("password") or "")
+        server = str(data.get("server") or "")
+        if login <= 0 or not password or not server:
+            return
+        snap = read_snapshot(max_age_sec=STATE.get("restore_age", 86400.0))
+        if snap and snap.get("connected") and int(snap.get("login") or 0) == login:
+            STATE["login"], STATE["password"], STATE["server"] = login, password, server
+            return
+        print(f"[mt5-bridge] restoring MT5 session for {login} on {server}", flush=True)
+        req = ConnectReq(login=login, password=password, server=server, symbol=data.get("symbol"))
+        _connect(req, None)
+        print(f"[mt5-bridge] MT5 session restored for {login}", flush=True)
+    except Exception as exc:  # noqa: BLE001 - restoration must never stop the bridge
+        print(f"[mt5-bridge] session restore skipped: {exc}", flush=True)
+
+
+@app.on_event("startup")
+def _startup_restore() -> None:
+    def runner():
+        # Give the terminal time to open before demanding a login.
+        time.sleep(8.0)
+        _restore_session()
+
+    threading.Thread(target=runner, daemon=True).start()
+
+
 def _connect(req: ConnectReq, authorization: Optional[str]):
     check_auth(authorization)
     os.makedirs(bridge_dir(), exist_ok=True)
@@ -538,6 +594,7 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
         STATE["password"] = req.password
         STATE["server"] = req.server
         STATE["symbol"] = req.symbol.strip() if req.symbol else snap.get("symbol")
+        _remember_session(req.login, req.password, req.server, STATE["symbol"])
         return {
             "success": True,
             "login": int(snap["login"]),
@@ -667,6 +724,7 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
                 STATE["password"] = req.password
                 STATE["server"] = req.server
                 STATE["symbol"] = req.symbol.strip() if req.symbol else s.get("symbol")
+                _remember_session(req.login, req.password, req.server, STATE["symbol"])
                 return {
                     "success": True,
                     "login": int(s["login"]),
