@@ -27,6 +27,11 @@ import {
 } from "./binaryStrategy";
 import { fetchEconomicCalendar, type EconomicEventItem } from "./goldNews";
 import {
+  DEFAULT_BINARY_NEWS_RESTRICTIONS,
+  binaryNewsBlackoutReason,
+  type BinaryNewsRestrictions,
+} from "./binaryNews";
+import {
   DEFAULT_BINARY_TELEGRAM_BOT_TOKEN,
   DEFAULT_BINARY_TELEGRAM_CHAT_ID,
   notifyBinaryError,
@@ -101,7 +106,9 @@ export interface BinaryBotConfig {
 
   // Economic News Blackout (Forex & Metals)
   newsBlackoutEnabled: boolean;
+  /** Legacy single window, kept for compatibility with older saved configs. */
   newsBlackoutMins: number;
+  news: BinaryNewsRestrictions;
 
   // AI Auto-Prune Rule
   autoPruneEnabled: boolean;
@@ -168,6 +175,9 @@ export interface BinaryEngineState {
   strategyPausedUntilByKey?: Record<string, number>;
   peakTodayNetPnl?: number;
   peakTodayDate?: string;
+  /** Last news lockout we logged, so the activity feed is not flooded every scan. */
+  newsBlackoutReason?: string | null;
+  newsBlackoutLoggedAt?: number;
   radarOpportunities: RadarOpportunity[];
   lastCandlesByKey: Record<string, DerivCandle[]>;
   activityLog: BinaryActivityLogEntry[];
@@ -240,6 +250,7 @@ export const DEFAULT_BINARY_CONFIG: BinaryBotConfig = {
   trailingProfitLockPct: 60,
   newsBlackoutEnabled: true,
   newsBlackoutMins: 20,
+  news: DEFAULT_BINARY_NEWS_RESTRICTIONS,
 
   autoPruneEnabled: false,
   autoPruneMinWinRate: 55,
@@ -338,6 +349,7 @@ export async function saveBinaryBotConfig(patch: Partial<BinaryBotConfig>): Prom
     trailingProfitLockPct: Math.min(Math.max(Number(patch.trailingProfitLockPct ?? current.trailingProfitLockPct) || 60, 10), 95),
     newsBlackoutEnabled: patch.newsBlackoutEnabled ?? current.newsBlackoutEnabled ?? true,
     newsBlackoutMins: Math.min(Math.max(Math.round(Number(patch.newsBlackoutMins ?? current.newsBlackoutMins) || 20), 5), 60),
+    news: normalizeNewsRestrictions(patch.news, current.news),
     autoPruneMinWinRate: Math.min(Math.max(Number(patch.autoPruneMinWinRate ?? current.autoPruneMinWinRate) || 55, 30), 85),
     autoPruneWindow: Math.min(Math.max(Math.round(Number(patch.autoPruneWindow ?? current.autoPruneWindow) || 20), 5), 100),
     calibrationMinWinRate: Math.min(Math.max(Number(patch.calibrationMinWinRate ?? current.calibrationMinWinRate) || 60, 45), 85),
@@ -788,39 +800,41 @@ export async function fetchSingleChartFast(
   return { candles, opportunity };
 }
 
-const CURRENCY_MAP: Record<string, string> = {
-  USD: "USD",
-  EUR: "EUR",
-  GBP: "GBP",
-  JPY: "JPY",
-  AUD: "AUD",
-  CAD: "CAD",
-  CHF: "CHF",
-  NZD: "NZD",
-  XAU: "USD",
-  XAG: "USD",
-};
 
+/**
+ * News gate for one symbol. Delegates to the shared guard so the per-impact windows (high 15m,
+ * medium 10m by default), forex-only mode and the exempt list all apply. Kept as a thin wrapper
+ * so the existing call site keeps its shape.
+ */
 function isNewsBlackoutForSymbol(
   symbol: string,
   events: EconomicEventItem[],
-  blackoutMins: number
+  restrictions: BinaryNewsRestrictions
 ): string | null {
-  if (!/^(frx|WLD)/i.test(symbol) || events.length === 0) return null;
-  const upper = symbol.toUpperCase();
-  const matchedCurrencies = Object.keys(CURRENCY_MAP).filter((c) => upper.includes(c));
-  if (matchedCurrencies.length === 0) matchedCurrencies.push("USD");
-  const cSet = new Set(matchedCurrencies.map((c) => CURRENCY_MAP[c]));
+  return binaryNewsBlackoutReason(symbol, events, restrictions);
+}
 
-  for (const ev of events) {
-    if (ev.impact !== "VERY_HIGH" && ev.impact !== "HIGH") continue;
-    if (Math.abs(ev.minutesUntil) > blackoutMins) continue;
-    const evCountry = (ev.country || "").toUpperCase();
-    if (cSet.has(evCountry) || evCountry === "USD") {
-      return `${ev.title} (${evCountry}, ${ev.minutesUntil >= 0 ? `in ${ev.minutesUntil}m` : `${Math.abs(ev.minutesUntil)}m ago`})`;
-    }
-  }
-  return null;
+/** Merge a partial news patch over the current rules, clamping windows to sane ranges. */
+export function normalizeNewsRestrictions(
+  patch: Partial<BinaryNewsRestrictions> | undefined,
+  current: Partial<BinaryNewsRestrictions> | undefined
+): BinaryNewsRestrictions {
+  const base = { ...DEFAULT_BINARY_NEWS_RESTRICTIONS, ...(current || {}) };
+  const next: BinaryNewsRestrictions = { ...base, ...(patch || {}) };
+  const clamp = (v: unknown, min: number, max: number, fallback: number) => {
+    const n = Math.round(Number(v));
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(Math.max(n, min), max);
+  };
+  next.highMins = clamp(next.highMins, 5, 60, 15);
+  next.mediumMins = clamp(next.mediumMins, 5, 60, 10);
+  next.lowMins = clamp(next.lowMins, 0, 60, 5);
+  next.enabled = Boolean(next.enabled);
+  next.blockLowImpact = Boolean(next.blockLowImpact);
+  next.blockUsdOnly = Boolean(next.blockUsdOnly);
+  next.forexSymbolsOnly = Boolean(next.forexSymbolsOnly);
+  next.exemptSymbols = typeof next.exemptSymbols === "string" ? next.exemptSymbols : "";
+  return next;
 }
 
 export function matchesTradeMarketScope(
@@ -1622,7 +1636,8 @@ export async function runBinaryEngineCycle(
         );
       } else {
         let newsEvents: EconomicEventItem[] = [];
-        if (config.newsBlackoutEnabled) {
+        const newsRules: BinaryNewsRestrictions = normalizeNewsRestrictions(config.news, undefined);
+        if (config.newsBlackoutEnabled && newsRules.enabled) {
           try {
             const cal = await fetchEconomicCalendar();
             newsEvents = cal.events || [];
@@ -1637,9 +1652,17 @@ export async function runBinaryEngineCycle(
           if (o.confidence < config.minConfidence) return false;
           if (openList.filter((c) => c.symbol === o.symbol).length >= config.maxTradesPerSymbol) return false;
           if ((Date.now() - (state.lastTradeTimeBySymbol[o.symbol] || 0)) / 1000 < config.cooldownSeconds) return false;
-          if (config.newsBlackoutEnabled) {
-            const blackoutReason = isNewsBlackoutForSymbol(o.symbol, newsEvents, config.newsBlackoutMins);
-            if (blackoutReason) return false;
+          // Blocking rules: high impact ±15m, medium impact ±10m, low impact never (by default).
+          if (config.newsBlackoutEnabled && newsRules.enabled) {
+            const blackoutReason = isNewsBlackoutForSymbol(o.symbol, newsEvents, newsRules);
+            if (blackoutReason) {
+              if (!state.newsBlackoutReason || Date.now() - (state.newsBlackoutLoggedAt || 0) > 5 * 60 * 1000) {
+                appendLog(state, "WARN", `News pause: ${blackoutReason} — skipping ${o.symbol}.`);
+                state.newsBlackoutReason = blackoutReason;
+                state.newsBlackoutLoggedAt = Date.now();
+              }
+              return false;
+            }
           }
           return true;
         });

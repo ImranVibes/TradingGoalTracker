@@ -113,14 +113,14 @@ def send_ea_cmd(params: dict, timeout_sec: float = 12.0) -> dict:
     body = "\n".join(lines) + "\n"
 
     with _cmd_lock:
+        tmp_path = os.path.join(active, "cmd.tmp")
+        cmd_path = os.path.join(active, "cmd.txt")
         # Clean stale cmd if any
         if os.path.exists(cmd_path):
             try:
                 os.remove(cmd_path)
             except Exception:
                 pass
-        tmp_path = os.path.join(active, "cmd.tmp")
-        cmd_path = os.path.join(active, "cmd.txt")
         with open(tmp_path, "w", encoding="utf-8") as f:
             f.write(body)
         os.replace(tmp_path, cmd_path)
