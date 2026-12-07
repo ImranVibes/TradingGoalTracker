@@ -39,6 +39,11 @@ launch_ours() {
   su -s /bin/bash abc -c "WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES=\"mscoree,mshtml=\" wine \"$win\" /portable \"/config:C:\\\\mt5_autologin.ini\"" &
 }
 
+if [ "$1" = "--resolve-only" ]; then
+  echo "find_terminal=[$(find_terminal)]"
+  exit 0
+fi
+
 echo "[mt5-bridge] Starting FastAPI MT5 BridgeEA server on port 8000..."
 uvicorn server:app --host 0.0.0.0 --port 8000 &
 

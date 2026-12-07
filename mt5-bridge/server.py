@@ -459,6 +459,20 @@ class CloseReq(BaseModel):
     pct: int = 100
 
 
+@app.get("/diag/terminal")
+def diag_terminal():
+    """What autostart would pick, and what is on disk. Authenticated like every other route."""
+    out = subprocess.run(["bash", "/app/start-bridge.sh", "--resolve-only"], capture_output=True, text=True, timeout=30)
+    return {
+        "preferred": preferred_terminal_dir(),
+        "all": discover_terminals()[:6],
+        "resolve_stdout": (out.stdout or "")[-600:],
+        "resolve_stderr": (out.stderr or "")[-400:],
+        "ini_exists": os.path.isfile("/config/.wine/drive_c/mt5_autologin.ini"),
+        "running": subprocess.run(["pgrep", "-a", "-u", "abc", "-f", "terminal64.exe"], capture_output=True, text=True).stdout[:400],
+    }
+
+
 @app.get("/health")
 def health():
     # Unauthenticated on purpose: Docker/Coolify probe it without a token. It must therefore
