@@ -17,8 +17,9 @@ find_terminal() {
   local exness="" other=""
   while IFS= read -r exe; do
     [ -n "$exe" ] || continue
+    # Stock MetaTrader installs (no broker suffix) never carry our EA path context.
     case "$(dirname "$exe")" in
-      *"MetaTrader 5"|*/"Program Files/MetaTrader 5") continue ;;
+      *"/Program Files/MetaTrader 5") continue ;;
     esac
     [ -f "$(dirname "$exe")/MQL5/Experts/BridgeEA.ex5" ] || continue
     case "$exe" in
