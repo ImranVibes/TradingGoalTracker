@@ -382,10 +382,17 @@ void ProcessCommand()
 
 int OnInit()
 {
-   FolderCreate("bridge", FILE_COMMON);
+   // Breadcrumb: if the terminal reports "loaded successfully" but never prints the final line,
+   // this file shows exactly how far init got before Wine cancelled it.
+   Print("BridgeEA init: start");
+   bool folderOk = FolderCreate("bridge", FILE_COMMON);
+   int folderErr = GetLastError();
+   Print("BridgeEA init: FolderCreate=", folderOk, " err=", folderErr,
+         " common=", TerminalInfoString(TERMINAL_COMMONDATA_PATH));
    ResolveGoldSymbol("");
    EventSetMillisecondTimer(50);
    WriteSnapshot();
+   Print("BridgeEA init: snapshot written, snapshot=", FileIsExist("bridge\\snapshot.json", FILE_COMMON));
    Print("BridgeEA initialized for Gold Portal");
    return(INIT_SUCCEEDED);
 }
