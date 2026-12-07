@@ -275,11 +275,14 @@ def ensure_bridge_ea_compiled(term_dir: str):
     shutil.chown(c_mq5, user="abc", group="abc")
 
     win_editor = os.path.join(term_dir, "MetaEditor64.exe").replace("/config/.wine/drive_c", "C:").replace("/", "\\")
+    # Compile in portable mode and from a zero-space path: MetaEditor refuses to open paths that
+    # contain spaces (e.g. "C:\\Program Files\\MetaTrader 5 EXNESS") and otherwise falls back to
+    # whatever terminal instance is already registered, compiling the wrong MQL5 tree.
     res = subprocess.run(
         [
             "su", "-s", "/bin/bash", "abc", "-c",
             f'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" '
-            f'timeout 30 wine "{win_editor}" /compile:C:\\\\BridgeEA.mq5 /log:C:\\\\BridgeEA.log'
+            f'timeout 60 wine "{win_editor}" /portable /compile:C:\\\\BridgeEA.mq5 /log:C:\\\\BridgeEA.log'
         ],
         capture_output=True,
         text=True,
