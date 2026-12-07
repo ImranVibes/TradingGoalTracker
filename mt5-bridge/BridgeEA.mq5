@@ -27,7 +27,7 @@ string ResolveGoldSymbol(string preferred = "")
    if(g_goldSymbol != "" && SymbolSelect(g_goldSymbol, true))
       return g_goldSymbol;
 
-   string candidates[] = {"XAUUSD", "XAUUSD.r", "XAUUSD.raw", "XAUUSDm", "XAUUSD+", "XAUUSDpro", "GOLD", "XAU/USD"};
+   string candidates[] = {"XAUUSD", "XAUUSDm", "XAUUSDc", "XAUUSDm.", "XAUUSD.r", "XAUUSD.raw", "XAUUSD+", "XAUUSDpro", "GOLD", "XAU/USD"};
    for(int i = 0; i < ArraySize(candidates); i++)
    {
       if(SymbolSelect(candidates[i], true))

@@ -92,32 +92,73 @@ def send_ea_cmd(params: dict, timeout_sec: float = 12.0) -> dict:
     raise HTTPException(status_code=504, detail="MT5 BridgeEA command timeout")
 
 
+def discover_terminals() -> list:
+    """Every MetaTrader 5 terminal install in the Wine prefix, newest first."""
+    best = {}
+    for pattern in ("/config/.wine/drive_c/Program Files*/**/terminal64.exe", "/config/.wine/drive_c/**/terminal64.exe"):
+        for path in glob.glob(pattern, recursive=True):
+            try:
+                mtime = os.path.getmtime(path)
+            except OSError:
+                continue
+            if path not in best or mtime > best[path]:
+                best[path] = mtime
+    return [p for p, _ in sorted(best.items(), key=lambda kv: kv[1], reverse=True)]
+
+
+def terminal_matches_broker(term_dir: str, server_name: str) -> bool:
+    """A terminal is a candidate when its server.dat mentions the requested broker."""
+    srv_l = (server_name or "").lower().strip()
+    if not srv_l:
+        return False
+    inst_dir = os.path.join(term_dir, "config")
+    try:
+        names = os.listdir(inst_dir)
+    except OSError:
+        return False
+    for name in names:
+        if ".srv" not in name.lower():
+            continue
+        try:
+            with open(os.path.join(inst_dir, name), "rb") as f:
+                blob = f.read().decode("utf-16-le", errors="ignore").lower()
+        except OSError:
+            continue
+        if srv_l in blob or srv_l.replace("-", " ") in blob:
+            return True
+    return False
+
+
+def sorted_terminals_hint() -> str:
+    names = []
+    for path in discover_terminals():
+        for entry in os.listdir(os.path.join(os.path.dirname(path), "config")) if os.path.isdir(os.path.join(os.path.dirname(path), "config")) else []:
+            if ".srv" in entry.lower() and entry not in names:
+                names.append(os.path.splitext(entry)[0])
+    return ", ".join(sorted(names)[:8]) or "none detected"
+
+
 def find_terminal_dir(server_name: str) -> str:
-    srv_l = (server_name or "").lower()
-    fp_dir = "/config/.wine/drive_c/Program Files/FP Markets MetaTrader 5"
-    default_dir = "/config/.wine/drive_c/Program Files/MetaTrader 5"
+    """Pick the terminal that can actually serve this broker.
 
-    if "fpmarket" in srv_l:
-        if not os.path.isfile(os.path.join(fp_dir, "terminal64.exe")):
-            if os.path.isfile("/opt/fpmarkets5setup.exe"):
-                subprocess.run(
-                    [
-                        "su", "-s", "/bin/bash", "abc", "-c",
-                        'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" '
-                        'timeout 90 wine /opt/fpmarkets5setup.exe /auto'
-                    ],
-                    check=False,
-                )
-        if os.path.isfile(os.path.join(fp_dir, "terminal64.exe")):
-            return fp_dir
+    Broker-agnostic: prefer a terminal whose server files advertise the broker, then any
+    terminal already carrying the bridge EA, then the newest install. Never assumes a
+    specific broker's folder name -- an EXNESS login must not resolve to the FP Markets
+    terminal just because that is the only one on disk.
+    """
+    terminals = discover_terminals()
+    if not terminals:
+        raise HTTPException(status_code=503, detail="MT5 terminal64.exe not installed yet")
 
-    if os.path.isfile(os.path.join(default_dir, "terminal64.exe")):
-        return default_dir
+    for path in terminals:
+        if terminal_matches_broker(os.path.dirname(path), server_name):
+            return os.path.dirname(path)
 
-    matches = glob.glob("/config/.wine/drive_c/Program Files*/**/terminal64.exe", recursive=True)
-    if matches:
-        return os.path.dirname(matches[0])
-    raise HTTPException(status_code=503, detail="MT5 terminal64.exe not installed yet")
+    for path in terminals:
+        if os.path.isfile(os.path.join(os.path.dirname(path), "MQL5", "Experts", "BridgeEA.ex5")):
+            return os.path.dirname(path)
+
+    return os.path.dirname(terminals[0])
 
 
 def ensure_bridge_ea_compiled(term_dir: str):
@@ -248,6 +289,18 @@ def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)
         }
 
     term_dir = find_terminal_dir(req.server)
+    if not terminal_matches_broker(term_dir, req.server):
+        # Launching a terminal that has never seen this broker stalls until MT5's own network
+        # timeout (~60s), which surfaces in the app as an unexplained "bridge unreachable".
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                f"This MT5 bridge is not configured for broker '{req.server}'. "
+                f"Terminal '{os.path.basename(term_dir)}' has no server files for it. "
+                "Redeploy the bridge image with that broker's MT5 installer, or connect a broker "
+                f"supported here ({sorted_terminals_hint()})."
+            ),
+        )
     ensure_bridge_ea_compiled(term_dir)
 
     ini_path = "/config/.wine/drive_c/mt5_autologin.ini"
@@ -325,11 +378,13 @@ def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)
         check=False,
     )
     time.sleep(2.0)
+    log_dir = os.path.join(term_dir, "logs")
     log_tail = subprocess.getoutput(
-        "python3 -c \"import glob; files=sorted(glob.glob('/config/.wine/drive_c/Program Files/FP Markets MetaTrader 5/logs/*.log')); "
-        "print(open(files[-1],'rb').read().decode('utf-16-le', errors='ignore')[-1500:] if files else '')\" 2>&1"
+        "python3 -c \"import glob,os,shlex,sys; d=sys.argv[1]; files=sorted(glob.glob(os.path.join(d,'*.log')), key=os.path.getmtime); "
+        "print(open(files[-1],'rb').read().decode('utf-16-le', errors='ignore')[-1500:] if files else 'no MT5 logs yet')\" "
+        + shlex.quote(log_dir) + " 2>&1"
     )
-    raise HTTPException(status_code=503, detail=f"{detail} | log={log_tail}")
+    raise HTTPException(status_code=503, detail=f"{detail} | term={term_dir} | log={log_tail}")
 
 
 @app.get("/snapshot")

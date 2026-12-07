@@ -14,9 +14,10 @@ RUN mkdir -pm755 /etc/apt/keyrings && \
       wine-staging-i386=11.10~bookworm-1 && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
-# FastAPI bridge deps + pre-stage FP Markets MT5 installer (contains FPMarketsLtd-Demo2 / Live servers.dat)
+# FastAPI bridge deps + pre-stage broker MT5 installers (each carries its own servers.dat)
 RUN pip3 install --no-cache-dir --break-system-packages fastapi uvicorn pydantic && \
-    curl -fsSL "https://download.mql5.com/cdn/web/first.prudential.markets/mt5/fpmarkets5setup.exe" -o /opt/fpmarkets5setup.exe
+    curl -fsSL "https://download.mql5.com/cdn/web/first.prudential.markets/mt5/fpmarkets5setup.exe" -o /opt/fpmarkets5setup.exe && \
+    curl -fsSL "https://download.mql5.com/cdn/web/exness.technologies.ltd/mt5/exness5setup.exe" -o /opt/exness5setup.exe
 
 WORKDIR /app
 COPY BridgeEA.mq5 /app/BridgeEA.mq5
