@@ -104,9 +104,13 @@ async function mt5Fetch<T = any>(
       err?.name === "AbortError"
         ? `timed out after ${Math.round(timeoutMs / 1000)}s`
         : cause;
-    throw new Error(
-      `MT5 bridge unreachable at ${baseUrl} (${reason}). Check that the bridge container is running and reachable from this app.`
-    );
+    // A timeout means the bridge accepted the request but MT5 is still starting (a first launch
+    // recompiles the MQL5 library). That is not the same as an unreachable container.
+    const hint =
+      err?.name === "AbortError"
+        ? "The bridge answered but MT5 did not finish starting in time; the account is still logging in, retry shortly."
+        : "Check that the bridge container is running and reachable from this app.";
+    throw new Error(`MT5 bridge at ${baseUrl} (${reason}). ${hint}`);
   } finally {
     clearTimeout(timer);
   }
@@ -141,7 +145,7 @@ export async function connectMt5Account(cfg: StoredGoldMt5Config, plainPassword?
       server: cfg.server,
       symbol: cfg.symbol || undefined,
     },
-    60000
+    240000
   );
 }
 

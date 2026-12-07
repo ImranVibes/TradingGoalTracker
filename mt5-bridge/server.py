@@ -23,6 +23,9 @@ CMD_TMP_PATH = os.path.join(COMMON_BRIDGE_DIR, "cmd.tmp")
 
 _cmd_lock = threading.Lock()
 
+# A first MT5 launch recompiles the whole MQL5 library; allow for it before giving up.
+CONNECT_WAIT_SEC = float(os.environ.get("MT5_CONNECT_WAIT_SEC", "240"))
+
 STATE = {
     "login": None,
     "password": None,
@@ -290,8 +293,26 @@ def ensure_bridge_ea_compiled(term_dir: str):
         check=False,
     )
     if os.path.isfile(c_ex5):
+        # /portable changes the terminal's data root, so the terminal also needs to see files
+        # where /portable makes it look, not only in the Roaming data folder.
+        for extra in ("/config/.wine/drive_c/Program Files", "/config/.wine/drive_c/Program Files (x86)"):
+            try:
+                target = [
+                    os.path.join(extra, name, "MQL5", "Experts")
+                    for name in os.listdir(extra)
+                    if os.path.isdir(os.path.join(extra, name, "MQL5", "Experts"))
+                ]
+            except OSError:
+                continue
+            for experts in target:
+                try:
+                    shutil.copyfile("/app/BridgeEA.mq5", os.path.join(experts, "BridgeEA.mq5"))
+                    shutil.copyfile(c_ex5, os.path.join(experts, "BridgeEA.ex5"))
+                except OSError:
+                    pass
         shutil.copyfile(c_ex5, dst_ex5)
         subprocess.run(["chown", "-R", "abc:abc", term_dir], check=False)
+        subprocess.run(["chown", "-R", "abc:abc", "/config/.wine/drive_c/Program Files"], check=False)
         return
 
     log_txt = ""
@@ -449,12 +470,10 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
             f"Period=M1\n"
         )
 
-    # Remove old snapshot so we wait for a fresh login snapshot
-    if os.path.isfile(SNAP_PATH):
-        try:
-            os.remove(SNAP_PATH)
-        except Exception:
-            pass
+    # Keep the last snapshot, but remember it so a previous session's "connected" can never be
+    # mistaken for this login succeeding.
+    prev_snap = read_snapshot(max_age_sec=86400.0)
+    prev_ts = int(prev_snap.get("ts") or 0) if prev_snap else 0
 
     subprocess.run(["pkill", "-TERM", "-u", "abc", "-f", "terminal64.exe"], check=False)
     time.sleep(2.5)
@@ -472,11 +491,13 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
         stderr=subprocess.DEVNULL,
     )
 
-    deadline = time.time() + 50.0
+    # A terminal's first launch recompiles its MQL5 library, which can take minutes on Wine;
+    # the EA is killed by MT5 if it is still initializing when that finishes ("execution canceled").
+    deadline = time.time() + CONNECT_WAIT_SEC
     last_snap = None
     while time.time() < deadline:
         s = read_snapshot(max_age_sec=10.0)
-        if s:
+        if s and int(s.get("ts") or 0) > prev_ts:
             last_snap = s
             if s.get("connected") and int(s.get("login") or 0) == int(req.login):
                 STATE["login"] = int(req.login)
