@@ -665,10 +665,16 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
                 }
         time.sleep(0.5)
 
+    ea_ex5 = os.path.isfile(os.path.join(term_dir, "MQL5", "Experts", "BridgeEA.ex5"))
+    common_dir = os.path.join(term_dir, "Common", "Files")
+    ea_state = (
+        f"ea_ex5={ea_ex5} common={os.path.isdir(common_dir)} "
+        f"experts={len(glob.glob(os.path.join(term_dir, 'MQL5', 'Experts', '*.ex5')))}"
+    )
     detail = (
         "MT5 login timed out (last snapshot: "
         f"login={last_snap.get('login') if last_snap else None}, "
-        f"connected={last_snap.get('connected') if last_snap else None})"
+        f"connected={last_snap.get('connected') if last_snap else None}) | {ea_state}"
     )
     # Do NOT stop the terminal here. A first launch recompiles the MQL5 library and then starts
     # the EA; killing it mid-flight logs "initializing of BridgeEA failed ... (execution canceled)"
