@@ -305,6 +305,11 @@ def find_terminal_dir(server_name: str) -> str:
         if terminal_matches_broker(os.path.dirname(path), server_name):
             return os.path.dirname(path)
 
+    # A broker-named install is strong evidence even before it has launched (no servers.dat yet).
+    named = find_broker_terminal(server_name)
+    if named:
+        return named
+
     for path in terminals:
         if os.path.isfile(os.path.join(os.path.dirname(path), "MQL5", "Experts", "BridgeEA.ex5")):
             return os.path.dirname(path)
@@ -500,6 +505,12 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
         elif install_for_broker(req.server):
             term_dir = find_broker_terminal(req.server) or find_terminal_dir(req.server)
 
+    # Last resort before refusing: a stale generic install that cannot serve this broker would
+    # otherwise be relaunched forever (its folder does not name the broker and it ships no servers).
+    if not terminal_matches_broker(term_dir, req.server) and not find_broker_terminal(req.server):
+        if install_for_broker(req.server):
+            term_dir = find_broker_terminal(req.server) or term_dir
+
     verified = terminal_matches_broker(term_dir, req.server) or term_dir == find_broker_terminal(req.server)
     if not verified:
         raise HTTPException(
@@ -538,10 +549,12 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
     prev_snap = read_snapshot(max_age_sec=86400.0)
     prev_ts = int(prev_snap.get("ts") or 0) if prev_snap else 0
 
+    # Kill every terminal, not just the one we are about to start: an unrelated terminal left over
+    # from a previous broker holds the Wine session and would keep running against the old account.
     subprocess.run(["pkill", "-TERM", "-u", "abc", "-f", "terminal64.exe"], check=False)
     time.sleep(2.5)
     subprocess.run(["pkill", "-9", "-u", "abc", "-f", "terminal64.exe"], check=False)
-    time.sleep(1.0)
+    time.sleep(1.5)
 
     win_term = os.path.join(term_dir, "terminal64.exe").replace("/config/.wine/drive_c", "C:").replace("/", "\\")
     subprocess.Popen(
