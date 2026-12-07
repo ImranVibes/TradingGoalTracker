@@ -719,6 +719,9 @@ def _startup_restore() -> None:
             print("[mt5-bridge] terminals found: " + repr(discover_terminals()[:4]), flush=True)
         except Exception:
             pass
+        # A rebuilt image has no Wine drive C. Install the broker terminal from the persisted
+        # session now, while the API is still starting, so the first /connect is a plain login.
+        _ensure_terminal_installed()
         try:
             terms = discover_terminals()
             if terms:
@@ -729,6 +732,29 @@ def _startup_restore() -> None:
         _restore_session()
 
     threading.Thread(target=runner, daemon=True).start()
+
+
+def _ensure_terminal_installed() -> None:
+    """Install the broker terminal if the Wine prefix has none yet (blocking, bounded).
+
+    Runs in the startup thread, never inside a request: a full MT5 install takes several
+    minutes, which no HTTP caller can wait for.
+    """
+    try:
+        if discover_terminals():
+            return
+        server = str(STATE.get("server") or "")
+        if not server and os.path.isfile(LAST_CREDS_PATH):
+            with open(LAST_CREDS_PATH, "r", encoding="utf-8") as f:
+                server = str(json.load(f).get("server") or "")
+        if not server:
+            print("[mt5-bridge] no persisted login; POST /connect owns the first install", flush=True)
+            return
+        print(f"[mt5-bridge] no terminal installed; installing for {server}", flush=True)
+        ok = install_for_broker(server)
+        print(f"[mt5-bridge] bootstrap install ok={ok} terminals={discover_terminals()[:2]}", flush=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[mt5-bridge] bootstrap install skipped: {exc}", flush=True)
 
 
 def _connect(req: ConnectReq, authorization: Optional[str]):
