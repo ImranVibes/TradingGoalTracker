@@ -38,9 +38,20 @@ export async function notifyGoldError(params: {
   error: string;
   details?: string;
 }) {
-  const key = `${params.accountMode}:${params.action}:${params.error.slice(0, 80)}`;
+  // One bridge restart used to page three times with three different wordings of the same
+  // outage (socket reset, login timeout, socket reset again). Collapse by cause, not by text.
+  const raw = String(params.error || "");
+  const cause =
+    /UND_ERR_SOCKET|fetch failed|ECONNREFUSED|socket/i.test(raw)
+      ? "bridge-socket"
+      : /timed out|timeout|did not finish starting/i.test(raw)
+        ? "bridge-timeout"
+        : raw.slice(0, 80);
+  const key = `${params.accountMode}:${params.action}:${cause}`;
   const last = recentErrorSent.get(key) || 0;
-  if (Date.now() - last < 5 * 60 * 1000) return false;
+  // An MT5 restart genuinely takes minutes, so an outage must stay quiet for a while.
+  const cooldown = cause.startsWith("bridge-") ? 20 * 60 * 1000 : 5 * 60 * 1000;
+  if (Date.now() - last < cooldown) return false;
   recentErrorSent.set(key, Date.now());
 
   const msg = [

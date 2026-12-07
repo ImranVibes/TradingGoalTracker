@@ -572,11 +572,39 @@ def _restore_session() -> None:
         print(f"[mt5-bridge] session restore skipped: {exc}", flush=True)
 
 
+def _launch_terminal_with_config(term_dir: str) -> None:
+    """Start the terminal with the persisted start config (auto-login + EA on start)."""
+    ini_path = "/config/.wine/drive_c/mt5_autologin.ini"
+    if not os.path.isfile(ini_path):
+        return
+    running = subprocess.run(["pgrep", "-u", "abc", "-f", "terminal64.exe"], capture_output=True, text=True)
+    if running.stdout.strip():
+        return
+    win_term = os.path.join(term_dir, "terminal64.exe").replace("/config/.wine/drive_c", "C:").replace("/", "\\")
+    print(f"[mt5-bridge] starting terminal automatically: {win_term}", flush=True)
+    subprocess.Popen(
+        [
+            "su", "-s", "/bin/bash", "abc", "-c",
+            f'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" '
+            f'wine "{win_term}" /portable "/config:C:\\\\mt5_autologin.ini"',
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
 @app.on_event("startup")
 def _startup_restore() -> None:
     def runner():
-        # Give the terminal time to open before demanding a login.
+        # Give the container's own Xvfb/start scripts a moment, then bring MT5 up unattended.
         time.sleep(8.0)
+        try:
+            terms = discover_terminals()
+            if terms:
+                _launch_terminal_with_config(terms[0])
+        except Exception as exc:  # noqa: BLE001
+            print(f"[mt5-bridge] terminal autostart skipped: {exc}", flush=True)
+        time.sleep(25.0)
         _restore_session()
 
     threading.Thread(target=runner, daemon=True).start()

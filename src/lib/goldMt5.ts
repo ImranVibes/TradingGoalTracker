@@ -150,15 +150,42 @@ export async function connectMt5Account(cfg: StoredGoldMt5Config, plainPassword?
   );
 }
 
+/**
+ * Bring MT5 up when it is genuinely down - and never otherwise.
+ *
+ * /connect restarts the terminal, and a restart means several minutes of "not connected". If every
+ * poll kicked off a fresh login the bridge would never get the chance to finish starting, which is
+ * exactly how a single restart turns into a stream of alerts. The bridge also resumes the session
+ * on its own, so a reconnect is only attempted when MT5 is not running at all.
+ */
+let lastConnectAttemptAt = 0;
+let connectInFlight: Promise<any> | null = null;
+const CONNECT_COOLDOWN_MS = 10 * 60 * 1000;
+
+export async function ensureMt5Connected(cfg: StoredGoldMt5Config): Promise<boolean> {
+  try {
+    const health = await mt5Fetch<{ connected?: boolean }>(cfg, "GET", "/health", undefined, 8000);
+    if (health?.connected) return true;
+  } catch {
+    return false;
+  }
+  if (connectInFlight) return false;
+  if (Date.now() - lastConnectAttemptAt < CONNECT_COOLDOWN_MS) return false;
+  lastConnectAttemptAt = Date.now();
+  connectInFlight = connectMt5Account(cfg).finally(() => {
+    connectInFlight = null;
+  });
+  return false;
+}
+
 export async function getMt5GoldSnapshot(cfg: StoredGoldMt5Config): Promise<Mt5GoldSnapshot> {
   const qs = cfg.symbol ? `?symbol=${encodeURIComponent(cfg.symbol)}` : "";
   try {
     return await mt5Fetch<Mt5GoldSnapshot>(cfg, "GET", `/snapshot${qs}`);
   } catch (err: any) {
-    // If bridge restarted, automatically re-authenticate once and retry
+    // Only nudge a terminal that is not even running; otherwise let it finish its own startup.
     if (String(err?.message || "").includes("not connected") || String(err?.message || "").includes("503")) {
-      await connectMt5Account(cfg);
-      return await mt5Fetch<Mt5GoldSnapshot>(cfg, "GET", `/snapshot${qs}`);
+      await ensureMt5Connected(cfg);
     }
     throw err;
   }
@@ -184,9 +211,7 @@ export async function getMt5GoldCandles(
   } catch (err: any) {
     const msg = String(err?.message || "");
     if (msg.includes("not connected") || msg.includes("503")) {
-      await connectMt5Account(cfg).catch(() => {});
-      const res = await mt5Fetch<{ candles: GoldCandle[] }>(cfg, "GET", `/candles${qs}`).catch(() => ({ candles: [] }));
-      return (res.candles || []).filter((c) => Number.isFinite(c.close) && c.close > 0);
+      await ensureMt5Connected(cfg).catch(() => {});
     }
     throw err;
   }
@@ -198,9 +223,7 @@ export async function getMt5GoldTrades(cfg: StoredGoldMt5Config, days = 14) {
     return res.trades || [];
   } catch (err: any) {
     if (String(err?.message || "").includes("not connected") || String(err?.message || "").includes("503")) {
-      await connectMt5Account(cfg).catch(() => {});
-      const res = await mt5Fetch<{ trades: any[] }>(cfg, "GET", `/history?days=${days}`).catch(() => ({ trades: [] }));
-      return res.trades || [];
+      await ensureMt5Connected(cfg).catch(() => {});
     }
     return [];
   }
