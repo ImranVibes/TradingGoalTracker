@@ -1,80 +1,79 @@
 #!/bin/bash
 # The bridge owns the MT5 terminal lifecycle.
 #
-# A stock-image launcher keeps its own terminal (and installer) running in this Wine session. Our
-# terminal then never gets to launch, and the one that does start has no BridgeEA, recompiles the
-# stock MQL5 library and kills the expert mid-init. So: wait for a snapshot if one is coming,
-# then take the session over deliberately and hold it.
+# The base image auto-runs its own "mt5setup.exe /auto" on every boot. That installs a stock
+# MetaQuotes terminal, has no BridgeEA, and its first launch recompiles 131 MQL5 files - which
+# kills the expert mid-init. So kill the installer (twice: it respawns after our first attempt)
+# and any stock terminal, then launch the broker install that hosts our EA and hold the session.
 
 INI="/config/.wine/drive_c/mt5_autologin.ini"
 
 find_terminal() {
-  # The install that hosts BridgeEA wins; EXNESS/FP installs are preferred among those.
   local with_ea=""
   for exe in /config/.wine/drive_c/Program\ Files/*/terminal64.exe; do
     [ -f "$exe" ] || continue
     if [ -f "$(dirname "$exe")/MQL5/Experts/BridgeEA.ex5" ]; then with_ea="$with_ea $exe"; fi
   done
   for exe in $with_ea; do
-    case "$(echo "$exe" | tr "A-Z" "a-z")" in *exness*|*fpmarkets*|*fp*) echo "$exe"; return ;; esac
+    case "$(echo "$exe" | tr "A-Z" "a-z")" in *exness*|*fpmarkets*) echo "$exe"; return ;; esac
   done
   for exe in $with_ea; do echo "$exe"; return; done
-  for exe in /config/.wine/drive_c/Program\ Files/*/terminal64.exe; do
-    [ -f "$exe" ] || continue
-    case "$exe" in *"/Program Files/MetaTrader 5/"*) continue ;; esac
-    echo "$exe"; return
-  done
 }
 
-terminal_pids() { pgrep -u abc -f terminal64.exe 2>/dev/null | tr "\n" " "; }
-
-kill_all_stock_processes() {
+stop_stock() {
   pkill -TERM -u abc -f mt5setup.exe 2>/dev/null || true
-  pkill -TERM -u abc -f "setup.exe" 2>/dev/null || true
   pkill -TERM -u abc -f terminal64.exe 2>/dev/null || true
-  sleep 4
-  pkill -9 -u abc -f terminal64.exe 2>/dev/null || true
-  pkill -9 -u abc -f "setup.exe" 2>/dev/null || true
   sleep 3
+  pkill -9 -u abc -f mt5setup.exe 2>/dev/null || true
+  pkill -9 -u abc -f terminal64.exe 2>/dev/null || true
+  sleep 1
+}
+
+launch_ours() {
+  local exe="$1"
+  local win="C:$(echo "$exe" | sed "s#^/config/.wine/drive_c##" | tr "/" "\\")"
+  echo "[mt5-bridge] launching $win"
+  su -s /bin/bash abc -c "WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES=\"mscoree,mshtml=\" wine \"$win\" /portable \"/config:C:\\\\mt5_autologin.ini\"" &
 }
 
 echo "[mt5-bridge] Starting FastAPI MT5 BridgeEA server on port 8000..."
 uvicorn server:app --host 0.0.0.0 --port 8000 &
 
 (
-  # 1. Give a base-image login a bounded chance to produce a snapshot (it also downloads history
-  #    we need later). Once we see one, that terminal has done its job and we take over.
-  i=0
-  while [ $i -lt 40 ]; do
-    if find /config/.wine/drive_c -maxdepth 7 -name snapshot.json -path "*bridge*" 2>/dev/null | grep -q .; then
-      echo "[mt5-bridge] initial snapshot seen after $((i*5))s"
-      break
-    fi
-    sleep 5; i=$((i+1))
-  done
-  sleep 5
-
-  # 2. Own the session: no stock terminal, no background installer.
-  kill_all_stock_processes
+  sleep 20
+  stop_stock
 
   EXE=$(find_terminal)
-  if [ -z "$EXE" ]; then echo "[mt5-bridge] no terminal installed yet"; exit 0; fi
-  if [ ! -f "$INI" ]; then echo "[mt5-bridge] no persisted login yet"; exit 0; fi
-  WIN_EXE="C:$(echo "$EXE" | sed "s#^/config/.wine/drive_c##" | tr "/" "\\")"
-  echo "[mt5-bridge] launching broker terminal: $WIN_EXE"
-  su -s /bin/bash abc -c "WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES=\"mscoree,mshtml=\" wine \"$WIN_EXE\" /portable \"/config:C:\\\\mt5_autologin.ini\"" &
+  if [ -z "$EXE" ]; then
+    echo "[mt5-bridge] no BridgeEA install present; leaving terminal management to the API"
+    exit 0
+  fi
+  if [ ! -f "$INI" ]; then
+    echo "[mt5-bridge] no persisted login yet; waiting for the API"
+    exit 0
+  fi
 
-  # 3. Hold the session: anything the image starts behind our back gets replaced.
-  held=0
-  while [ $held -lt 40 ]; do
-    sleep 15
-    pids=$(terminal_pids)
-    if [ -n "$pids" ] && ! ps -o args= -p $pids 2>/dev/null | grep -qi "$(basename "$(dirname "$EXE")" | sed "s/ /./g")"; then
-      echo "[mt5-bridge] foreign terminal took the session; replacing: $(ps -o args= -p $pids | head -2)"
-      kill_all_stock_processes
-      su -s /bin/bash abc -c "WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES=\"mscoree,mshtml=\" wine \"$WIN_EXE\" /portable \"/config:C:\\\\mt5_autologin.ini\"" &
+  launch_ours "$EXE"
+  OWN_DIR=$(dirname "$EXE")
+
+  # Hold the session: the image keeps trying, and anything that is not our install gets replaced.
+  i=0
+  while [ $i -lt 80 ]; do
+    sleep 10
+    pkill -TERM -u abc -f mt5setup.exe 2>/dev/null || true
+    others=$(ps -eo pid,args | grep -i "terminal64.exe" | grep -v "$OWN_DIR" | grep -v grep | awk '{print $1}')
+    if [ -n "$others" ]; then
+      echo "[mt5-bridge] foreign terminal(s) running; replacing: $others"
+      echo "$others" | xargs -r kill -9 2>/dev/null || true
+      sleep 3
+      launch_ours "$EXE"
     fi
-    held=$((held+1))
+    if [ -z "$(pgrep -u abc -f terminal64.exe)" ]; then
+      echo "[mt5-bridge] our terminal exited; relaunching"
+      sleep 5
+      launch_ours "$EXE"
+    fi
+    i=$((i+1))
   done
 ) &
 
