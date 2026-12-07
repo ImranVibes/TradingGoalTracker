@@ -451,6 +451,9 @@ def debug_info():
     ps_out = subprocess.getoutput("ps aux | grep -i -E 'terminal64|wine|MetaEditor|fpmarkets|setup' | head -n 25")
     xwin = subprocess.getoutput("DISPLAY=:1 xwininfo -root -tree 2>&1 | grep '\"' | tail -n 20")
     snap = read_snapshot(max_age_sec=3600.0)
+    if snap:
+        # /debug is unauthenticated: never echo the account identity back to callers.
+        snap = {k: v for k, v in snap.items() if k not in ("login", "password", "server")}
     terminals = discover_terminals()
     folders = sorted({os.path.dirname(p) for p in terminals})
     bridge_ls = subprocess.getoutput(f"ls -la '{bridge_dir()}' " + " ".join(f"'{d}'" for d in folders[:2]) + " 2>&1")
@@ -639,7 +642,11 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
                 }
         time.sleep(0.5)
 
-    detail = f"MT5 login timed out (last snapshot: login={last_snap.get('login') if last_snap else None}, connected={last_snap.get('connected') if last_snap else None})"
+    detail = (
+        "MT5 login timed out (last snapshot: "
+        f"login={last_snap.get('login') if last_snap else None}, "
+        f"connected={last_snap.get('connected') if last_snap else None})"
+    )
     # Do NOT stop the terminal here. A first launch recompiles the MQL5 library and then starts
     # the EA; killing it mid-flight logs "initializing of BridgeEA failed ... (execution canceled)"
     # and throws away the whole warm-up, so a retry could never converge. The terminal keeps
