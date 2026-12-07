@@ -207,6 +207,31 @@ def install_for_broker(server_name: str) -> bool:
     return False
 
 
+def find_broker_terminal(server_name: str) -> Optional[str]:
+    """Installed terminal whose folder is named for this broker (e.g. 'MetaTrader 5 EXNESS').
+
+    A just-installed terminal has not launched yet, so it carries no servers.dat/.srv files to
+    inspect. The install name is the only available evidence in that window.
+    """
+    srv_l = (server_name or "").lower().strip()
+    if not srv_l:
+        return None
+    hint = srv_l.split("-")[0].replace(".", "").replace(" ", "")
+    if len(hint) < 4:
+        return None
+    best, best_mtime = None, -1.0
+    for path in discover_terminals():
+        folder = os.path.basename(os.path.dirname(path)).lower().replace(" ", "")
+        if hint in folder:
+            try:
+                mtime = os.path.getmtime(path)
+            except OSError:
+                mtime = 0.0
+            if mtime > best_mtime:
+                best, best_mtime = os.path.dirname(path), mtime
+    return best
+
+
 def find_terminal_dir(server_name: str) -> str:
     """Pick the terminal that can actually serve this broker.
 
@@ -363,10 +388,14 @@ def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)
         # Launching a terminal that has never seen this broker stalls until MT5's own network
         # timeout (~60s), which surfaces in the app as an unexplained "bridge unreachable".
         # Install the broker's terminal first when its installer is staged in the image.
-        if install_for_broker(req.server):
-            term_dir = find_terminal_dir(req.server)
+        named = find_broker_terminal(req.server)
+        if named:
+            term_dir = named
+        elif install_for_broker(req.server):
+            term_dir = find_broker_terminal(req.server) or find_terminal_dir(req.server)
 
-    if not terminal_matches_broker(term_dir, req.server):
+    verified = terminal_matches_broker(term_dir, req.server) or term_dir == find_broker_terminal(req.server)
+    if not verified:
         raise HTTPException(
             status_code=503,
             detail=(
