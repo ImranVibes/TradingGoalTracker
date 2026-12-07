@@ -207,6 +207,7 @@ void HandleOrder(string id, string sym, string side, double lots, double sl, dou
 // exchange proxy priced in USDT (which runs ~$4 away from the broker feed at times).
 void HandleCandles(string id, string sym, string tf, int count)
 {
+   MqlRates rates[];
    string rsym = ResolveGoldSymbol(sym);
    if(rsym == "")
    {
@@ -234,21 +235,19 @@ void HandleCandles(string id, string sym, string tf, int count)
    }
 
    // Never block inside OnTimer: the chart heartbeat and the snapshot writes live there.
-   // A cold terminal has to download history first, so ask for it and answer on a later tick.
-   if(!SeriesInfoInteger(rsym, period, SERIES_SYNCHRONIZED))
-   {
-      WriteTextFileAtomic("bridge\\res_" + id + ".json", "bridge\\res_" + id + ".tmp",
-                          "{\"success\":false,\"retry\":1,\"error\":\"history still downloading\"}");
-      return;
-   }
-
-   MqlRates rates[];
-   int want = count * 4 + 100;
-   int got = CopyRates(rsym, period, 0, want, rates);
+   // Ask for a slice slightly older than what we need, which makes the terminal pull that
+   // timeframe from the broker instead of waiting for the user to open such a chart manually.
+   datetime now = TimeCurrent();
+   int tfSecs = PeriodSeconds(period);
+   if(tfSecs <= 0) tfSecs = 300;
+   datetime from = now - (datetime)(count * tfSecs) - 3600;
+   CopyRates(rsym, period, from, now, rates);
+   ResetLastError();
+   int got = CopyRates(rsym, period, 0, count * 4 + 100, rates);
    if(got <= 0)
    {
       WriteTextFileAtomic("bridge\\res_" + id + ".json", "bridge\\res_" + id + ".tmp",
-                          "{\"success\":false,\"error\":\"no history available\"}");
+                          "{\"success\":false,\"retry\":1,\"error\":\"history still downloading\"}");
       return;
    }
 
