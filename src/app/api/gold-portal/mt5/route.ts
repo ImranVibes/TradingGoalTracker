@@ -11,6 +11,7 @@ import {
   saveGoldMt5Config,
   StoredGoldMt5Config,
 } from "@/lib/goldMt5";
+import { decryptSecret } from "@/lib/goldBinance";
 import { getGoldEngineState, saveGoldEngineState } from "@/lib/goldEngine";
 import { notifyGoldError, notifyGoldTradeOpened } from "@/lib/goldTelegram";
 
@@ -109,6 +110,36 @@ export async function POST(req: NextRequest) {
         label: candidate.label,
         login: candidate.login,
         server: candidate.server,
+        symbol: snapshot.symbol,
+        snapshot,
+      });
+    }
+
+    if (body.action === "resume") {
+      // One click gets a saved account trading again after a bridge or terminal restart:
+      // the stored credentials are re-sent, no password re-entry and no new account added.
+      const cfg = await getGoldMt5Config();
+      if (!cfg || !cfg.login || !cfg.server) {
+        return NextResponse.json(
+          { success: false, error: "No saved MT5 account to resume. Add an account first." },
+          { status: 400 }
+        );
+      }
+      const password = decryptSecret(cfg.encryptedPassword);
+      if (!password) {
+        return NextResponse.json(
+          { success: false, error: "Stored password could not be read; re-enter the account details." },
+          { status: 400 }
+        );
+      }
+      await connectMt5Account(cfg, password);
+      const snapshot = await getMt5GoldSnapshot(cfg);
+      return NextResponse.json({
+        success: true,
+        connected: true,
+        label: cfg.label,
+        login: cfg.login,
+        server: cfg.server,
         symbol: snapshot.symbol,
         snapshot,
       });

@@ -49,6 +49,7 @@ import {
 import {
   amendMt5GoldSLTP,
   closeMt5GoldPosition,
+  ensureMt5Connected,
   getGoldMt5Config,
   getMt5GoldSnapshot,
   getMt5GoldTrades,
@@ -201,6 +202,9 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
 
     if (mt5Cfg?.enabled && mt5Cfg.login && mt5Cfg.server) {
       try {
+        // A bridge or terminal restart must never leave the bot blind: the saved session is
+        // resumed automatically (rate-limited), so no manual "reconnect" is needed to trade.
+        await ensureMt5Connected(mt5Cfg).catch(() => {});
         mt5Snap = await getMt5GoldSnapshot(mt5Cfg);
       } catch (err: any) {
         void notifyGoldError({

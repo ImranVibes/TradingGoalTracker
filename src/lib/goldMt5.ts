@@ -160,7 +160,9 @@ export async function connectMt5Account(cfg: StoredGoldMt5Config, plainPassword?
  */
 let lastConnectAttemptAt = 0;
 let connectInFlight: Promise<any> | null = null;
-const CONNECT_COOLDOWN_MS = 10 * 60 * 1000;
+// A bridge restart takes ~2-4 minutes to bring MT5 up; retry after that instead of waiting out
+// a long cooldown and leaving the bot offline.
+const CONNECT_COOLDOWN_MS = 3 * 60 * 1000;
 
 export async function ensureMt5Connected(cfg: StoredGoldMt5Config): Promise<boolean> {
   try {

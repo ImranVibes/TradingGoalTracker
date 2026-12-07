@@ -3286,6 +3286,41 @@ export default function GoldTradingPortalPage() {
               >
                 {mt5Busy ? "Logging into MT5..." : "Connect & Verify MetaTrader 5"}
               </button>
+
+              <button
+                type="button"
+                disabled={mt5Busy}
+                onClick={async () => {
+                  // Resume: reuse the saved account instead of making the user retype it after
+                  // every bridge restart. The stored credentials are re-sent to MT5.
+                  setMt5Busy(true);
+                  setMt5ModalFeedback(null);
+                  try {
+                    const res = await fetch("/api/gold-portal/mt5", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ action: "resume" }),
+                    });
+                    const d = await res.json();
+                    if (d.success) {
+                      setMt5ModalFeedback({
+                        type: "ok",
+                        text: `Resumed ${d.label} • ${d.symbol} • $${d.snapshot?.balance?.toFixed(2) ?? "0.00"}`,
+                      });
+                      refreshPortal(selectedTf);
+                    } else {
+                      setMt5ModalFeedback({ type: "err", text: d.error || "Could not resume the account" });
+                    }
+                  } catch (err: any) {
+                    setMt5ModalFeedback({ type: "err", text: err?.message || "Could not resume the account" });
+                  } finally {
+                    setMt5Busy(false);
+                  }
+                }}
+                className="w-full mt-2 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs transition disabled:opacity-50"
+              >
+                Resume saved account (no password needed)
+              </button>
             </div>
           </div>
         </div>
