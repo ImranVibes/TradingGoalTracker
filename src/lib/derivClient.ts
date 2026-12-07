@@ -834,6 +834,33 @@ function cleanupAuthPool(key: string, reason: string) {
   entry.connecting = null;
 }
 
+/**
+ * Cheap liveness probe for a pooled authenticated socket. Sends a ping and waits briefly for the
+ * pong; anything but a live answer means the entry must be rebuilt from a fresh /otp URL.
+ */
+async function isPoolSocketAlive(entry: AuthPoolEntry, timeoutMs = 3000): Promise<boolean> {
+  const ws = entry?.ws;
+  if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      ws.off?.("pong", onPong);
+      resolve(ok);
+    };
+    const onPong = () => finish(true);
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    ws.once?.("pong", onPong);
+    try {
+      ws.ping();
+    } catch {
+      finish(false);
+    }
+  });
+}
+
 async function openAuthPoolSocketOnce(
   poolKey: string,
   appId: string | undefined,
@@ -1004,7 +1031,13 @@ async function getAuthPoolEntry(
   const poolKey = `${safeAppId}:${accountTypeHint || "default"}:${token.slice(-10)}`;
   const existing = getAuthPools().get(poolKey);
   if (existing?.ws && existing.ws.readyState === WebSocket.OPEN) {
-    return existing;
+    // The server can drop an OTP session while our socket object still reads OPEN, and the next
+    // request then fails with 401 "Invalid or expired OTP". Probe before trusting a cached socket.
+    if (await isPoolSocketAlive(existing)) {
+      return existing;
+    }
+    existing.ws = null;
+    existing.account = null;
   }
   if (existing?.connecting) {
     return existing.connecting;
