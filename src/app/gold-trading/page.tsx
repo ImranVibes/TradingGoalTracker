@@ -128,9 +128,9 @@ export default function GoldTradingPortalPage() {
   const [showMt5Modal, setShowMt5Modal] = useState(false);
   const [mt5Login, setMt5Login] = useState("");
   const [mt5Password, setMt5Password] = useState("");
-  const [mt5Server, setMt5Server] = useState("FPMarkets-Demo");
+  const [mt5Server, setMt5Server] = useState("");
   const [mt5Symbol, setMt5Symbol] = useState("");
-  const [mt5Label, setMt5Label] = useState("FP Markets Demo");
+  const [mt5Label, setMt5Label] = useState("");
   const [mt5BridgeUrl, setMt5BridgeUrl] = useState("");
   const [mt5BridgeToken, setMt5BridgeToken] = useState("");
   const [mt5ModalFeedback, setMt5ModalFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
@@ -356,7 +356,7 @@ export default function GoldTradingPortalPage() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.get("connected") === "1") {
-      showToast("ok", "FP Markets cTrader connected! Demo account selected by default.");
+      showToast("ok", "cTrader account connected.");
       window.history.replaceState({}, "", "/gold-trading");
     } else if (params.get("auth_error")) {
       showToast("err", `cTrader OAuth error: ${params.get("auth_error")}`);
@@ -1052,7 +1052,7 @@ export default function GoldTradingPortalPage() {
                   ? "bg-indigo-500 text-white"
                   : "text-indigo-300 hover:text-indigo-200"
               }`}
-              title="Connect MetaTrader 5 (FP Markets / Fusion Markets)"
+              title="Connect MetaTrader 5"
             >
               <Activity className="w-3 h-3" />
               <span>
@@ -3033,7 +3033,7 @@ export default function GoldTradingPortalPage() {
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Activity className="w-4 h-4 text-indigo-400" />
-                <h3 className="text-sm font-bold text-white">MetaTrader 5 Bridge (FP Markets / Fusion)</h3>
+                <h3 className="text-sm font-bold text-white">MetaTrader 5 Bridge</h3>
               </div>
               <button
                 onClick={() => setShowMt5Modal(false)}
@@ -3136,11 +3136,16 @@ export default function GoldTradingPortalPage() {
               <div className="text-[11px] text-slate-400 font-semibold">Quick-Fill Broker Server</div>
               <div className="flex flex-wrap gap-1.5">
                 {[
-                  { label: "FP Markets Demo", server: "FPMarketsLtd-Demo2" },
-                  { label: "FP Markets Live", server: "FPMarketsLtd-Live" },
-                  { label: "Fusion Markets Demo", server: "FusionMarkets-Demo" },
-                  { label: "Fusion Markets Live", server: "FusionMarkets-Live" },
-                ].map((preset) => (
+                  // Whichever account is already connected is offered first, so adding another
+                  // account never starts from someone else's broker.
+                  ...(mt5Server
+                    ? [{ label: mt5Label || mt5Server, server: mt5Server }]
+                    : []),
+                  { label: "Exness Demo", server: "Exness-MT5Trial7" },
+                  { label: "Exness Live", server: "Exness-MT5Real8" },
+                ]
+                  .filter((p, i, all) => all.findIndex((q) => q.server === p.server) === i)
+                  .map((preset) => (
                   <button
                     key={preset.server}
                     type="button"
@@ -3189,7 +3194,7 @@ export default function GoldTradingPortalPage() {
                     type="text"
                     value={mt5Server}
                     onChange={(e) => setMt5Server(e.target.value)}
-                    placeholder="FPMarkets-Demo"
+                    placeholder="Exness-MT5Trial7"
                     className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white font-mono"
                   />
                 </div>
@@ -3211,8 +3216,12 @@ export default function GoldTradingPortalPage() {
                   type="text"
                   value={mt5Label}
                   onChange={(e) => setMt5Label(e.target.value)}
+                  placeholder={mt5Server ? `${mt5Server} • ${mt5Login || "your account"}` : "e.g. Exness Demo"}
                   className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white"
                 />
+                <p className="text-[10px] text-slate-500 mt-1">
+                  Leave empty to name the account after its server and login automatically.
+                </p>
               </div>
 
               <details className="text-[11px] text-slate-400">
@@ -3251,7 +3260,9 @@ export default function GoldTradingPortalPage() {
                         password: mt5Password,
                         server: mt5Server,
                         symbol: mt5Symbol || undefined,
-                        label: mt5Label,
+                        label:
+                          mt5Label.trim() ||
+                          `${mt5Server || "MT5"} • ${mt5Login || "account"}`,
                         bridgeUrl: mt5BridgeUrl || undefined,
                         bridgeToken: mt5BridgeToken || undefined,
                       }),
