@@ -97,6 +97,7 @@ export interface BacktestResult {
   forensics: ForensicSummary;
   equityCurve: { time: number; equity: number }[];
   recentTrades: BacktestTradeRecord[];
+  blockedReentries?: { time: number; reason: string }[];
 }
 
 function computeMetrics(trades: BacktestTradeRecord[], startingBalance: number): BacktestMetrics {
@@ -341,6 +342,24 @@ export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): 
   const halfSpread = params.spreadUsd / 2;
   const startIdx = Math.min(80, Math.max(60, Math.floor(n * 0.05)));
 
+  // Post-close re-entry guard state (mirrors goldEngineRunner.checkPostCloseReentry)
+  let lastClosed: { side: "BUY" | "SELL"; exitPrice: number; closedAt: number; reason: string } | null = null;
+  const blockedReentries: { time: number; reason: string }[] = [];
+  const minPostCloseLockoutMs = 12 * 60 * 1000;
+  function checkPostCloseGuard(
+    last: { side: "BUY" | "SELL"; exitPrice: number; closedAt: number; reason: string } | null,
+    sig: { side: "BUY" | "SELL"; timestamp: number; entryPrice: number },
+    atr: number
+  ): string | null {
+    if (!last || last.side !== sig.side) return null;
+    const elapsedMs = sig.timestamp - last.closedAt;
+    if (elapsedMs < minPostCloseLockoutMs) return "post-" + last.reason + " lockout";
+    const escape = Math.max(1.0, atr * 0.8);
+    const distFromExit = sig.side === "BUY" ? last.exitPrice - sig.entryPrice : sig.entryPrice - last.exitPrice;
+    if (distFromExit < escape) return "still inside post-" + last.reason + " exit zone";
+    return null;
+  }
+
   for (let i = startIdx; i < n; i++) {
     const bar = candles[i];
     const split: "TRAIN" | "VALIDATION" | "OUT_OF_SAMPLE" =
@@ -472,85 +491,103 @@ export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): 
           exitReason,
           split,
           env: openPos.env,
-          forensicNote,
+          forensicNote: forensicNote,
         });
+        lastClosed = {
+          side: openPos.side,
+          exitPrice: Number(fullExitPrice.toFixed(2)),
+          closedAt: bar.time * 1000,
+          reason: netPnl >= 0 ? "TP" : "SL",
+        };
         openPos = null;
       }
     }
 
-    // 2. Evaluate new signal strictly on closed history `0..i` (do NOT halt early on small $20 balance!)
+    // 2. Evaluate new signal strictly on closed history `0..i` — the candle at
+    // index i is the "live" in-progress bar and must never feed the analysis,
+    // exactly like the production engine (which slices off the last candle).
+    // This makes the backtest 1:1 non-repainting with live signals.
     if (!openPos && i + 1 < n) {
-      const windowSlice = candles.slice(Math.max(0, i - 140), i + 1);
-      const res = analyzeGoldSignals({
-        candles: windowSlice,
-        config: cfg,
-        equity: Math.max(100, equity),
-        currentPrice: bar.close,
-      });
+      // Give the engine enough history for EMA200, the 20-bar Donchian window
+      // and the 50-bar Bollinger bandwidth percentile (still only closed bars).
+      const windowSlice = candles.slice(Math.max(0, i - 300), i + 1);
+      if (windowSlice.length >= 120) {
+        const res = analyzeGoldSignals({
+          candles: windowSlice,
+          config: cfg,
+          equity: Math.max(100, equity),
+        });
+        const candidate = res.signals.find((s) => s.status === "ACTIVE");
+        const guard: string | null = candidate ? checkPostCloseGuard(lastClosed, candidate, res.overview.atr) : null;
+        if (guard && candidate) {
+          blockedReentries.push({ time: candidate.timestamp, reason: guard });
+        }
+        const sig = (guard ? undefined : candidate) as import("./goldEngine").GoldSignal | undefined;
 
-      const sig = res.signals.find((s) => s.status === "ACTIVE");
-      if (sig) {
-        const nextBar = candles[i + 1];
-        const fillPrice = Number(
-          (sig.side === "BUY"
-            ? nextBar.open + halfSpread + params.slippageUsd
-            : nextBar.open - halfSpread - params.slippageUsd
-          ).toFixed(2)
-        );
-        const sl = Number(
-          (sig.side === "BUY" ? fillPrice - sig.slDistance : fillPrice + sig.slDistance).toFixed(2)
-        );
-        const tp1 = Number(
-          (sig.side === "BUY" ? fillPrice + sig.slDistance * 0.75 : fillPrice - sig.slDistance * 0.75).toFixed(2)
-        );
-        const tp2 = Number(
-          (sig.side === "BUY" ? fillPrice + sig.slDistance * 1.5 : fillPrice - sig.slDistance * 1.5).toFixed(2)
-        );
+        if (sig) {
+          const nextBar = candles[i + 1];
+          const fillPrice = Number(
+            (sig.side === "BUY"
+              ? nextBar.open + halfSpread + params.slippageUsd
+              : nextBar.open - halfSpread - params.slippageUsd
+            ).toFixed(2)
+          );
+          const sl = Number(
+            (sig.side === "BUY" ? fillPrice - sig.slDistance : fillPrice + sig.slDistance).toFixed(2)
+          );
+          const tp1 = Number(
+            (sig.side === "BUY" ? fillPrice + sig.slDistance * 0.75 : fillPrice - sig.slDistance * 0.75).toFixed(2)
+          );
+          const tp2 = Number(
+            (sig.side === "BUY" ? fillPrice + sig.slDistance * 1.5 : fillPrice - sig.slDistance * 1.5).toFixed(2)
+          );
 
-        const vols = windowSlice.slice(-21, -1).map((c) => c.volume || 1);
-        const avgVol = vols.length > 0 ? vols.reduce((s, v) => s + v, 0) / vols.length : 1;
-        const lastBar = windowSlice[windowSlice.length - 1];
-        const volRatio = Number(((lastBar.volume || 1) / Math.max(1, avgVol)).toFixed(2));
+          const vols = windowSlice.slice(-22, -2).map((c) => c.volume || 1);
+          const avgVol = vols.length > 0 ? vols.reduce((s, v) => s + v, 0) / vols.length : 1;
+          const lastClosedBar = windowSlice[windowSlice.length - 2];
+          const volRatio = Number(((lastClosedBar.volume || 1) / Math.max(1, avgVol)).toFixed(2));
 
-        const recent3 = windowSlice.slice(-3);
-        const upVol = recent3.reduce((s, c) => s + (c.close >= c.open ? c.volume || 1 : 0), 0);
-        const totVol = recent3.reduce((s, c) => s + (c.volume || 1), 0);
-        const buyPct = totVol > 0 ? (upVol / totVol) * 100 : 50;
-        const orderflowPct = Number((sig.side === "BUY" ? buyPct : 100 - buyPct).toFixed(1));
+          const recent3 = windowSlice.slice(-4, -1);
+          const upVol = recent3.reduce((s, c) => s + (c.close >= c.open ? c.volume || 1 : 0), 0);
+          const totVol = recent3.reduce((s, c) => s + (c.volume || 1), 0);
+          const buyPct = totVol > 0 ? (upVol / totVol) * 100 : 50;
+          const orderflowPct = Number((sig.side === "BUY" ? buyPct : 100 - buyPct).toFixed(1));
 
-        const emaSlice = candles.slice(Math.max(0, i - 220), i + 1).map((c) => c.close);
-        const ema200Arr = calcEMA(emaSlice, Math.min(200, emaSlice.length));
-        const ema200Val = ema200Arr[ema200Arr.length - 1] ?? bar.close;
-        const trendAligned = sig.side === "BUY" ? bar.close >= ema200Val : bar.close <= ema200Val;
+          const emaSlice = windowSlice.slice(-201, -1).map((c) => c.close);
+          const ema200Arr = calcEMA(emaSlice, Math.min(200, emaSlice.length));
+          const ema200Val = ema200Arr[ema200Arr.length - 1] ?? lastClosedBar.close;
+          const trendAligned =
+            sig.side === "BUY" ? lastClosedBar.close >= ema200Val : lastClosedBar.close <= ema200Val;
 
-        openPos = {
-          side: sig.side,
-          strategy: sig.strategyLabel,
-          entryTime: nextBar.time,
-          entryPrice: fillPrice,
-          stopLoss: sl,
-          origRiskDist: sig.slDistance,
-          tp1,
-          tp2,
-          tp1Hit: false,
-          lots: sig.suggestedLots,
-          remainingLots: sig.suggestedLots,
-          realizedPartialPnl: 0,
-          riskUsd: sig.estimatedRiskUsd,
-          movedBe: false,
-          mfeR: 0,
-          env: {
-            session: getBarSession(nextBar.time),
-            marketCondition: res.overview.condition,
-            adx: Number(res.overview.adx.toFixed(1)),
-            rsi: Number(res.overview.rsi.toFixed(1)),
-            atr: Number(res.overview.atr.toFixed(2)),
-            volRatio,
-            orderflowPct,
-            trendAligned,
-          },
-          split,
-        };
+          openPos = {
+            side: sig.side,
+            strategy: sig.strategyLabel,
+            entryTime: nextBar.time,
+            entryPrice: fillPrice,
+            stopLoss: sl,
+            origRiskDist: sig.slDistance,
+            tp1,
+            tp2,
+            tp1Hit: false,
+            lots: sig.suggestedLots,
+            remainingLots: sig.suggestedLots,
+            realizedPartialPnl: 0,
+            riskUsd: sig.estimatedRiskUsd,
+            movedBe: false,
+            mfeR: 0,
+            env: {
+              session: getBarSession(nextBar.time),
+              marketCondition: res.overview.condition,
+              adx: Number(res.overview.adx.toFixed(1)),
+              rsi: Number(res.overview.rsi.toFixed(1)),
+              atr: Number(res.overview.atr.toFixed(2)),
+              volRatio,
+              orderflowPct,
+              trendAligned,
+            },
+            split,
+          };
+        }
       }
     }
 
@@ -570,5 +607,6 @@ export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): 
     forensics: buildForensics(trades),
     equityCurve,
     recentTrades: trades.slice(-40).reverse(),
+    blockedReentries: blockedReentries.slice(-20),
   };
 }

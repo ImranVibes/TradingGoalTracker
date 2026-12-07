@@ -1,10 +1,11 @@
 import { getSettingValue, setSettingValue } from "./db";
 import { GoldCandle } from "./ctrader";
-import type { GoldStrategyId } from "./goldConstants";
-import { getEffectiveStrategiesForTimeframe } from "./goldConstants";
+import type { GoldStrategyId, GoldTimeframe } from "./goldConstants";
+import { getEffectiveStrategiesForTimeframe, RECOMMENDED_SWING_STRATEGIES } from "./goldConstants";
 export { getEffectiveStrategiesForTimeframe };
 import { getWeekdayBiasConfidenceDelta, type WeekdayStat } from "./goldSeasonality";
 import { computePreviousDayVolumeProfile, detectVolumeProfileSetup } from "./goldVolumeProfile";
+import { computeBollingerSeries, computeRsiSeries } from "./goldIndicators";
 import type { StoppedOutContext } from "./goldSmartAlgo";
 import type { TradeForensicEntryEnv } from "./goldDemoAccount";
 export type { GoldStrategyId };
@@ -53,6 +54,7 @@ export interface GoldPortalConfig {
   allowLondonSession: boolean;
   allowNySession: boolean;
   skipDeadChop?: boolean;
+  strategySetVersion?: number;
 }
 
 export interface GoldSignal {
@@ -118,6 +120,14 @@ export interface GoldEngineState {
     tpOrdersCount: number;
   } | null;
   lastStoppedOutContext?: StoppedOutContext | null;
+  lastClosedPosition?: {
+    side: "BUY" | "SELL";
+    entryPrice: number;
+    exitPrice: number;
+    closedAt: number;
+    reason: string;
+    strategy: string;
+  } | null;
   lastLivePositions?: Array<{
     id: string;
     side: "BUY" | "SELL";
@@ -190,21 +200,12 @@ export { ALL_GOLD_STRATEGIES } from "./goldConstants";
 export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
   mode: "SEMI_AUTO",
   frequency: "BALANCED",
-  timeframe: "5m",
+  timeframe: "15m",
   enabledTimeframes: ["5m", "15m"],
   dynamicSizingEnabled: true,
   postNewsCooldownEnabled: true,
   partialTpEnabled: true,
-  enabledStrategies: [
-    "LIQUIDITY_FVG",
-    "SESSION_TRADING",
-    "ASIAN_LONDON_BREAKOUT",
-    "EMA_CROSS_200",
-    "CVD_DIVERGENCE",
-    "TREND_PULLBACK",
-    "MACD_IMPULSE",
-    "VOLUME_PROFILE",
-  ],
+  enabledStrategies: [...RECOMMENDED_SWING_STRATEGIES],
   riskPerTradePct: 1.0,
   maxLots: 0.25,
   skipIfMinLotExceedsRisk: false,
@@ -227,11 +228,41 @@ export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
   rollingAutoThrottleEnabled: true,
   oppositeFlowEarlyExitEnabled: true,
   progressiveTrailingEnabled: true,
+  strategySetVersion: 3,
 };
 
+// One-time config migration. v2 auto-enabled all five new swing strategies;
+// backtests then showed three of them (Donchian, Supertrend, RSI divergence)
+// were net negative, so v3 narrows that auto-added list to the tested core.
+// v1 custom lists are left untouched - only the v2 auto-add is corrected.
 export async function getGoldPortalConfig(): Promise<GoldPortalConfig> {
   const saved = await getSettingValue<Partial<GoldPortalConfig>>(GOLD_CONFIG_KEY);
-  return { ...DEFAULT_GOLD_CONFIG, ...(saved || {}) };
+  const merged: GoldPortalConfig = { ...DEFAULT_GOLD_CONFIG, ...(saved || {}) };
+  const savedVersion = saved?.strategySetVersion ?? 1;
+
+  if (saved && savedVersion < 3) {
+    if (savedVersion === 2) {
+      merged.enabledStrategies = [...RECOMMENDED_SWING_STRATEGIES];
+      // The same backtest showed the 5m chart was only marginally positive
+      // while 15m carried the swing edge, so the auto-migrated install moves
+      // to 15m. A v1 custom setup keeps whatever timeframe the user chose.
+      merged.timeframe = "15m";
+      merged.enabledTimeframes = Array.from(new Set<GoldTimeframe>([...(merged.enabledTimeframes || []), "15m"]));
+      if (merged.strategiesByTimeframe) {
+        const byTf: Partial<Record<"1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d", GoldStrategyId[]>> = {};
+        for (const [tf, list] of Object.entries(merged.strategiesByTimeframe)) {
+          if (!Array.isArray(list)) continue;
+          const kept = list.filter((id) => RECOMMENDED_SWING_STRATEGIES.includes(id));
+          if (kept.length > 0) byTf[tf as keyof typeof byTf] = kept;
+        }
+        merged.strategiesByTimeframe = byTf;
+      }
+    }
+    merged.strategySetVersion = 3;
+    await setSettingValue(GOLD_CONFIG_KEY, merged);
+  }
+
+  return merged;
 }
 
 export async function saveGoldPortalConfig(cfg: Partial<GoldPortalConfig>): Promise<GoldPortalConfig> {
@@ -360,6 +391,117 @@ export function calcSessionVWAP(candles: GoldCandle[]): number {
     vol += v;
   }
   return vol > 0 ? Number((pv / vol).toFixed(2)) : slice[slice.length - 1].close;
+}
+
+// ============================================================================
+// Non-repainting signal helpers (swings only, never intra-bar state)
+// Every series below is built strictly causally: value at bar i uses only
+// bars <= i, and pivots are only confirmed after their right-hand confirm bar
+// has CLOSED. A value printed for a closed bar can never change afterwards.
+// ============================================================================
+export interface ConfirmedPivot {
+  index: number;
+  price: number;
+  time: number;
+}
+
+/** Swing pivots confirmed only after `right` bars have closed on both sides. */
+export function findConfirmedPivots(
+  candles: GoldCandle[],
+  left: number,
+  right: number
+): { highs: ConfirmedPivot[]; lows: ConfirmedPivot[] } {
+  const highs: ConfirmedPivot[] = [];
+  const lows: ConfirmedPivot[] = [];
+  if (candles.length < left + right + 1) return { highs, lows };
+  for (let i = left; i < candles.length - right; i++) {
+    const c = candles[i];
+    let isHigh = true;
+    let isLow = true;
+    for (let j = i - left; j <= i + right; j++) {
+      if (j === i) continue;
+      if (candles[j].high >= c.high) isHigh = false;
+      if (candles[j].low <= c.low) isLow = false;
+    }
+    if (isHigh) highs.push({ index: i, price: c.high, time: c.time });
+    if (isLow) lows.push({ index: i, price: c.low, time: c.time });
+  }
+  return { highs, lows };
+}
+
+/** ATR Supertrend series (bar i state uses only bars <= i). */
+export function calcSupertrend(
+  candles: GoldCandle[],
+  period = 10,
+  multiplier = 3
+): { values: (number | null)[]; dirs: (1 | -1)[] } {
+  const n = candles.length;
+  const values: (number | null)[] = new Array(n).fill(null);
+  const dirs: (1 | -1)[] = new Array(n).fill(1);
+  if (n === 0) return { values, dirs };
+
+  const atrs: number[] = new Array(n).fill(0);
+  for (let i = 1; i < n; i++) {
+    const c = candles[i];
+    const prev = candles[i - 1].close;
+    const tr = Math.max(c.high - c.low, Math.abs(c.high - prev), Math.abs(c.low - prev));
+    if (i < period) atrs[i] = tr;
+    else if (i === period) {
+      let sum = 0;
+      for (let j = 1; j <= period; j++) {
+        const cc = candles[j];
+        const pp = candles[j - 1].close;
+        sum += Math.max(cc.high - cc.low, Math.abs(cc.high - pp), Math.abs(cc.low - pp));
+      }
+      atrs[i] = sum / period;
+    } else atrs[i] = (atrs[i - 1] * (period - 1) + tr) / period;
+  }
+
+  let finalUpper = 0;
+  let finalLower = 0;
+  let prevUpper = 0;
+  let prevLower = 0;
+  let dir: 1 | -1 = 1;
+  for (let i = 0; i < n; i++) {
+    const medium = (candles[i].high + candles[i].low) / 2;
+    const upperBand = medium + multiplier * atrs[i];
+    const lowerBand = medium - multiplier * atrs[i];
+    if (i === 0) {
+      finalUpper = upperBand;
+      finalLower = lowerBand;
+      prevUpper = finalUpper;
+      prevLower = finalLower;
+      dir = candles[i].close >= medium ? 1 : -1;
+      values[i] = dir === 1 ? finalLower : finalUpper;
+      dirs[i] = dir;
+      continue;
+    }
+    finalUpper = upperBand < prevUpper || candles[i - 1].close > prevUpper ? upperBand : prevUpper;
+    finalLower = lowerBand > prevLower || candles[i - 1].close < prevLower ? lowerBand : prevLower;
+    if (dir === 1 && candles[i].close < finalLower) dir = -1;
+    else if (dir === -1 && candles[i].close > finalUpper) dir = 1;
+    values[i] = dir === 1 ? finalLower : finalUpper;
+    dirs[i] = dir;
+    prevUpper = finalUpper;
+    prevLower = finalLower;
+  }
+  return { values, dirs };
+}
+
+/** Bollinger bandwidth series; value at bar i uses the last `period` closes up to i. */
+export function calcBandwidthSeries(closes: number[], period = 20, mult = 2): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < closes.length; i++) {
+    if (i < period - 1) {
+      out.push(0);
+      continue;
+    }
+    const slice = closes.slice(i - period + 1, i + 1);
+    const mean = slice.reduce((a, b) => a + b, 0) / period;
+    const std = Math.sqrt(slice.reduce((a, b) => a + Math.pow(b - mean, 2), 0) / period);
+    out.push(mean > 0 ? ((2 * mult * std) / mean) * 100 : 0);
+  }
+  return out;
 }
 
 export function inferTrendDirection(candles: GoldCandle[]): MarketDirection {
@@ -502,7 +644,10 @@ export function analyzeGoldSignals(params: {
   const cLast = confirmedCandles[confirmedCandles.length - 1];
   const cPrev = confirmedCandles[confirmedCandles.length - 2];
   const cPrev2 = confirmedCandles[confirmedCandles.length - 3];
-  const livePrice = params.currentPrice || candles[candles.length - 1].close;
+  // Signal logic is evaluated ONLY on the last CLOSED candle. Never use the
+  // in-progress candle or a live tick here, otherwise an ACTIVE signal can
+  // appear/disappear between candle closes (repainting).
+  const evalPrice = cLast.close;
 
   const closes = confirmedCandles.map((c) => c.close);
   const ema9Arr = calcEMA(closes, 9);
@@ -601,18 +746,18 @@ export function analyzeGoldSignals(params: {
       htfResistances.push(htfSource[idx].high);
     }
   }
-  const nearSupportList = htfSupports.filter((s) => s <= livePrice + atr * 0.5);
-  const nearResistList = htfResistances.filter((r) => r >= livePrice - atr * 0.5);
+  const nearSupportList = htfSupports.filter((s) => s <= evalPrice + atr * 0.5);
+  const nearResistList = htfResistances.filter((r) => r >= evalPrice - atr * 0.5);
   const nearSupport = nearSupportList.length > 0 ? Math.max(...nearSupportList) : null;
   const nearResistance = nearResistList.length > 0 ? Math.min(...nearResistList) : null;
 
   const zoneProx = Math.max(4.0, atr * 1.8);
-  const atSupportZone = nearSupport !== null && livePrice - nearSupport <= zoneProx;
-  const atResistanceZone = nearResistance !== null && nearResistance - livePrice <= zoneProx;
+  const atSupportZone = nearSupport !== null && evalPrice - nearSupport <= zoneProx;
+  const atResistanceZone = nearResistance !== null && nearResistance - evalPrice <= zoneProx;
 
   const htfHigh = Math.max(...htfSource.map((c) => c.high));
   const htfLow = Math.min(...htfSource.map((c) => c.low));
-  const htfRangePos = htfHigh > htfLow ? (livePrice - htfLow) / (htfHigh - htfLow) : 0.5;
+  const htfRangePos = htfHigh > htfLow ? (evalPrice - htfLow) / (htfHigh - htfLow) : 0.5;
 
   let sentimentLabel = "NEUTRAL";
   if (sentimentScore >= 1.0) {
@@ -673,8 +818,17 @@ export function analyzeGoldSignals(params: {
       const candleMin = candleDate.getUTCMinutes();
       // 0. Skip weekend thin-liquidity crypto-gold hours (Sat, Sun < 23:00 UTC, Fri >= 21:00 UTC)
       if (candleDow === 6 || (candleDow === 0 && candleHr < 23) || (candleDow === 5 && candleHr >= 21)) return;
-      // 1. Skip dead sideways chop (ADX < 20) & weak volume (< 1.15x)
-      if (adxEff < 20 || volRatio < minVolGate) return;
+      // 1. Skip dead sideways chop (ADX < 20) & weak volume (< 1.15x).
+      // Exception: a genuine volatility-expansion candle is the transition OUT
+      // of chop — allow the squeeze-breakout strategy with a strong body + volume.
+      if (adxEff < 20 || volRatio < minVolGate) {
+        const volatilityExpansion =
+          strategy === "VOLATILITY_SQUEEZE" &&
+          volRatio >= 1.4 &&
+          bodySize >= atr * 0.65 &&
+          adx >= 16;
+        if (!volatilityExpansion) return;
+      }
       // 2. Skip low-liquidity Rollover (21:00-00:00 UTC)
       if (candleHr >= 21) return;
       // 3. Avoid 5m/1m NY Open stop-sweep window (12:00-13:30 UTC) unless high-conviction surge
@@ -742,7 +896,7 @@ export function analyzeGoldSignals(params: {
     if (config.dayOfWeekBiasEnabled !== false) {
       // Method 1: Daily EMA 50 Trend Regime Conditioning
       if (d1Ema50 !== null) {
-        if (livePrice > d1Ema50) {
+        if (evalPrice > d1Ema50) {
           conf += side === "BUY" ? 5 : -6;
         } else {
           conf += side === "SELL" ? 5 : -6;
@@ -754,10 +908,10 @@ export function analyzeGoldSignals(params: {
           conf -= 8;
         }
       }
-      if (pdh !== null && side === "BUY" && livePrice >= pdh - atr * 0.4 && livePrice <= pdh + atr * 0.25 && !isMeanRevert) {
+      if (pdh !== null && side === "BUY" && evalPrice >= pdh - atr * 0.4 && evalPrice <= pdh + atr * 0.25 && !isMeanRevert) {
         conf -= 8;
       }
-      if (pdl !== null && side === "SELL" && livePrice <= pdl + atr * 0.4 && livePrice >= pdl - atr * 0.25 && !isMeanRevert) {
+      if (pdl !== null && side === "SELL" && evalPrice <= pdl + atr * 0.4 && evalPrice >= pdl - atr * 0.25 && !isMeanRevert) {
         conf -= 8;
       }
       // Method 3: Macro DXY + US10Y Environment Confirmation
@@ -787,20 +941,20 @@ export function analyzeGoldSignals(params: {
     const atrSl = atr * (slMultOverride ?? config.atrSlMultiplier);
     const structDist =
       side === "BUY"
-        ? Math.max(1.1, livePrice - recentSwingLow + atr * 0.25)
-        : Math.max(1.1, recentSwingHigh - livePrice + atr * 0.25);
+        ? Math.max(1.1, evalPrice - recentSwingLow + atr * 0.25)
+        : Math.max(1.1, recentSwingHigh - evalPrice + atr * 0.25);
     const slDistance = Number(Math.max(1.3, Math.min(atr * 2.1, Math.max(atrSl, structDist * 0.85))).toFixed(2));
 
     // Setup-Adaptive & Structural Reaching-Zone TP Targeting (NOT fixed 1:2!)
     const frontRun = Math.min(0.6, atr * 0.2);
     const rawTargets =
       side === "BUY"
-        ? [...htfResistances, recentSwingHigh, ...(vwap > livePrice ? [vwap] : [])]
-            .map((lvl) => Number((lvl - frontRun - livePrice).toFixed(2)))
+        ? [...htfResistances, recentSwingHigh, ...(vwap > evalPrice ? [vwap] : [])]
+            .map((lvl) => Number((lvl - frontRun - evalPrice).toFixed(2)))
             .filter((d) => d >= slDistance * 0.9 && d <= slDistance * 5.0)
             .sort((a, b) => a - b)
-        : [...htfSupports, recentSwingLow, ...(vwap < livePrice ? [vwap] : [])]
-            .map((lvl) => Number((livePrice - (lvl + frontRun)).toFixed(2)))
+        : [...htfSupports, recentSwingLow, ...(vwap < evalPrice ? [vwap] : [])]
+            .map((lvl) => Number((evalPrice - (lvl + frontRun)).toFixed(2)))
             .filter((d) => d >= slDistance * 0.9 && d <= slDistance * 5.0)
             .sort((a, b) => a - b);
 
@@ -831,10 +985,10 @@ export function analyzeGoldSignals(params: {
       (tp3Zone ?? Math.max(tp2Dist * 1.55, slDistance * Math.max(3.0, adaptiveRr * 1.5))).toFixed(2)
     );
 
-    const stopLoss = Number((side === "BUY" ? livePrice - slDistance : livePrice + slDistance).toFixed(2));
-    const tp1 = Number((side === "BUY" ? livePrice + tp1Dist : livePrice - tp1Dist).toFixed(2));
-    const tp2 = Number((side === "BUY" ? livePrice + tp2Dist : livePrice - tp2Dist).toFixed(2));
-    const tp3 = Number((side === "BUY" ? livePrice + tp3Dist : livePrice - tp3Dist).toFixed(2));
+    const stopLoss = Number((side === "BUY" ? evalPrice - slDistance : evalPrice + slDistance).toFixed(2));
+    const tp1 = Number((side === "BUY" ? evalPrice + tp1Dist : evalPrice - tp1Dist).toFixed(2));
+    const tp2 = Number((side === "BUY" ? evalPrice + tp2Dist : evalPrice - tp2Dist).toFixed(2));
+    const tp3 = Number((side === "BUY" ? evalPrice + tp3Dist : evalPrice - tp3Dist).toFixed(2));
 
     const tpSource = tp2Zone ? "HTF Liquidity Zone" : isStrongAlignedTrend ? "Trend Extension" : isMeanRevert ? "Range Mean-Revert" : "Adaptive R:R";
     const dynamicRr = Number((tp2Dist / slDistance).toFixed(2));
@@ -855,7 +1009,7 @@ export function analyzeGoldSignals(params: {
       timeframe: config.timeframe,
       confidence: roundedConf,
       confirmation: "CONFIRMED",
-      entryPrice: Number(livePrice.toFixed(2)),
+      entryPrice: Number(evalPrice.toFixed(2)),
       stopLoss,
       takeProfit: tp2,
       tp1,
@@ -1254,6 +1408,299 @@ export function analyzeGoldSignals(params: {
     }
   }
 
+  // 10. Donchian 20 Swing Breakout — first closed-candle break of the prior
+  // 20-bar extreme, aligned with the institutional EMA200 trend. Non-repaint.
+  if (confirmedCandles.length >= 35) {
+    const dWin = confirmedCandles.slice(-21, -1);
+    const dHigh = Math.max(...dWin.map((c) => c.high));
+    const dLow = Math.min(...dWin.map((c) => c.low));
+    // Channel at cPrev-1: used only to prove cPrev had not already broken out,
+    // so this is the first closed-candle break, not a continuation re-trigger.
+    const dHighBefore = Math.max(...confirmedCandles.slice(-22, -2).map((c) => c.high));
+    const dLowBefore = Math.min(...confirmedCandles.slice(-22, -2).map((c) => c.low));
+    const bullFirstBreak =
+      cPrev.close <= dHighBefore &&
+      cLast.close > dHigh + atr * 0.1 &&
+      cLast.close - dHigh <= atr * 1.4;
+    const bearFirstBreak =
+      cPrev.close >= dLowBefore &&
+      cLast.close < dLow - atr * 0.1 &&
+      dLow - cLast.close <= atr * 1.4;
+
+    if (bullFirstBreak && cLast.close > ema200 && adxEff >= 24 && volRatio >= 1.3 && buyPressure >= 0.65 && rsi <= 74) {
+      addCandidate(
+        "DONCHIAN_BREAKOUT",
+        "Donchian 20 Swing Breakout",
+        "BUY",
+        76,
+        "Donchian 20 high ($" + dHigh.toFixed(2) + ") broken on the close with " + volRatio.toFixed(1) + "x volume and ADX " + adx.toFixed(0) + ".",
+        true,
+        false,
+        true,
+        1.6
+      );
+    } else if (
+      bearFirstBreak &&
+      cLast.close < ema200 &&
+      adxEff >= 24 &&
+      volRatio >= 1.3 &&
+      sellPressure >= 0.65 &&
+      rsi >= 26
+    ) {
+      addCandidate(
+        "DONCHIAN_BREAKOUT",
+        "Donchian 20 Swing Breakout",
+        "SELL",
+        76,
+        "Donchian 20 low ($" + dLow.toFixed(2) + ") broken on the close with " + volRatio.toFixed(1) + "x volume and ADX " + adx.toFixed(0) + ".",
+        true,
+        false,
+        true,
+        1.6
+      );
+    }
+  }
+
+  // 11. Market Structure BOS / CHoCH — confirmed swing pivots only, so the
+  // structure break cannot repaint. Requires a higher-low / lower-high.
+  const structurePivots = findConfirmedPivots(confirmedCandles, 2, 2);
+  if (structurePivots.highs.length >= 2 && structurePivots.lows.length >= 2) {
+    const lastPivotHigh = structurePivots.highs[structurePivots.highs.length - 1];
+    const prevPivotHigh = structurePivots.highs[structurePivots.highs.length - 2];
+    const lastPivotLow = structurePivots.lows[structurePivots.lows.length - 1];
+    const prevPivotLow = structurePivots.lows[structurePivots.lows.length - 2];
+    // A pivot 60+ bars old is no longer "market structure" - it is history.
+    const freshHigh = confirmedCandles.length - lastPivotHigh.index >= 3 && confirmedCandles.length - lastPivotHigh.index <= 60;
+    const freshLow = confirmedCandles.length - lastPivotLow.index >= 3 && confirmedCandles.length - lastPivotLow.index <= 60;
+    const bullishStructure = lastPivotLow.price > prevPivotLow.price;
+    const bearishStructure = lastPivotHigh.price < prevPivotHigh.price;
+
+    if (
+      freshHigh &&
+      bullishStructure &&
+      cPrev.close <= lastPivotHigh.price &&
+      cLast.close > lastPivotHigh.price + atr * 0.12 &&
+      cLast.close > ema200 &&
+      adxEff >= 22 &&
+      volRatio >= 1.2 &&
+      buyPressure >= 0.62 &&
+      rsi <= 72
+    ) {
+      addCandidate(
+        "STRUCTURE_BOS",
+        "Market Structure BOS / CHoCH",
+        "BUY",
+        77,
+        "Bullish BOS through confirmed swing high $" + lastPivotHigh.price.toFixed(2) + " with a higher low at $" + lastPivotLow.price.toFixed(2) + ".",
+        true,
+        false,
+        true,
+        1.6
+      );
+    } else if (
+      freshLow &&
+      bearishStructure &&
+      cPrev.close >= lastPivotLow.price &&
+      cLast.close < lastPivotLow.price - atr * 0.12 &&
+      cLast.close < ema200 &&
+      adxEff >= 22 &&
+      volRatio >= 1.2 &&
+      sellPressure >= 0.62 &&
+      rsi >= 28
+    ) {
+      addCandidate(
+        "STRUCTURE_BOS",
+        "Market Structure BOS / CHoCH",
+        "SELL",
+        77,
+        "Bearish BOS through confirmed swing low $" + lastPivotLow.price.toFixed(2) + " with a lower high at $" + lastPivotHigh.price.toFixed(2) + ".",
+        true,
+        false,
+        true,
+        1.6
+      );
+    }
+  }
+
+  // 12. Supertrend ATR Flip — trend leg change confirmed on candle close.
+  const supertrend = calcSupertrend(confirmedCandles, 10, 3);
+  const stLast = supertrend.dirs.length - 1;
+  if (stLast >= 1 && supertrend.dirs[stLast] !== supertrend.dirs[stLast - 1]) {
+    const stValue = supertrend.values[stLast] ?? evalPrice;
+    if (
+      supertrend.dirs[stLast] === 1 &&
+      cLast.close > stValue &&
+      cLast.close > ema200 &&
+      adxEff >= 22 &&
+      volRatio >= 1.15 &&
+      buyPressure >= 0.6 &&
+      rsi <= 72
+    ) {
+      addCandidate(
+        "SUPERTREND_FLIP",
+        "Supertrend ATR Flip",
+        "BUY",
+        76,
+        "Supertrend(10, 3.0) flipped bullish below price ($" + stValue.toFixed(2) + ") with ADX " + adx.toFixed(0) + ".",
+        true,
+        false,
+        false,
+        1.7
+      );
+    } else if (
+      supertrend.dirs[stLast] === -1 &&
+      cLast.close < stValue &&
+      cLast.close < ema200 &&
+      adxEff >= 22 &&
+      volRatio >= 1.15 &&
+      sellPressure >= 0.6 &&
+      rsi >= 28
+    ) {
+      addCandidate(
+        "SUPERTREND_FLIP",
+        "Supertrend ATR Flip",
+        "SELL",
+        76,
+        "Supertrend(10, 3.0) flipped bearish above price ($" + stValue.toFixed(2) + ") with ADX " + adx.toFixed(0) + ".",
+        true,
+        false,
+        false,
+        1.7
+      );
+    }
+  }
+
+  // 13. RSI Hidden Divergence + Reclaim — pivots are only used after the
+  // right-hand confirmation bars have closed, so this cannot repaint.
+  const rsiSeries = computeRsiSeries(confirmedCandles, 14);
+  const rsiByTime = new Map(rsiSeries.map((p) => [p.time, p.value]));
+  const rsiPivotLows = structurePivots.lows.filter(
+    (p) => confirmedCandles.length - p.index <= 60 && rsiByTime.has(p.time)
+  );
+  const rsiPivotHighs = structurePivots.highs.filter(
+    (p) => confirmedCandles.length - p.index <= 60 && rsiByTime.has(p.time)
+  );
+
+  if (rsiPivotLows.length >= 2) {
+    const lowA = rsiPivotLows[rsiPivotLows.length - 2];
+    const lowB = rsiPivotLows[rsiPivotLows.length - 1];
+    const rsiA = rsiByTime.get(lowA.time)!;
+    const rsiB = rsiByTime.get(lowB.time)!;
+    const bullishRsiDiv = lowB.index - lowA.index >= 4 && lowB.price < lowA.price && rsiB > rsiA + 1.5;
+    if (
+      bullishRsiDiv &&
+      rsi > 50 &&
+      cLast.close > cPrev.high &&
+      cLast.close > cLast.open &&
+      buyPressure >= 0.62 &&
+      volRatio >= 1.2 &&
+      (cLast.close > ema200 || (atSupportZone && volRatio >= 1.35))
+    ) {
+      addCandidate(
+        "RSI_DIVERGENCE",
+        "RSI Hidden Divergence + Reclaim",
+        "BUY",
+        75,
+        "Bullish RSI divergence (price LL $" + lowB.price.toFixed(2) + " vs RSI " + rsiA.toFixed(0) + "->" + rsiB.toFixed(0) + ") + reclaim of prior high.",
+        false,
+        true,
+        true,
+        1.8
+      );
+    }
+  }
+
+  if (rsiPivotHighs.length >= 2) {
+    const highA = rsiPivotHighs[rsiPivotHighs.length - 2];
+    const highB = rsiPivotHighs[rsiPivotHighs.length - 1];
+    const rsiA = rsiByTime.get(highA.time)!;
+    const rsiB = rsiByTime.get(highB.time)!;
+    const bearishRsiDiv = highB.index - highA.index >= 4 && highB.price > highA.price && rsiB < rsiA - 1.5;
+    if (
+      bearishRsiDiv &&
+      rsi < 50 &&
+      cLast.close < cPrev.low &&
+      cLast.close < cLast.open &&
+      sellPressure >= 0.62 &&
+      volRatio >= 1.2 &&
+      (cLast.close < ema200 || (atResistanceZone && volRatio >= 1.35))
+    ) {
+      addCandidate(
+        "RSI_DIVERGENCE",
+        "RSI Hidden Divergence + Reclaim",
+        "SELL",
+        75,
+        "Bearish RSI divergence (price HH $" + highB.price.toFixed(2) + " vs RSI " + rsiA.toFixed(0) + "->" + rsiB.toFixed(0) + ") + rejection of prior low.",
+        false,
+        true,
+        true,
+        1.8
+      );
+    }
+  }
+
+  // 14. Bollinger Squeeze Expansion — prior-bar band squeeze, then a close
+  // outside the (already fixed) prior band with body + volume expansion.
+  const bbSeries = computeBollingerSeries(confirmedCandles, 20, 2);
+  if (bbSeries.upper.length >= 30) {
+    const priorUpper = bbSeries.upper[bbSeries.upper.length - 2].value;
+    const priorLower = bbSeries.lower[bbSeries.lower.length - 2].value;
+    const bandwidth = calcBandwidthSeries(closes, 20, 2);
+    const bwCount = bandwidth.length;
+    if (bwCount >= 60) {
+      const priorBandwidth = bandwidth[bwCount - 2];
+      const bwWindow = bandwidth
+        .slice(Math.max(0, bwCount - 51), bwCount - 1)
+        .filter((v) => v > 0)
+        .sort((a, b) => a - b);
+      const p25 = bwWindow[Math.floor(bwWindow.length * 0.25)] ?? 0;
+      const inSqueeze = priorBandwidth > 0 && p25 > 0 && priorBandwidth <= p25 * 1.1;
+      const expansion = volRatio >= 1.3 && bodySize >= atr * 0.5;
+
+      if (
+        inSqueeze &&
+        expansion &&
+        cLast.close > priorUpper &&
+        cPrev.close <= priorUpper &&
+        cLast.close > ema200 &&
+        buyPressure >= 0.62 &&
+        rsi <= 74
+      ) {
+        addCandidate(
+          "VOLATILITY_SQUEEZE",
+          "Bollinger Squeeze Expansion",
+          "BUY",
+          77,
+          "Bollinger squeeze (bandwidth " + priorBandwidth.toFixed(2) + "%) expanded through prior upper $" + priorUpper.toFixed(2) + " on " + volRatio.toFixed(1) + "x volume.",
+          true,
+          false,
+          true,
+          1.5
+        );
+      } else if (
+        inSqueeze &&
+        expansion &&
+        cLast.close < priorLower &&
+        cPrev.close >= priorLower &&
+        cLast.close < ema200 &&
+        sellPressure >= 0.62 &&
+        rsi >= 26
+      ) {
+        addCandidate(
+          "VOLATILITY_SQUEEZE",
+          "Bollinger Squeeze Expansion",
+          "SELL",
+          77,
+          "Bollinger squeeze (bandwidth " + priorBandwidth.toFixed(2) + "%) expanded through prior lower $" + priorLower.toFixed(2) + " on " + volRatio.toFixed(1) + "x volume.",
+          true,
+          false,
+          true,
+          1.5
+        );
+      }
+    }
+  }
+
   // 8. 24/7 Live Monitor Pulse (emits MONITOR_ONLY signal when no high-accuracy strategy fired so Signal Feed stays alive 24/7)
   if (rawCandidates.length === 0) {
     const pulseSide: "BUY" | "SELL" =
@@ -1280,12 +1727,12 @@ export function analyzeGoldSignals(params: {
       timeframe: config.timeframe,
       confidence: pulseConf,
       confirmation: "CONFIRMED",
-      entryPrice: Number(livePrice.toFixed(2)),
-      stopLoss: Number((pulseSide === "BUY" ? livePrice - pulseSl : livePrice + pulseSl).toFixed(2)),
-      takeProfit: Number((pulseSide === "BUY" ? livePrice + pulseTp2 : livePrice - pulseTp2).toFixed(2)),
-      tp1: Number((pulseSide === "BUY" ? livePrice + pulseTp1 : livePrice - pulseTp1).toFixed(2)),
-      tp2: Number((pulseSide === "BUY" ? livePrice + pulseTp2 : livePrice - pulseTp2).toFixed(2)),
-      tp3: Number((pulseSide === "BUY" ? livePrice + pulseTp3 : livePrice - pulseTp3).toFixed(2)),
+      entryPrice: Number(evalPrice.toFixed(2)),
+      stopLoss: Number((pulseSide === "BUY" ? evalPrice - pulseSl : evalPrice + pulseSl).toFixed(2)),
+      takeProfit: Number((pulseSide === "BUY" ? evalPrice + pulseTp2 : evalPrice - pulseTp2).toFixed(2)),
+      tp1: Number((pulseSide === "BUY" ? evalPrice + pulseTp1 : evalPrice - pulseTp1).toFixed(2)),
+      tp2: Number((pulseSide === "BUY" ? evalPrice + pulseTp2 : evalPrice - pulseTp2).toFixed(2)),
+      tp3: Number((pulseSide === "BUY" ? evalPrice + pulseTp3 : evalPrice - pulseTp3).toFixed(2)),
       slDistance: pulseSl,
       tpDistance: pulseTp2,
       rrRatio: 1.6,
@@ -1328,8 +1775,9 @@ export function analyzeGoldSignals(params: {
   }
 
   // Build Live Trade Readiness & Confluence Matrix
-  const activeBuys = finalSignals.filter((s) => s.status === "ACTIVE" && s.side === "BUY");
-  const activeSells = finalSignals.filter((s) => s.status === "ACTIVE" && s.side === "SELL");
+  let activeBuys = finalSignals.filter((s) => s.status === "ACTIVE" && s.side === "BUY");
+  let activeSells = finalSignals.filter((s) => s.status === "ACTIVE" && s.side === "SELL");
+  const expansionRegime = volRatio >= 1.4 && bodySize >= atr * 0.65 && adx >= 16;
   const sessAllowed =
     (sessionInfo.session === "ASIAN" && config.allowAsianSession) ||
     (sessionInfo.session === "LONDON" && config.allowLondonSession) ||
@@ -1350,9 +1798,9 @@ export function analyzeGoldSignals(params: {
       id: "ema200",
       name: "EMA 200 Institutional Bias",
       category: "Trend",
-      passedBuy: livePrice >= ema200,
-      passedSell: livePrice <= ema200,
-      currentValue: `$${livePrice.toFixed(1)} vs EMA200 $${ema200.toFixed(1)}`,
+      passedBuy: evalPrice >= ema200,
+      passedSell: evalPrice <= ema200,
+      currentValue: `$${evalPrice.toFixed(1)} vs EMA200 $${ema200.toFixed(1)}`,
       requirement: "Above EMA200 for BUY / Below EMA200 for SELL",
       explanation: "Separates institutional bull territory from bear territory on your chart.",
     },
@@ -1360,10 +1808,12 @@ export function analyzeGoldSignals(params: {
       id: "adx_chop",
       name: "Trend Strength (Anti-Chop ADX)",
       category: "Regime",
-      passedBuy: adxEff >= 20,
-      passedSell: adxEff >= 20,
+      passedBuy: adxEff >= 20 || expansionRegime,
+      passedSell: adxEff >= 20 || expansionRegime,
       currentValue: `ADX ${adx.toFixed(1)} (${conditionLabel})`,
-      requirement: filterChop ? "ADX >= 20 (Skip Dead Chop ON)" : "Bypassed (Skip Dead Chop OFF)",
+      requirement: filterChop
+        ? "ADX >= 20 OR strong volatility expansion (Skip Dead Chop ON)"
+        : "Bypassed (Skip Dead Chop OFF)",
       explanation: "Low ADX (<20) means sideways chop where breakouts fail. Turn off Skip Dead Chop to override.",
     },
     {
@@ -1433,9 +1883,43 @@ export function analyzeGoldSignals(params: {
     },
   ];
 
-  const buyPassed = checks.filter((c) => c.passedBuy).length;
-  const sellPassed = checks.filter((c) => c.passedSell).length;
+  let buyPassed = checks.filter((c) => c.passedBuy).length;
+  let sellPassed = checks.filter((c) => c.passedSell).length;
   const requiredCount = config.frequency === "AGGRESSIVE" ? 5 : config.frequency === "BALANCED" ? 6 : 7;
+
+  // HARD execution gate: an ACTIVE strategy is not enough. The trade must also
+  // pass the confluence count AND be on the correct side of HTF support/
+  // resistance. This is what stops the bot from shorting into a support floor
+  // (or buying into resistance) just because one pattern fired.
+  const srGate = checks.find((c) => c.id === "sr_location");
+  let gatedByConfluence = 0;
+  for (const sig of finalSignals) {
+    if (sig.status !== "ACTIVE") continue;
+    const sidePassed = sig.side === "BUY" ? buyPassed : sellPassed;
+    const srOk = sig.side === "BUY" ? srGate?.passedBuy : srGate?.passedSell;
+    if (!srOk || sidePassed < requiredCount) {
+      sig.status = "MONITOR_ONLY";
+      sig.blockReason = `Execution gate: ${sidePassed}/${checks.length} confluence${srOk ? "" : " + wrong side of HTF S/R"} — waiting for a cleaner swing entry.`;
+      gatedByConfluence++;
+    }
+  }
+
+  if (gatedByConfluence > 0) {
+    activeBuys = finalSignals.filter((s) => s.status === "ACTIVE" && s.side === "BUY");
+    activeSells = finalSignals.filter((s) => s.status === "ACTIVE" && s.side === "SELL");
+    const triggerCheck = checks.find((c) => c.id === "strategy_trigger")!;
+    triggerCheck.passedBuy = activeBuys.length > 0;
+    triggerCheck.passedSell = activeSells.length > 0;
+    triggerCheck.currentValue =
+      activeBuys.length > 0
+        ? `${activeBuys[0].strategyLabel} BUY (${activeBuys[0].confidence}%)`
+        : activeSells.length > 0
+        ? `${activeSells[0].strategyLabel} SELL (${activeSells[0].confidence}%)`
+        : "No pattern passed the execution gate";
+    buyPassed = checks.filter((c) => c.passedBuy).length;
+    sellPassed = checks.filter((c) => c.passedSell).length;
+  }
+
   const preferredSide: "BUY" | "SELL" | "WAIT" =
     activeBuys.length > 0 ? "BUY" : activeSells.length > 0 ? "SELL" : buyPassed > sellPassed ? "BUY" : sellPassed > buyPassed ? "SELL" : "WAIT";
   const bestCount = Math.max(buyPassed, sellPassed);
@@ -1529,6 +2013,46 @@ export function analyzeGoldSignals(params: {
               status: "WAITING",
               detail: `POC $${vpProfile.poc.toFixed(1)} • VAL $${vpProfile.val.toFixed(1)} • VAH $${vpProfile.vah.toFixed(1)}`,
             },
+    },
+    {
+      id: "DONCHIAN_BREAKOUT",
+      name: "Donchian 20 Swing Breakout",
+      checkWait: () =>
+        adxEff < 22
+          ? { status: "PAUSED", detail: `Needs ADX >= 22 (now ${adx.toFixed(1)})` }
+          : { status: "WAITING", detail: "Waiting for first close beyond the prior 20-bar high/low" },
+    },
+    {
+      id: "STRUCTURE_BOS",
+      name: "Market Structure BOS / CHoCH",
+      checkWait: () =>
+        adxEff < 20
+          ? { status: "PAUSED", detail: `Needs ADX >= 20 (now ${adx.toFixed(1)})` }
+          : { status: "WAITING", detail: "Waiting for a confirmed swing pivot break with higher-low / lower-high" },
+    },
+    {
+      id: "SUPERTREND_FLIP",
+      name: "Supertrend ATR Flip",
+      checkWait: () =>
+        adxEff < 22
+          ? { status: "PAUSED", detail: `Needs ADX >= 22 (now ${adx.toFixed(1)})` }
+          : { status: "WAITING", detail: "Waiting for Supertrend(10, 3.0) closed-candle flip" },
+    },
+    {
+      id: "RSI_DIVERGENCE",
+      name: "RSI Hidden Divergence + Reclaim",
+      checkWait: () =>
+        volRatio < 1.2
+          ? { status: "WAITING", detail: `Needs Vol >= 1.2x (now ${volRatio.toFixed(2)}x) + confirmed RSI pivot divergence` }
+          : { status: "WAITING", detail: "Scanning confirmed pivots for RSI divergence + reclaim" },
+    },
+    {
+      id: "VOLATILITY_SQUEEZE",
+      name: "Bollinger Squeeze Expansion",
+      checkWait: () =>
+        volRatio < 1.3
+          ? { status: "WAITING", detail: `Needs Vol >= 1.3x (now ${volRatio.toFixed(2)}x) + squeeze expansion` }
+          : { status: "WAITING", detail: "Waiting for a prior-bar Bollinger squeeze then band break" },
     },
   ];
 

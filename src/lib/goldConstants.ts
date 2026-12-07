@@ -7,7 +7,12 @@ export type GoldStrategyId =
   | "CVD_DIVERGENCE"
   | "TREND_PULLBACK"
   | "MACD_IMPULSE"
-  | "VOLUME_PROFILE";
+  | "VOLUME_PROFILE"
+  | "DONCHIAN_BREAKOUT"
+  | "STRUCTURE_BOS"
+  | "SUPERTREND_FLIP"
+  | "RSI_DIVERGENCE"
+  | "VOLATILITY_SQUEEZE";
 
 export const ALL_GOLD_STRATEGIES: {
   id: GoldStrategyId;
@@ -69,9 +74,51 @@ export const ALL_GOLD_STRATEGIES: {
     category: "Orderflow",
     desc: "Previous-day Fixed Range Volume Profile (60 rows, 70% VA): trades POC Bounce, Value Area Reversal, and VA Breakout + BOS",
   },
+  {
+    id: "DONCHIAN_BREAKOUT",
+    name: "Donchian 20 Swing Breakout",
+    category: "Breakout",
+    desc: "Closed-candle break of the prior 20-bar extreme with EMA200 alignment, ADX, volume and first-breakout confirmation (non-repaint)",
+  },
+  {
+    id: "STRUCTURE_BOS",
+    name: "Market Structure BOS / CHoCH",
+    category: "ICT / SMC",
+    desc: "Confirmed swing-pivot break of structure with higher-low / lower-high validation, displacement and trend alignment (non-repaint)",
+  },
+  {
+    id: "SUPERTREND_FLIP",
+    name: "Supertrend ATR Flip",
+    category: "Trend",
+    desc: "ATR Supertrend(10, 3.0) closed-candle flip aligned with EMA200, ADX and volume - rides the new swing leg (non-repaint)",
+  },
+  {
+    id: "RSI_DIVERGENCE",
+    name: "RSI Hidden Divergence + Reclaim",
+    category: "Orderflow",
+    desc: "Confirmed price/RSI pivot divergence with a closed-candle reclaim through the prior bar and volume expansion (non-repaint)",
+  },
+  {
+    id: "VOLATILITY_SQUEEZE",
+    name: "Bollinger Squeeze Expansion",
+    category: "Breakout",
+    desc: "Bollinger bandwidth squeeze then a closed-candle band break with range/volume expansion - filters dead chop (non-repaint)",
+  },
 ];
 
 export type GoldTimeframe = "1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d";
+
+// Backtest-selected core set: positive on both 5m and 15m in the 2026-08..12
+// sample with positive OOS on both. The other strategies stay installed and
+// toggleable, but are not force-enabled because they were net negative.
+export const RECOMMENDED_SWING_STRATEGIES: GoldStrategyId[] = [
+  "TREND_PULLBACK",
+  "SESSION_TRADING",
+  "ASIAN_LONDON_BREAKOUT",
+  "STRUCTURE_BOS",
+  "VOLATILITY_SQUEEZE",
+  "ICT_OTE_KILLZONE",
+];
 
 export function getEffectiveStrategiesForTimeframe(
   config: {

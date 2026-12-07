@@ -51,7 +51,7 @@ import type {
   CTraderPosition,
   GoldCandle,
 } from "@/lib/ctrader";
-import { ALL_GOLD_STRATEGIES } from "@/lib/goldConstants";
+import { ALL_GOLD_STRATEGIES, RECOMMENDED_SWING_STRATEGIES } from "@/lib/goldConstants";
 import type {
   BotExecutionMode,
   GoldAuditEntry,
@@ -2026,15 +2026,30 @@ export default function GoldTradingPortalPage() {
                     <label className="block text-xs font-semibold text-slate-300">
                       Gold Strategies ({config.enabledStrategies.length}/{ALL_GOLD_STRATEGIES.length} active)
                     </label>
-                    {config.strategiesByTimeframe && Object.keys(config.strategiesByTimeframe).length > 0 && (
+                    <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => updateConfig({ strategiesByTimeframe: {} })}
-                        className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700"
+                        onClick={() =>
+                          updateConfig({
+                            enabledStrategies: [...RECOMMENDED_SWING_STRATEGIES],
+                            strategiesByTimeframe: {},
+                          })
+                        }
+                        className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40"
+                        title="6 strategies that were net positive on the 5m and 15m backtests"
                       >
-                        Reset TF Overrides
+                        Swing Preset ({RECOMMENDED_SWING_STRATEGIES.length})
                       </button>
-                    )}
+                      {config.strategiesByTimeframe && Object.keys(config.strategiesByTimeframe).length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => updateConfig({ strategiesByTimeframe: {} })}
+                          className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700"
+                        >
+                          Reset TF Overrides
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <p className="text-[10px] text-slate-400 mb-2">
                     Click any timeframe pill (5m, 15m, 1h...) on a strategy to turn it ON/OFF specifically for that timeframe.
