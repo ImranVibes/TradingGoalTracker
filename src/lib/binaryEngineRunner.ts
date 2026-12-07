@@ -10,6 +10,7 @@ import {
   getCachedDerivRiseFallSupport,
   getDerivRiseFallSupport,
   getLastDerivLatencyMs,
+  isStructurallyNonBinarySymbol,
   verifyDerivCredentials,
 } from "./derivClient";
 import {
@@ -173,6 +174,27 @@ export interface BinaryEngineState {
 }
 
 const ALL_STRAT_IDS: BinaryStrategyId[] = ALL_BINARY_STRATEGIES.map((s) => s.id);
+
+/**
+ * Resolve which strategies a chart/timeframe should be analysed with.
+ *
+ * Falls back to every registered (non-disabled) strategy when the configured list is empty
+ * or holds only ids that no longer exist. Without this, a stale or blanked config made
+ * analyzeBinarySignal() run with zero strategies, so the chart silently reported NEUTRAL
+ * forever and the scanner logged "0 signals" while auto-trade sat idle.
+ */
+function resolveChartStrategies(
+  config: BinaryBotConfig,
+  tfSpecific: BinaryStrategyId[] | undefined,
+  enabledStrategies: BinaryStrategyId[] | undefined
+): BinaryStrategyId[] {
+  const disabled = new Set(config.disabledStrategies || []);
+  const target = tfSpecific !== undefined ? tfSpecific : enabledStrategies;
+  const usable = (target || []).filter((id) => ALL_STRAT_IDS.includes(id) && !disabled.has(id));
+  if (usable.length > 0) return usable;
+  const fallback = ALL_STRAT_IDS.filter((id) => !disabled.has(id));
+  return fallback.length > 0 ? fallback : ALL_STRAT_IDS;
+}
 
 export const DEFAULT_BINARY_CONFIG: BinaryBotConfig = {
   accountMode: "LOCAL",
@@ -457,25 +479,50 @@ export async function executeBinaryTradeNow(params: {
         timeframeToMinutes(tf)
       )
     );
-    if (!support.supported || support.minMinutes > maxAllowedMinutes) {
-      if (!support.supported) {
-        state.symbolPausedUntil = state.symbolPausedUntil || {};
-        state.symbolPausedUntil[params.symbol] = Date.now() + 6 * 60 * 60_000;
-      }
-      state.lastTradeTimeBySymbol[params.symbol] = Date.now() + 60 * 60_000;
+
+    // A failed contract-list lookup is NOT "symbol not offered". Retry next cycle instead of
+    // pausing the market for hours (that bug silently de-listed every symbol during outages).
+    if (support.error) {
       appendLog(
         state,
-        "INFO",
-        !support.supported
-          ? `${params.symbol}: Rise/Fall (CALL/PUT) not offered on Deriv — paused 6h`
-          : `${params.symbol}: Rise/Fall min expiry (${support.minMinutes}m) exceeds your max timeframe (${maxAllowedMinutes}m) — skipped`
+        "WARN",
+        `${params.symbol}: could not read Deriv contract list (${support.error}) — will retry next scan`
       );
       await saveBinaryEngineState(state);
       return {
         ok: false,
-        error: !support.supported
-          ? `${params.symbol} does not offer intraday Rise/Fall contracts on Deriv`
-          : `${params.symbol} requires ${support.minMinutes}m min expiry (above your ${maxAllowedMinutes}m limit)`,
+        error: `Could not verify ${params.symbol} on Deriv: ${support.error}`,
+      };
+    }
+
+    if (!support.supported) {
+      // Deriv really has no intraday CALL/PUT on this symbol. Park it for the session:
+      // it stays in config, but the scanner stops burning cycles on it.
+      state.symbolPausedUntil = state.symbolPausedUntil || {};
+      state.symbolPausedUntil[params.symbol] = Date.now() + 6 * 60 * 60_000;
+      state.lastTradeTimeBySymbol[params.symbol] = Date.now() + 60 * 60_000;
+      appendLog(
+        state,
+        "INFO",
+        `${params.symbol}: Deriv does not offer Rise/Fall (CALL/PUT) on this market — removed from scanning for 6h`
+      );
+      await saveBinaryEngineState(state);
+      return {
+        ok: false,
+        error: `${params.symbol} does not offer intraday Rise/Fall contracts on Deriv`,
+      };
+    }
+
+    if (support.minMinutes > maxAllowedMinutes) {
+      appendLog(
+        state,
+        "INFO",
+        `${params.symbol}: Rise/Fall min expiry (${support.minMinutes}m) exceeds your max timeframe (${maxAllowedMinutes}m) — skipped`
+      );
+      await saveBinaryEngineState(state);
+      return {
+        ok: false,
+        error: `${params.symbol} requires ${support.minMinutes}m min expiry (above your ${maxAllowedMinutes}m limit)`,
       };
     }
 
@@ -553,10 +600,17 @@ export async function executeBinaryTradeNow(params: {
     } catch (err: any) {
       const errMsg = err?.message || "Unknown error";
       const lower = errMsg.toLowerCase();
+      const derivCode = String(err?.derivCode || "");
       if (lower.includes("low_payout")) {
         // Skip low-payout contract for 10 minutes without Telegram error spam
         state.lastTradeTimeBySymbol[params.symbol] = Date.now() + 10 * 60_000;
         appendLog(state, "INFO", `Skipped ${params.symbol}: ${errMsg}`);
+        await saveBinaryEngineState(state);
+        return { ok: false, error: errMsg };
+      }
+      if (lower.includes("deriv_lookup_failed")) {
+        // Network/API hiccup, not a symbol problem — retry next scan, don't pause the market.
+        appendLog(state, "WARN", `Deriv order deferred (${params.symbol}): ${errMsg}`);
         await saveBinaryEngineState(state);
         return { ok: false, error: errMsg };
       }
@@ -568,11 +622,45 @@ export async function executeBinaryTradeNow(params: {
         await saveBinaryEngineState(state);
         return { ok: false, error: errMsg };
       }
-      if (lower.includes("duration") || lower.includes("closed") || lower.includes("not offered")) {
-        // Pause incompatible/closed symbol for 2 hours so it stops firing & spamming alerts
+      if (lower.includes("market_closed")) {
+        // Forex/metals are shut outside their session — expected, not a failure. Park the
+        // market quietly (no Telegram error alert) and let it resume when it reopens.
         state.symbolPausedUntil = state.symbolPausedUntil || {};
         state.symbolPausedUntil[params.symbol] = Date.now() + 2 * 60 * 60_000;
         state.lastTradeTimeBySymbol[params.symbol] = Date.now() + 2 * 60 * 60_000;
+        appendLog(state, "INFO", `Skipped ${params.symbol}: market closed — ${errMsg}`);
+        await saveBinaryEngineState(state);
+        return { ok: false, error: errMsg };
+      }
+      if (lower.includes("duration") || lower.includes("not offered")) {
+        // Pause incompatible symbol for 2 hours so it stops firing & spamming alerts
+        state.symbolPausedUntil = state.symbolPausedUntil || {};
+        state.symbolPausedUntil[params.symbol] = Date.now() + 2 * 60 * 60_000;
+        state.lastTradeTimeBySymbol[params.symbol] = Date.now() + 2 * 60 * 60_000;
+      }
+      // Order routing failures (bad token/session, trading disabled, market closed) must not
+      // burn through every signal in the radar. Back off for a minute and shout once in the log.
+      if (
+        derivCode === "AuthorizationRequired" ||
+        derivCode === "InvalidToken" ||
+        derivCode === "TradingDisabled" ||
+        derivCode === "InputValidationFailed" ||
+        /not authori[sz]ed|invalid token|permission/i.test(errMsg)
+      ) {
+        appendLog(
+          state,
+          "ERROR",
+          `Deriv rejected order on ${params.symbol} (auth/app-id/trading issue): ${errMsg}`
+        );
+        await saveBinaryEngineState(state);
+        void notifyBinaryError(
+          config.telegramBotToken,
+          config.telegramChatId,
+          config.telegramEnabled,
+          `Deriv Auth/Order (${params.symbol} ${params.direction})`,
+          errMsg
+        );
+        return { ok: false, error: errMsg };
       }
       appendLog(state, "ERROR", `Deriv order failed (${params.symbol}): ${errMsg}`);
       await saveBinaryEngineState(state);
@@ -667,10 +755,7 @@ export async function fetchSingleChartFast(
   if (candles.length > 0) {
     const cfg = config.symbolConfigs.find((s) => s.symbol === symbol);
     const tfSpecific = cfg?.strategiesByTimeframe?.[timeframe];
-    const baseStrats = tfSpecific !== undefined ? tfSpecific : (cfg?.enabledStrategies || ALL_STRAT_IDS);
-    const allowedStrats = baseStrats.filter(
-      (s) => !config.disabledStrategies.includes(s)
-    );
+    const allowedStrats = resolveChartStrategies(config, tfSpecific, cfg?.enabledStrategies);
     const sig = analyzeBinarySignal(candles, {
       enabledStrategies: allowedStrats,
       executionMode: config.executionMode,
@@ -1092,21 +1177,27 @@ export async function runBinaryEngineCycle(
       allowedTfSet.add("15m");
     }
     for (const sc of config.symbolConfigs) {
-      if (/^(BOOM|CRASH|RB\d)/i.test(sc.symbol)) continue;
+      // Boom/Crash and crypto have no intraday Rise/Fall. Range Break (RB*) DOES, so it
+      // must be scanned rather than skipped like the old BOOM|CRASH|RB\d filter did.
+      if (isStructurallyNonBinarySymbol(sc.symbol)) continue;
       const isViewedSym = sc.symbol === activeSym;
       const cachedSupport = getCachedDerivRiseFallSupport(sc.symbol);
-      if (cachedSupport && !cachedSupport.supported && !isViewedSym) continue;
+      // Skip only when Deriv CONFIRMED there is no intraday Rise/Fall. A failed lookup
+      // (cachedSupport.error) must NOT hide the market from the scanner.
+      if (cachedSupport && !cachedSupport.supported && !cachedSupport.error && !isViewedSym) continue;
       if (!matchesTradeMarketScope(sc.symbol, effectiveScope) && !isViewedSym) continue;
       // Skip symbols temporarily paused due to live loss streak (unless user is viewing it)
       if ((state.symbolPausedUntil?.[sc.symbol] || 0) > nowMs && !isViewedSym) continue;
-      for (const tf of sc.timeframes) {
+      // Self-heal a chart blanked by the old calibration bug: an entry with no timeframes at
+      // all inherits the bot's allowed timeframes instead of staying invisible forever.
+      const chartTfs: BinaryTimeframe[] =
+        sc.timeframes.length > 0 ? sc.timeframes : (config.allowedTimeframes || ["1m"]);
+      for (const tf of chartTfs) {
         if (!allowedTfSet.has(tf) && !(isViewedSym && tf === activeTf)) continue;
         const tfSpecific = sc.strategiesByTimeframe?.[tf];
-        const baseStrats = tfSpecific !== undefined ? tfSpecific : sc.enabledStrategies;
-        const allowed = (baseStrats || []).filter(
-          (s) =>
-            !config.disabledStrategies.includes(s) &&
-            (state.strategyPausedUntilByKey?.[`${sc.symbol}:${s}`] || 0) <= nowMs
+        const baseStrats = resolveChartStrategies(config, tfSpecific, sc.enabledStrategies);
+        const allowed = baseStrats.filter(
+          (s) => (state.strategyPausedUntilByKey?.[`${sc.symbol}:${s}`] || 0) <= nowMs
         );
         // Skip weak charts/timeframes with 0 qualifying strategies (always keep viewed chart)
         if (allowed.length === 0 && !(isViewedSym && tf === activeTf)) continue;
@@ -1707,7 +1798,7 @@ export function startBinaryBackgroundWorker(): void {
               .map((s) => s.symbol)
               .filter(
                 (sym) =>
-                  !/^(BOOM|CRASH|RB\d)/i.test(sym) &&
+                  !isStructurallyNonBinarySymbol(sym) &&
                   matchesTradeMarketScope(sym, cronScope)
               )
               .slice(0, 40);

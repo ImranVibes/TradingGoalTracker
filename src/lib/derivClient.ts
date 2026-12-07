@@ -37,6 +37,21 @@ export const FALLBACK_DERIV_SYMBOLS: DerivMarketSymbol[] = [
   { symbol: "cryETHUSD", label: "Ethereum / USD", category: "Crypto", market: "cryptocurrency", defaultPayoutPct: 85, isOpen: true },
 ];
 
+/**
+ * Build an Error that keeps Deriv's machine-readable error code, so callers can branch on
+ * codes (InputValidationFailed, TradingDisabled, ContractBuyValidationError, ...) instead of
+ * matching brittle human-readable message text.
+ */
+function derivError(err: any, fallback: string): Error {
+  if (!err) return new Error(fallback);
+  const base = err.message || err.error?.message || fallback;
+  const code = err.code || err.error?.code;
+  const e = new Error(base) as Error & { derivCode?: string; derivDetails?: unknown };
+  if (code) e.derivCode = String(code);
+  if (err.details) e.derivDetails = err.details;
+  return e;
+}
+
 export const DERIV_SYMBOLS = FALLBACK_DERIV_SYMBOLS;
 
 export interface DerivCandle {
@@ -70,10 +85,37 @@ export interface DerivBuyResult {
 
 // Cache per-symbol Rise/Fall support & minimum duration in minutes
 const symbolMinDurationCache = new Map<string, number>();
+
+/**
+ * Rise/Fall availability by symbol.
+ * - supported: true  -> CALL/PUT intraday contracts exist
+ * - supported: false -> Deriv confirmed the symbol has no intraday CALL/PUT
+ * - error            -> the lookup itself FAILED (network/API). This is NOT "not offered";
+ *                       callers must not pause the symbol on it.
+ */
+export interface DerivRiseFallSupport {
+  supported: boolean;
+  minMinutes: number;
+  maxMinutes: number;
+  error?: string;
+}
+
 const symbolRiseFallSupportCache = new Map<
   string,
-  { supported: boolean; minMinutes: number; maxMinutes: number; cachedAt: number }
+  { supported: boolean; minMinutes: number; maxMinutes: number; error?: string; cachedAt: number }
 >();
+
+/**
+ * Symbols that are structurally never tradable as intraday Rise/Fall binaries.
+ * Anything else is resolved live from Deriv's contracts_for.
+ */
+export function isStructurallyNonBinarySymbol(symbol: string): boolean {
+  // Boom/Crash only offer Multipliers/Turbos.
+  if (/^(BOOM|CRASH)/i.test(symbol)) return true;
+  // Crypto pairs only offer Multipliers on Deriv.
+  if (/^cry/i.test(symbol)) return true;
+  return false;
+}
 
 // Serialize OTP-authenticated Deriv orders across all Next.js route chunks via globalThis
 const dg = globalThis as unknown as { __derivOrderQueue?: Promise<void> };
@@ -104,17 +146,22 @@ function parseDerivDurationToMinutes(raw: string | undefined, roundUp = true): n
   return null;
 }
 
-export function getCachedDerivRiseFallSupport(
-  symbol: string
-): { supported: boolean; minMinutes: number; maxMinutes: number } | null {
-  if (/^(BOOM|CRASH|RB\d)/i.test(symbol)) {
+export function getCachedDerivRiseFallSupport(symbol: string): DerivRiseFallSupport | null {
+  if (isStructurallyNonBinarySymbol(symbol)) {
     return { supported: false, minMinutes: 0, maxMinutes: 0 };
   }
   const cached = symbolRiseFallSupportCache.get(symbol);
   if (!cached) return null;
-  const ttl = cached.supported || cached.minMinutes === 0 ? 30 * 60_000 : 60_000;
+  // Only cache CONFIRMED answers for long; failures expire fast so we retry rather than
+  // pin a symbol as "not offered" because one network call hiccuped.
+  const ttl = cached.supported ? 30 * 60_000 : cached.error ? 30_000 : 5 * 60_000;
   if (Date.now() - cached.cachedAt < ttl) {
-    return { supported: cached.supported, minMinutes: cached.minMinutes, maxMinutes: cached.maxMinutes };
+    return {
+      supported: cached.supported,
+      minMinutes: cached.minMinutes,
+      maxMinutes: cached.maxMinutes,
+      error: cached.error,
+    };
   }
   return null;
 }
@@ -122,9 +169,8 @@ export function getCachedDerivRiseFallSupport(
 export async function getDerivRiseFallSupport(
   symbol: string,
   forceRefresh = false
-): Promise<{ supported: boolean; minMinutes: number; maxMinutes: number }> {
-  // Known Deriv non-Rise/Fall indices (Boom/Crash & Range Break only offer Multipliers/Turbos)
-  if (/^(BOOM|CRASH|RB\d)/i.test(symbol)) {
+): Promise<DerivRiseFallSupport> {
+  if (isStructurallyNonBinarySymbol(symbol)) {
     return { supported: false, minMinutes: 0, maxMinutes: 0 };
   }
 
@@ -132,15 +178,20 @@ export async function getDerivRiseFallSupport(
     const cached = getCachedDerivRiseFallSupport(symbol);
     if (cached) return cached;
   }
+
+  let lastError = "";
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const data = await publicOptionsRpc<any>(
-        { contracts_for: symbol },
-        8000
-      );
+      const data = await publicOptionsRpc<any>({ contracts_for: symbol }, 10000);
       const available: any[] = data?.contracts_for?.available || [];
+      if (available.length === 0) {
+        // Deriv answered but listed nothing for this symbol -> genuinely unavailable.
+        const res = { supported: false, minMinutes: 0, maxMinutes: 0, cachedAt: Date.now() };
+        symbolRiseFallSupportCache.set(symbol, res);
+        return { supported: false, minMinutes: 0, maxMinutes: 0 };
+      }
       // Only intraday Rise/Fall (CALL/PUT) contracts work for 1m-60m binary options;
-      // daily-only (1d-365d) contracts cannot be traded on minute timeframes.
+      // daily-only (1d-365d) and tick contracts cannot be traded on minute timeframes.
       const callPut = available.filter(
         (c) =>
           (c.contract_type === "CALL" || c.contract_type === "PUT") &&
@@ -165,19 +216,22 @@ export async function getDerivRiseFallSupport(
       const res = { supported: true, minMinutes, maxMinutes, cachedAt: Date.now() };
       symbolRiseFallSupportCache.set(symbol, res);
       return { supported: true, minMinutes, maxMinutes };
-    } catch {
+    } catch (err: any) {
+      lastError = err?.message || "contracts_for lookup failed";
       if (attempt === 0) continue;
     }
   }
-  // Transient lookup failure: fail closed (do NOT guess supported: true and trigger invalid orders);
-  // cache briefly for 60s so next cycle retries cleanly.
+
+  // The lookup FAILED (timeout / socket error). That is not evidence the symbol is untradable.
+  // Report it as an error so callers retry next cycle instead of pausing the symbol for hours.
   symbolRiseFallSupportCache.set(symbol, {
     supported: false,
-    minMinutes: -1,
+    minMinutes: 0,
     maxMinutes: 0,
+    error: lastError,
     cachedAt: Date.now(),
   });
-  return { supported: false, minMinutes: 0, maxMinutes: 0 };
+  return { supported: false, minMinutes: 0, maxMinutes: 0, error: lastError };
 }
 
 export interface DerivContractStatus {
@@ -301,7 +355,7 @@ async function getPublicOptionsSocket(): Promise<WebSocket> {
         lastMeasuredLatencyMs = Math.max(1, Date.now() - p.sentAt);
 
         if (data.error) {
-          p.reject(new Error(data.error.message || `Deriv API error: ${data.error.code || "unknown"}`));
+          p.reject(derivError(data.error, `Deriv API error: ${data.error.code || "unknown"}`));
         } else {
           p.resolve(data);
         }
@@ -667,8 +721,16 @@ export async function verifyDerivCredentials(
     throw new Error("Deriv API token is required");
   }
   if (token.startsWith("pat_")) {
-    const { account } = await getDerivOtpWsUrl(appId, token, accountTypeHint, true);
-    return account;
+    // Look the account up through the PAT REST API, then prove the same token can actually
+    // open an authorized trading socket. Previously this returned the REST record unchecked,
+    // so an expired/limited PAT was happily saved as "Connected" and every order then failed.
+    await getDerivOtpWsUrl(appId, token, accountTypeHint, true);
+    const entry = await getAuthPoolEntry(appId, token, accountTypeHint);
+    const acct = entry.account;
+    if (!acct?.loginid) {
+      throw new Error("Deriv authorized the PAT token but returned no trading account");
+    }
+    return acct;
   }
   const [authRes] = await derivAuthRpc<any>(appId, [{ authorize: token }]);
   const auth = authRes?.authorize;
@@ -793,32 +855,37 @@ async function openAuthPoolSocketOnce(
       }
     };
 
+    // Always authorize explicitly, including on PAT-derived OTP URLs. Assuming an OTP socket is
+    // already authorized used to produce sessions that connect fine but reject every order.
     ws.on("open", () => {
-      if (isPat) {
-        finishConnect();
-      } else {
-        ws.send(JSON.stringify({ authorize: token, req_id: 1 }));
-      }
+      ws.send(JSON.stringify({ authorize: token, req_id: 1 }));
     });
 
     ws.on("message", (raw) => {
       try {
         const data = JSON.parse(raw.toString());
-        if (!settled && !isPat && data.req_id === 1) {
+        if (!settled && data.req_id === 1) {
           if (data.error) {
-            finishConnect(new Error(data.error.message || "Deriv authorize failed"));
-          } else {
-            const auth = data.authorize;
-            entry.account = {
-              loginid: String(auth?.loginid || ""),
-              balance: Number(auth?.balance ?? 0),
-              currency: String(auth?.currency || "USD"),
-              isVirtual: Boolean(auth?.is_virtual),
-              fullname: auth?.fullname ? String(auth.fullname) : undefined,
-              email: auth?.email ? String(auth.email) : undefined,
-            };
-            finishConnect();
+            const code = String(data.error.code || "");
+            const msg = String(data.error.message || "");
+            // Some OTP sessions come back already authenticated; keep the REST-provided account.
+            if (isPat && /already authori[sz]ed/i.test(code + " " + msg)) {
+              finishConnect();
+              return;
+            }
+            finishConnect(new Error(msg || `Deriv authorize failed (${code || "unknown"})`));
+            return;
           }
+          const auth = data.authorize;
+          entry.account = {
+            loginid: String(auth?.loginid || otpAccount?.loginid || ""),
+            balance: Number(auth?.balance ?? otpAccount?.balance ?? 0),
+            currency: String(auth?.currency || otpAccount?.currency || "USD"),
+            isVirtual: Boolean(auth?.is_virtual ?? otpAccount?.isVirtual),
+            fullname: auth?.fullname ? String(auth.fullname) : undefined,
+            email: auth?.email ? String(auth.email) : undefined,
+          };
+          finishConnect();
           return;
         }
         const reqId = Number(data.req_id);
@@ -828,7 +895,7 @@ async function openAuthPoolSocketOnce(
         entry.pending.delete(reqId);
         clearTimeout(p.timer);
         if (data.error) {
-          p.reject(new Error(data.error.message || `Deriv API error: ${data.error.code || "unknown"}`));
+          p.reject(derivError(data.error, `Deriv API error: ${data.error.code || "unknown"}`));
         } else {
           p.resolve(data);
         }
@@ -989,6 +1056,12 @@ export async function buyDerivContract(
 
   const support = await getDerivRiseFallSupport(params.symbol);
   if (!support.supported) {
+    if (support.error) {
+      // Contract listing could not be fetched — a network/API problem, not a symbol problem.
+      throw new Error(
+        `DERIV_LOOKUP_FAILED: could not read contract list for ${params.symbol} (${support.error})`
+      );
+    }
     throw new Error(
       `UNSUPPORTED_SYMBOL: ${params.symbol} does not offer intraday Rise/Fall (CALL/PUT) contracts on Deriv`
     );
@@ -1021,7 +1094,10 @@ export async function buyDerivContract(
         currency: params.currency || auth?.currency || "USD",
         duration,
         duration_unit: "m",
-        ...(entry.isPat ? { underlying_symbol: params.symbol } : { symbol: params.symbol }),
+        // The Options v1 API (wss://api.derivws.com/trading/v1/options/...) accepts ONLY
+        // "underlying_symbol"; sending "symbol" is rejected with InputValidationFailed
+        // ("symbol: field is not allowed"). OTP sessions inherit that schema too.
+        underlying_symbol: params.symbol,
       };
       const propRes = await authOptionsRpc<any>(appId, token, propReq, params.accountTypeHint, 15000);
       proposal = propRes.data?.proposal;
@@ -1056,7 +1132,9 @@ export async function buyDerivContract(
         const refreshed = await getDerivRiseFallSupport(params.symbol, true);
         if (!refreshed.supported) {
           throw new Error(
-            `UNSUPPORTED_SYMBOL: ${params.symbol} does not offer intraday Rise/Fall contracts on Deriv`
+            refreshed.error
+              ? `DERIV_LOOKUP_FAILED: could not re-read contract list for ${params.symbol} (${refreshed.error})`
+              : `UNSUPPORTED_SYMBOL: ${params.symbol} does not offer intraday Rise/Fall contracts on Deriv`
           );
         }
         const nextDur = Math.min(
@@ -1075,7 +1153,15 @@ export async function buyDerivContract(
         }
       }
 
-      if (msg.includes("closed") || msg.includes("timed out") || msg.includes("not open")) {
+      // A shut market is a normal market state, not a broken connection. This used to tear down
+      // the authorised socket and retry, so a closed forex market churned the single-use OTP
+      // endpoint on every scan and could only ever fail again.
+      if (msg.includes("closed") || msg.includes("not open")) {
+        throw new Error(`MARKET_CLOSED: ${params.symbol} — ${lastError.message}`);
+      }
+
+      // Genuine transport/session failures: drop the pooled session and try once more.
+      if (msg.includes("timed out") || msg.includes("timeout")) {
         cleanupAuthPool(poolKey, lastError.message);
         if (attempt < 2) continue;
       }

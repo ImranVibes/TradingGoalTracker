@@ -6,7 +6,7 @@ import {
   getBinaryMarketMatrix,
 } from "@/lib/binaryMatrixDb";
 import { getBinaryBotConfig, saveBinaryBotConfig } from "@/lib/binaryEngineRunner";
-import { fetchDerivActiveSymbols } from "@/lib/derivClient";
+import { fetchDerivActiveSymbols, isStructurallyNonBinarySymbol } from "@/lib/derivClient";
 import { ALL_BINARY_STRATEGIES, type BinaryTimeframe } from "@/lib/binaryStrategy";
 
 export const dynamic = "force-dynamic";
@@ -66,7 +66,8 @@ export async function POST(req: NextRequest) {
       const nextConfigs = [...config.symbolConfigs];
 
       for (const m of allActive) {
-        if (/^(BOOM|CRASH|RB\d)/i.test(m.symbol)) continue; // No Rise/Fall binary contracts on Boom/Crash/RangeBreak
+        // Boom/Crash and crypto have no intraday Rise/Fall. Range Break (RB*) does offer it.
+        if (isStructurallyNonBinarySymbol(m.symbol)) continue;
         if (!existingMap.has(m.symbol) && nextConfigs.length < 150) {
           nextConfigs.push({
             symbol: m.symbol,
@@ -85,7 +86,7 @@ export async function POST(req: NextRequest) {
       ? requestedSymbols.slice(0, 100)
       : config.symbolConfigs
           .map((s) => s.symbol)
-          .filter((sym) => !/^(BOOM|CRASH|RB\d)/i.test(sym))
+          .filter((sym) => !isStructurallyNonBinarySymbol(sym))
           .slice(0, 100);
 
     const results = [];

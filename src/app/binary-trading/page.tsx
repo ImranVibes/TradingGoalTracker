@@ -506,7 +506,9 @@ export default function BinaryTradingPage() {
       return;
     }
     const toAdd = candidates
-      .filter((c) => !activeSet.has(c.symbol) && !/^(BOOM|CRASH|RB\d)/i.test(c.symbol))
+      // Client-side mirror of isStructurallyNonBinarySymbol(): Boom/Crash/crypto have no
+      // intraday Rise/Fall, but Range Break (RB*) does and stays eligible.
+      .filter((c) => !activeSet.has(c.symbol) && !/^(BOOM|CRASH|cry)/i.test(c.symbol))
       .slice(0, Math.min(20, availableSlots));
     if (toAdd.length === 0) {
       showToast("success", "All filtered Rise/Fall markets are already active");

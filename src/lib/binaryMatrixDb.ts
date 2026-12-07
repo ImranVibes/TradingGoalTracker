@@ -303,28 +303,38 @@ export async function applyMatrixToBotConfig(
   let updatedCount = 0;
 
   const allowedTfs = new Set<BinaryTimeframe>(config.allowedTimeframes || ["1m", "2m", "3m", "5m"]);
+
+  // A symbol is only rewritten when the calibration produced a usable verdict. Every other
+  // case keeps the user's configured timeframes/strategies untouched:
+  //   - no calibration record (never backtested, e.g. a newly added market)
+  //   - a calibration that found nothing at all (too little history / all strategies failing)
+  //   - a calibration whose winning timeframes all fall outside the user's allowedTimeframes
+  // Previously any of these erased the symbol's strategies, leaving 0 charts to scan.
   const nextConfigs = config.symbolConfigs.map((sc) => {
     if (symbolsToApply && !symbolsToApply.includes(sc.symbol)) return sc;
     const rec = store.markets[sc.symbol];
     if (!rec) return sc;
-    updatedCount += 1;
-    // Filter recommended timeframes by user's allowedTimeframes; if empty, preserve existing if needed
+
     const filteredTfs = (rec.recommendedTimeframes || []).filter((tf) => allowedTfs.has(tf));
-    if (filteredTfs.length === 0 && (rec.recommendedStrategies || []).length === 0) {
-      return {
-        ...sc,
-        timeframes: [],
-        expiryCandlesOverride: 0,
-        enabledStrategies: [],
-        strategiesByTimeframe: {},
-      };
-    }
+    const tfStrategies = Object.fromEntries(
+      Object.entries(rec.strategiesByTimeframe || {}).filter(
+        ([tf, arr]) => allowedTfs.has(tf as BinaryTimeframe) && (arr || []).length > 0
+      )
+    ) as Partial<Record<BinaryTimeframe, BinaryStrategyId[]>>;
+    const hasAnyStrategy =
+      (rec.recommendedStrategies || []).length > 0 ||
+      Object.keys(tfStrategies).length > 0;
+
+    // No confirmed winners -> leave the user's setup alone instead of blanking it.
+    if (filteredTfs.length === 0 || !hasAnyStrategy) return sc;
+
+    updatedCount += 1;
     return {
       ...sc,
       timeframes: filteredTfs,
       expiryCandlesOverride: 0,
       enabledStrategies: rec.recommendedStrategies || [],
-      strategiesByTimeframe: rec.strategiesByTimeframe || {},
+      strategiesByTimeframe: tfStrategies,
     };
   });
 
