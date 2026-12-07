@@ -572,6 +572,29 @@ def _restore_session() -> None:
         print(f"[mt5-bridge] session restore skipped: {exc}", flush=True)
 
 
+def preferred_terminal_dir() -> str:
+    """The install that holds BridgeEA (and our profile) wins over a stock MetaQuotes terminal."""
+    terms = discover_terminals()
+    if not terms:
+        return ""
+    with_ea = [t for t in terms if os.path.isfile(os.path.join(t, "MQL5", "Experts", "BridgeEA.ex5"))]
+    try:
+        with open("/config/.wine/drive_c/mt5_autologin.ini", "r", encoding="utf-8", errors="ignore") as f:
+            m = re.search(r"^Server=(.+)$", f.read(), re.MULTILINE)
+        wanted = m.group(1).strip() if m else ""
+    except OSError:
+        wanted = ""
+    # Prefer the brokers we actually use when several installs carry the EA.
+    for needle in ("EXNESS", "FP") if wanted else ("EXNESS", "FP"):
+        for t in with_ea:
+            if needle.lower() in t.lower():
+                return t
+    if with_ea:
+        return with_ea[0]
+    broker = [t for t in terms if "Program Files/MetaTrader 5" not in t]
+    return broker[0] if broker else terms[0]
+
+
 def _launch_terminal_with_config(term_dir: str) -> None:
     """Start the terminal with the persisted start config (auto-login + EA on start)."""
     ini_path = "/config/.wine/drive_c/mt5_autologin.ini"
@@ -700,6 +723,13 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
             term_dir = named
         elif install_for_broker(req.server):
             term_dir = find_broker_terminal(req.server) or find_terminal_dir(req.server)
+
+    # Prefer the install that actually carries BridgeEA: the stock MetaQuotes terminal that a base
+    # image keeps in "Program Files/MetaTrader 5" has no EA and never prints for our config, and
+    # its first launch recompiles 131 MQL5 files, which is what kills the expert.
+    preferred = preferred_terminal_dir()
+    if preferred and os.path.isfile(os.path.join(preferred, "MQL5", "Experts", "BridgeEA.ex5")):
+        term_dir = preferred
 
     # Last resort before refusing: a stale generic install that cannot serve this broker would
     # otherwise be relaunched forever (its folder does not name the broker and it ships no servers).
