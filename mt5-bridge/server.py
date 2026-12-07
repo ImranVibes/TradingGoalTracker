@@ -632,6 +632,13 @@ def _startup_restore() -> None:
         # Give the container's own Xvfb/start scripts a moment, then bring MT5 up unattended.
         time.sleep(8.0)
         try:
+            ps = subprocess.run(["ps", "-eo", "user,args"], capture_output=True, text=True).stdout
+            relevant = [l.strip()[:180] for l in ps.splitlines() if "exe" in l.lower() and "grep" not in l]
+            print("[mt5-bridge] processes at boot: " + " || ".join(relevant[:6]), flush=True)
+            print("[mt5-bridge] terminals found: " + repr(discover_terminals()[:4]), flush=True)
+        except Exception:
+            pass
+        try:
             terms = discover_terminals()
             if terms:
                 _launch_terminal_with_config(terms[0])
