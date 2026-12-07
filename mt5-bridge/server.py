@@ -317,6 +317,29 @@ def find_terminal_dir(server_name: str) -> str:
     return os.path.dirname(terminals[0])
 
 
+def prewarm_mql5_library(term_dir: str):
+    """Compile the terminal's whole MQL5 tree before the terminal starts (blocking, best effort).
+
+    MetaEditor writes the per-install compile stamp that the terminal checks on start, so the
+    terminal launches with an up-to-date library instead of rebuilding it while the EA inits.
+    """
+    win_editor = os.path.join(term_dir, "MetaEditor64.exe").replace("/config/.wine/drive_c", "C:").replace("/", "\\")
+    win_mql5 = os.path.join(term_dir, "MQL5").replace("/config/.wine/drive_c", "C:").replace("/", "\\")
+    try:
+        subprocess.run(
+            [
+                "su", "-s", "/bin/bash", "abc", "-c",
+                f'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" '
+                f'timeout 600 wine "{win_editor}" /portable /compile:"{win_mql5}" /inc:"{win_mql5}"'
+            ],
+            capture_output=True,
+            check=False,
+        )
+    except OSError:
+        pass
+    subprocess.run(["chown", "-R", "abc:abc", term_dir], check=False)
+
+
 def ensure_bridge_ea_compiled(term_dir: str):
     experts_dir = os.path.join(term_dir, "MQL5", "Experts")
     os.makedirs(experts_dir, exist_ok=True)
@@ -470,7 +493,7 @@ def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)
 
 def _connect(req: ConnectReq, authorization: Optional[str]):
     check_auth(authorization)
-    os.makedirs(COMMON_BRIDGE_DIR, exist_ok=True)
+    os.makedirs(bridge_dir(), exist_ok=True)
     subprocess.run(["chown", "-R", "abc:abc", "/config/.wine/drive_c/users/abc/AppData/Roaming/MetaQuotes"], check=False)
 
     # Fast check: if already connected to this exact account, return immediately
@@ -492,6 +515,19 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
             "tradeAllowed": bool(snap.get("tradeAllowed", True)),
             "symbol": str(snap.get("symbol") or "XAUUSD"),
         }
+
+    # Suppress MQL5 auto-updates for good: an update check on start triggers a full recompile,
+    # which outlives the EA's init window and cancels it.
+    for ini in glob.glob("/config/.wine/drive_c/**/config/common.ini", recursive=True):
+        try:
+            with open(ini, "r", encoding="utf-16-le", errors="ignore") as f:
+                content = f.read()
+            if "[Update]" not in content:
+                with open(ini, "a", encoding="utf-16-le") as f:
+                    f.write("\n[Update]\nNewsEnable=0\n[News]\nEnable=0\n")
+                subprocess.run(["chown", "abc:abc", ini], check=False)
+        except OSError:
+            continue
 
     term_dir = find_terminal_dir(req.server)
 
@@ -523,6 +559,9 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
             ),
         )
     ensure_bridge_ea_compiled(term_dir)
+    # Pre-warm the MQL5 library. A terminal that finds it stale recompiles 131 files on start
+    # (~60s on Wine) and cancels the EA that is still initialising, so the login never lands.
+    prewarm_mql5_library(term_dir)
 
     ini_path = "/config/.wine/drive_c/mt5_autologin.ini"
     with open(ini_path, "w", encoding="utf-8") as f:
@@ -542,6 +581,12 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
             f"Expert=BridgeEA\n"
             f"Symbol={req.symbol.strip() if req.symbol else 'XAUUSD'}\n"
             f"Period=M1\n"
+            # A terminal that checks for MQL5 updates recompiles its library on start, which takes
+            # ~1 minute on Wine and kills the EA that is still initializing ("execution canceled").
+            f"[Update]\n"
+            f"NewsEnable=0\n"
+            f"[News]\n"
+            f"Enable=0\n"
         )
 
     # Keep the last snapshot, but remember it so a previous session's "connected" can never be
