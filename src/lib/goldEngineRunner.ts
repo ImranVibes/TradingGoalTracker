@@ -61,6 +61,7 @@ import {
   evaluateDirectionalExposure,
   evaluateLiveCircuitBreaker,
 } from "@/lib/goldRiskGuards";
+import { checkPostCloseReentry } from "@/lib/goldReentryGuard";
 import { getGoldDailySeasonalityReport } from "@/lib/goldSeasonality";
 import {
   computeProgressiveTrailDistance,
@@ -77,44 +78,6 @@ function signalMaxAgeMs(tf: string): number {
   return Math.max(10 * 60 * 1000, minutes * 60 * 1000 * 2.5);
 }
 
-/**
- * Post-close re-entry guard.
- * After ANY close (TP or SL) the bot must not immediately re-open the SAME side
- * at the level it just exited — that is exactly how a short got re-entered on a
- * support bounce and stopped out. Requires a minimum lockout window AND price
- * to have moved out of the exit zone by a fraction of an ATR.
- */
-const MIN_POST_CLOSE_LOCKOUT_MS = 12 * 60 * 1000;
-const POST_CLOSE_PRICE_ESCAPE_ATR = 0.8;
-
-function checkPostCloseReentry(
-  last: { side: "BUY" | "SELL"; exitPrice: number; closedAt: number; reason: string } | null | undefined,
-  side: "BUY" | "SELL",
-  currentPrice: number,
-  atr: number,
-  nowMs: number,
-  cooldownMinutes: number
-): { blocked: boolean; reason: string } {
-  if (!last || last.side !== side) return { blocked: false, reason: "" };
-  const elapsedMs = nowMs - last.closedAt;
-  const lockoutMs = Math.max(cooldownMinutes * 60 * 1000, MIN_POST_CLOSE_LOCKOUT_MS);
-  if (elapsedMs < lockoutMs) {
-    const remaining = Math.ceil((lockoutMs - elapsedMs) / 60000);
-    return {
-      blocked: true,
-      reason: `Post-${last.reason} lockout: ${side} just closed at $${last.exitPrice.toFixed(2)} (${remaining}m left)`,
-    };
-  }
-  const escape = Math.max(1.0, atr * POST_CLOSE_PRICE_ESCAPE_ATR);
-  const distFromExit = side === "BUY" ? last.exitPrice - currentPrice : currentPrice - last.exitPrice;
-  if (distFromExit < escape) {
-    return {
-      blocked: true,
-      reason: `Still inside post-${last.reason} exit zone ($${last.exitPrice.toFixed(2)}; need $${escape.toFixed(1)} away for ${side})`,
-    };
-  }
-  return { blocked: false, reason: "" };
-}
 
 async function getCachedHtfCandles(tf: "1h" | "4h" | "1d", ttlMs: number): Promise<GoldCandle[]> {
   const entry = htfCache[tf];

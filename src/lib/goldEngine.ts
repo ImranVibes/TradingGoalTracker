@@ -1,7 +1,11 @@
 import { getSettingValue, setSettingValue } from "./db";
 import { GoldCandle } from "./ctrader";
 import type { GoldStrategyId, GoldTimeframe } from "./goldConstants";
-import { getEffectiveStrategiesForTimeframe, RECOMMENDED_SWING_STRATEGIES } from "./goldConstants";
+import {
+  getEffectiveStrategiesForTimeframe,
+  LEGACY_DEFAULT_STRATEGIES,
+  RECOMMENDED_SWING_STRATEGIES,
+} from "./goldConstants";
 export { getEffectiveStrategiesForTimeframe };
 import { getWeekdayBiasConfidenceDelta, type WeekdayStat } from "./goldSeasonality";
 import { computePreviousDayVolumeProfile, detectVolumeProfileSetup } from "./goldVolumeProfile";
@@ -234,18 +238,24 @@ export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
 // One-time config migration. v2 auto-enabled all five new swing strategies;
 // backtests then showed three of them (Donchian, Supertrend, RSI divergence)
 // were net negative, so v3 narrows that auto-added list to the tested core.
-// v1 custom lists are left untouched - only the v2 auto-add is corrected.
+// An untouched legacy default list is also upgraded; a genuinely custom list
+// (anything outside the old defaults) is left alone.
 export async function getGoldPortalConfig(): Promise<GoldPortalConfig> {
   const saved = await getSettingValue<Partial<GoldPortalConfig>>(GOLD_CONFIG_KEY);
   const merged: GoldPortalConfig = { ...DEFAULT_GOLD_CONFIG, ...(saved || {}) };
   const savedVersion = saved?.strategySetVersion ?? 1;
+  const looksLikeLegacyDefault =
+    savedVersion === 1 &&
+    Array.isArray(merged.enabledStrategies) &&
+    merged.enabledStrategies.length > 0 &&
+    merged.enabledStrategies.every((id) => LEGACY_DEFAULT_STRATEGIES.includes(id));
 
   if (saved && savedVersion < 3) {
-    if (savedVersion === 2) {
+    if (savedVersion === 2 || looksLikeLegacyDefault) {
       merged.enabledStrategies = [...RECOMMENDED_SWING_STRATEGIES];
       // The same backtest showed the 5m chart was only marginally positive
-      // while 15m carried the swing edge, so the auto-migrated install moves
-      // to 15m. A v1 custom setup keeps whatever timeframe the user chose.
+      // while 15m carried the swing edge, so the upgraded install moves to
+      // 15m. A v1 custom setup keeps whatever timeframe the user chose.
       merged.timeframe = "15m";
       merged.enabledTimeframes = Array.from(new Set<GoldTimeframe>([...(merged.enabledTimeframes || []), "15m"]));
       if (merged.strategiesByTimeframe) {

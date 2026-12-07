@@ -111,6 +111,20 @@ export type GoldTimeframe = "1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d";
 // Backtest-selected core set: positive on both 5m and 15m in the 2026-08..12
 // sample with positive OOS on both. The other strategies stay installed and
 // toggleable, but are not force-enabled because they were net negative.
+// The pre-swing-pack default. Used only to recognise an untouched legacy
+// config so the v3 migration can safely upgrade it without clobbering a
+// genuinely custom strategy list.
+export const LEGACY_DEFAULT_STRATEGIES: GoldStrategyId[] = [
+  "LIQUIDITY_FVG",
+  "SESSION_TRADING",
+  "ASIAN_LONDON_BREAKOUT",
+  "EMA_CROSS_200",
+  "CVD_DIVERGENCE",
+  "TREND_PULLBACK",
+  "MACD_IMPULSE",
+  "VOLUME_PROFILE",
+];
+
 export const RECOMMENDED_SWING_STRATEGIES: GoldStrategyId[] = [
   "TREND_PULLBACK",
   "SESSION_TRADING",
