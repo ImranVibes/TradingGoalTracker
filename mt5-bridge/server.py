@@ -26,9 +26,22 @@ COMMON_FILES_DIRS = [
 ]
 
 
+def all_common_files_dirs() -> list:
+    """Every FILE_COMMON root on disk, including portable roots beside each terminal install."""
+    roots = list(COMMON_FILES_DIRS)
+    for path in discover_terminals():
+        # /portable keeps Common/Files inside the install directory itself.
+        roots.append(os.path.join(os.path.dirname(path), "Common", "Files"))
+    out = []
+    for root in roots:
+        if root not in out:
+            out.append(root)
+    return out
+
+
 def bridge_dir() -> str:
-    """The Common\Files\bridge folder the RUNNING terminal is actually using."""
-    for base in COMMON_FILES_DIRS:
+    """The Common/Files/bridge folder the RUNNING terminal is actually using."""
+    for base in all_common_files_dirs():
         candidate = os.path.join(base, "bridge")
         if os.path.isdir(candidate):
             return candidate
@@ -67,7 +80,7 @@ def read_snapshot(max_age_sec: float = 15.0) -> Optional[dict]:
     """Newest fresh snapshot across every possible FILE_COMMON root."""
     best = None
     best_mtime = -1.0
-    for base in COMMON_FILES_DIRS:
+    for base in all_common_files_dirs():
         path = os.path.join(base, "bridge", "snapshot.json")
         if not os.path.isfile(path):
             continue
@@ -414,7 +427,7 @@ def debug_info():
     folders = sorted({os.path.dirname(p) for p in terminals})
     bridge_ls = subprocess.getoutput(f"ls -la '{bridge_dir()}' " + " ".join(f"'{d}'" for d in folders[:2]) + " 2>&1")
     common_roots = {}
-    for base in COMMON_FILES_DIRS:
+    for base in all_common_files_dirs():
         path = os.path.join(base, "bridge")
         try:
             entries = sorted(os.listdir(path))
