@@ -1,6 +1,7 @@
 import glob
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -106,36 +107,104 @@ def discover_terminals() -> list:
     return [p for p, _ in sorted(best.items(), key=lambda kv: kv[1], reverse=True)]
 
 
-def terminal_matches_broker(term_dir: str, server_name: str) -> bool:
-    """A terminal is a candidate when its server.dat mentions the requested broker."""
-    srv_l = (server_name or "").lower().strip()
-    if not srv_l:
-        return False
+def broker_server_files(term_dir: str) -> dict:
+    """Map the broker's own server names found in this install -> their source file.
+
+    MT5 keeps an aggregated 'servers.dat' plus per-broker '<Server>.srv' files on disk, so
+    read every one rather than assuming a layout. The file stem is a server name itself.
+    """
     inst_dir = os.path.join(term_dir, "config")
+    found = {}
     try:
         names = os.listdir(inst_dir)
     except OSError:
-        return False
+        return found
     for name in names:
-        if ".srv" not in name.lower():
+        low = name.lower()
+        if not (low.endswith(".srv") or low.endswith("servers.dat")):
             continue
+        path = os.path.join(inst_dir, name)
+        found.setdefault(os.path.splitext(name)[0].lower(), path)
         try:
-            with open(os.path.join(inst_dir, name), "rb") as f:
-                blob = f.read().decode("utf-16-le", errors="ignore").lower()
+            with open(path, "rb") as f:
+                blob = f.read().decode("utf-16-le", errors="ignore")
         except OSError:
             continue
-        if srv_l in blob or srv_l.replace("-", " ") in blob:
-            return True
-    return False
+        for token in re.findall(r"[A-Za-z0-9][A-Za-z0-9 ._-]{4,60}", blob):
+            token = token.strip()
+            if len(token) >= 5:
+                found.setdefault(token.lower(), path)
+    return found
+
+
+def terminal_matches_broker(term_dir: str, server_name: str) -> bool:
+    """True when this install actually knows the requested broker's server."""
+    srv_l = (server_name or "").lower().strip()
+    if not srv_l:
+        return False
+    if srv_l in broker_server_files(term_dir):
+        return True
+    try:
+        return any(srv_l in entry for entry in [n.lower() for n in os.listdir(os.path.join(term_dir, "config"))])
+    except OSError:
+        return False
 
 
 def sorted_terminals_hint() -> str:
     names = []
     for path in discover_terminals():
-        for entry in os.listdir(os.path.join(os.path.dirname(path), "config")) if os.path.isdir(os.path.join(os.path.dirname(path), "config")) else []:
-            if ".srv" in entry.lower() and entry not in names:
-                names.append(os.path.splitext(entry)[0])
+        term = os.path.dirname(path)
+        try:
+            entries = os.listdir(os.path.join(term, "config"))
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.lower().endswith(".srv"):
+                stem = os.path.splitext(entry)[0]
+                if stem not in names:
+                    names.append(stem)
     return ", ".join(sorted(names)[:8]) or "none detected"
+
+
+# Broker MT5 installers staged in the image (/opt/*.exe). Each ships that broker's servers.dat.
+INSTALLER_GLOBS = ("/opt/*5setup.exe", "/opt/*.exe")
+
+
+def staged_installers() -> list:
+    seen, out = set(), []
+    for pattern in INSTALLER_GLOBS:
+        for path in sorted(glob.glob(pattern)):
+            if path not in seen:
+                seen.add(path)
+                out.append(path)
+    return out
+
+
+def install_for_broker(server_name: str) -> bool:
+    """Install a staged broker terminal if one is known to serve this server. Blocking."""
+    srv_l = (server_name or "").lower().strip()
+    for exe in staged_installers():
+        try:
+            with open(exe, "rb") as f:
+                head = f.read(4096)
+        except OSError:
+            continue
+        # Cheap heuristic: the installer's embedded server list mentions the broker's server.
+        blob = head.decode("utf-16-le", errors="ignore").lower() + head.decode("latin-1", errors="ignore").lower()
+        name = os.path.basename(exe).lower()
+        hint = srv_l.split("-")[0].replace(".", "")
+        if hint and (hint in name or hint in blob):
+            subprocess.run(
+                [
+                    "su", "-s", "/bin/bash", "abc", "-c",
+                    'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" '
+                    f'timeout 400 wine "{exe}" /auto'
+                ],
+                check=False,
+            )
+            subprocess.run(["chown", "-R", "abc:abc", "/config/.wine/drive_c/Program Files"], check=False)
+            return True
+    return False
 
 
 def find_terminal_dir(server_name: str) -> str:
@@ -289,16 +358,22 @@ def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)
         }
 
     term_dir = find_terminal_dir(req.server)
+
     if not terminal_matches_broker(term_dir, req.server):
         # Launching a terminal that has never seen this broker stalls until MT5's own network
         # timeout (~60s), which surfaces in the app as an unexplained "bridge unreachable".
+        # Install the broker's terminal first when its installer is staged in the image.
+        if install_for_broker(req.server):
+            term_dir = find_terminal_dir(req.server)
+
+    if not terminal_matches_broker(term_dir, req.server):
         raise HTTPException(
             status_code=503,
             detail=(
-                f"This MT5 bridge is not configured for broker '{req.server}'. "
-                f"Terminal '{os.path.basename(term_dir)}' has no server files for it. "
-                "Redeploy the bridge image with that broker's MT5 installer, or connect a broker "
-                f"supported here ({sorted_terminals_hint()})."
+                f"This MT5 bridge has no terminal for broker '{req.server}'. "
+                f"Resolved terminal '{os.path.basename(term_dir)}' does not list that server. "
+                "Add this broker's MT5 installer to the image (/opt/<broker>5setup.exe), or connect "
+                f"a broker already available here ({sorted_terminals_hint()})."
             ),
         )
     ensure_bridge_ea_compiled(term_dir)
