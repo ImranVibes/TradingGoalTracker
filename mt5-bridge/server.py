@@ -459,6 +459,33 @@ class CloseReq(BaseModel):
     pct: int = 100
 
 
+@app.post("/diag/install")
+def diag_install(payload: dict):
+    """Run a staged installer and return its output. Authenticated like every other route."""
+    which = str(payload.get("installer") or "exness").lower()
+    exe = "/opt/exness5setup.exe" if "ex" in which else "/opt/fpmarkets5setup.exe"
+    if not os.path.isfile(exe):
+        return {"ok": False, "error": "installer not staged", "exe": exe}
+    proc = subprocess.run(
+        [
+            "su", "-s", "/bin/bash", "abc", "-c",
+            'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" '
+            f'timeout 600 wine "{exe}" /auto 2>&1',
+        ],
+        capture_output=True,
+        text=True,
+        timeout=700,
+    )
+    subprocess.run(["chown", "-R", "abc:abc", "/config/.wine/drive_c/Program Files"], check=False)
+    return {
+        "ok": True,
+        "exe": exe,
+        "exit": proc.returncode,
+        "tail": ((proc.stdout or "") + (proc.stderr or ""))[-1500:],
+        "terminals": discover_terminals()[:5],
+    }
+
+
 @app.get("/diag/terminal")
 def diag_terminal():
     """What autostart would pick, and what is on disk. Authenticated like every other route."""
