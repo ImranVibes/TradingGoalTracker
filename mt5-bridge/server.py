@@ -592,21 +592,21 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
             f"KeepPrivate=1\n"
             f"NewsEnable=0\n"
             f"LiveUpdate=0\n"
-            f"[Experts]\n"
-            f"AllowLiveTrading=1\n"
-            f"Enabled=1\n"
-            f"Account={int(req.login)}\n"
-            f"[StartUp]\n"
-            f"Expert=BridgeEA\n"
-            f"Symbol={req.symbol.strip() if req.symbol else 'XAUUSD'}\n"
-            f"Period=M1\n"
-            # Start the EA without asking: there is no UI to click "Allow automated trading".
+            # Exactly one [Experts] section: a duplicate is ignored after the first, so the flags
+            # that let the EA run headless must live here. There is no UI to tick "Allow trading".
             f"[Experts]\n"
             f"AllowLiveTrading=1\n"
             f"AllowDllImport=1\n"
             f"Enabled=1\n"
-            f"Account=0\n"
+            f"Account={int(req.login)}\n"
             f"Profile=0\n"
+            f"[StartUp]\n"
+            f"Expert=BridgeEA\n"
+            # The chart symbol must exist or the terminal opens no chart and never calls OnInit.
+            # Broker suffixes vary (XAUUSDm/XAUUSDc/...); the EA resolves the real gold symbol
+            # itself, so the chart only needs a symbol that is guaranteed to be listed.
+            f"Symbol=EURUSD\n"
+            f"Period=M1\n"
             # A terminal that checks for MQL5 updates recompiles its library on start, which takes
             # ~1 minute on Wine and kills the EA that is still initializing ("execution canceled").
             f"[Update]\n"
