@@ -577,10 +577,43 @@ def _launch_terminal_with_config(term_dir: str) -> None:
     ini_path = "/config/.wine/drive_c/mt5_autologin.ini"
     if not os.path.isfile(ini_path):
         return
+    if not term_dir or not os.path.isfile(os.path.join(term_dir, "terminal64.exe")):
+        return
+    # The base image ships MetaQuotes' own bare terminal ("C:\Program Files\MetaTrader 5"). Starting
+    # that one instead of the broker install costs a full 131-file MQL5 recompile and never logs in,
+    # so a terminal that hosts our EA and the persisted config always wins.
+    ini_text = ""
+    try:
+        with open(ini_path, "r", encoding="utf-8", errors="ignore") as f:
+            ini_text = f.read()
+    except OSError:
+        pass
+    preferred_server = re.search(r"^Server=(.+)$", ini_text, re.MULTILINE)
+    wanted = preferred_server.group(1).strip() if preferred_server else ""
+    target = term_dir
+    if wanted:
+        for candidate in discover_terminals():
+            ex5 = os.path.join(candidate, "MQL5", "Experts", "BridgeEA.ex5")
+            if not os.path.isfile(ex5):
+                continue
+            if os.path.isdir(os.path.join(candidate, "bases", wanted)):
+                target = candidate
+                break
+        else:
+            for candidate in discover_terminals():
+                if os.path.isfile(os.path.join(candidate, "MQL5", "Experts", "BridgeEA.ex5")):
+                    target = candidate
+                    break
     running = subprocess.run(["pgrep", "-u", "abc", "-f", "terminal64.exe"], capture_output=True, text=True)
     if running.stdout.strip():
-        return
-    win_term = os.path.join(term_dir, "terminal64.exe").replace("/config/.wine/drive_c", "C:").replace("/", "\\")
+        # Something is already up: only restart it if it is not the install we want.
+        cmdline = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout.upper()
+        install_name = os.path.basename(target).upper()
+        if install_name and install_name in cmdline:
+            return
+        subprocess.run(["pkill", "-TERM", "-u", "abc", "-f", "terminal64.exe"], check=False)
+        time.sleep(3)
+    win_term = os.path.join(target, "terminal64.exe").replace("/config/.wine/drive_c", "C:").replace("/", "\\")
     print(f"[mt5-bridge] starting terminal automatically: {win_term}", flush=True)
     subprocess.Popen(
         [
