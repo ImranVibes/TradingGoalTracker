@@ -187,9 +187,11 @@ export async function getDerivRiseFallSupport(
   }
 
   let lastError = "";
-  for (let attempt = 0; attempt < 2; attempt++) {
+  // 3 attempts with a short backoff: a socket that just reconnected needs a moment before the
+  // first frame lands, and one retry was giving up too early ("could not read contract list").
+  for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      const data = await publicOptionsRpc<any>({ contracts_for: symbol }, 10000);
+      const data = await publicOptionsRpc<any>({ contracts_for: symbol }, 12000);
       const available: any[] = data?.contracts_for?.available || [];
       if (available.length === 0) {
         // Deriv answered but listed nothing for this symbol -> genuinely unavailable.
@@ -225,7 +227,7 @@ export async function getDerivRiseFallSupport(
       return { supported: true, minMinutes, maxMinutes };
     } catch (err: any) {
       lastError = err?.message || "contracts_for lookup failed";
-      if (attempt === 0) continue;
+      if (attempt < 2) await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
     }
   }
 
@@ -283,13 +285,32 @@ const poolState: {
   nextReqId: number;
   pending: Map<number, PendingReq>;
   heartbeat: ReturnType<typeof setInterval> | null;
+  lastPongAt: number;
 } = {
   ws: null,
   connecting: null,
   nextReqId: 1,
   pending: new Map(),
   heartbeat: null,
+  lastPongAt: 0,
 };
+
+/** Ask the socket for a pong; resolves false when the session is gone. */
+async function probePublicSocket(ws: WebSocket, timeoutMs = 4000): Promise<boolean> {
+  const before = poolState.lastPongAt;
+  try {
+    ws.send(JSON.stringify({ ping: 1 }));
+  } catch {
+    return false;
+  }
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (ws.readyState !== WebSocket.OPEN) return false;
+    if (poolState.lastPongAt > before) return true;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  return false;
+}
 
 function cleanupPublicPool(reason: string) {
   if (poolState.heartbeat) {
@@ -308,12 +329,27 @@ function cleanupPublicPool(reason: string) {
     poolState.ws = null;
   }
   poolState.connecting = null;
+  poolState.lastPongAt = 0;
 }
+
+// The server drops public sessions that go quiet, and a stale socket still reports OPEN locally,
+// so every chart request failed with "public WebSocket closed" until something forced a rebuild.
+const PUBLIC_IDLE_PROBE_MS = 20000;
 
 async function getPublicOptionsSocket(): Promise<WebSocket> {
   if (poolState.ws && poolState.ws.readyState === WebSocket.OPEN) {
-    return poolState.ws;
+    if (Date.now() - poolState.lastPongAt < PUBLIC_IDLE_PROBE_MS) {
+      return poolState.ws;
+    }
+    if (await probePublicSocket(poolState.ws)) {
+      poolState.lastPongAt = Date.now();
+      return poolState.ws;
+    }
+    // Dead session: drop it and reconnect instead of reusing a socket the server already forgot.
+    cleanupPublicPool("Deriv public WebSocket went stale");
   }
+  // A previous connect attempt can leave a promise that already settled (rejected by a close
+  // event); awaiting it again would fail immediately and forever. Only reuse a live attempt.
   if (poolState.connecting) {
     return poolState.connecting;
   }
@@ -343,7 +379,7 @@ async function getPublicOptionsSocket(): Promise<WebSocket> {
             poolState.ws.send(JSON.stringify({ ping: 1 }));
           } catch {}
         }
-      }, 25000);
+      }, 15000);
 
       resolve(ws);
     });
@@ -351,6 +387,8 @@ async function getPublicOptionsSocket(): Promise<WebSocket> {
     ws.on("message", (raw) => {
       try {
         const data = JSON.parse(raw.toString());
+        // Any frame proves the session is alive; without this the idle probe would kill it.
+        poolState.lastPongAt = Date.now();
         if (data.msg_type === "ping" && !data.req_id) return;
         const reqId = Number(data.req_id);
         if (!reqId) return;
@@ -438,6 +476,15 @@ async function publicOptionsRpc<T = any>(
       reject(new Error("Deriv request timed out"));
     }, timeoutMs);
 
+    const onSendFailure = (err: any) => {
+      clearTimeout(timer);
+      poolState.pending.delete(reqId);
+      // One dead frame must not fail the whole scan: forget the socket so the next caller
+      // reconnects, and report a readable error the runner can retry on.
+      cleanupPublicPool("Deriv public WebSocket closed");
+      reject(new Error(err?.message || "Deriv public WebSocket closed"));
+    };
+
     poolState.pending.set(reqId, {
       resolve,
       reject,
@@ -445,12 +492,15 @@ async function publicOptionsRpc<T = any>(
       sentAt: Date.now(),
     });
 
+    if (ws.readyState !== WebSocket.OPEN) {
+      onSendFailure(new Error("Deriv public WebSocket closed"));
+      return;
+    }
+
     try {
       ws.send(JSON.stringify({ ...withDerivMethod(payload), req_id: reqId }));
     } catch (err: any) {
-      clearTimeout(timer);
-      poolState.pending.delete(reqId);
-      reject(new Error(err?.message || "Failed to send WebSocket frame"));
+      onSendFailure(err);
     }
   });
 }
