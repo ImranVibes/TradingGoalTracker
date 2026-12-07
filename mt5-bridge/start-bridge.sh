@@ -9,15 +9,18 @@
 INI="/config/.wine/drive_c/mt5_autologin.ini"
 
 find_terminal() {
+  # Globs containing spaces are NOT split by a for loop, so the candidate list is newline
+  # separated and read with IFS= (a plain `for` would look for "C:\Program" and find nothing).
   local with_ea=""
   for exe in /config/.wine/drive_c/Program\ Files/*/terminal64.exe; do
     [ -f "$exe" ] || continue
     if [ -f "$(dirname "$exe")/MQL5/Experts/BridgeEA.ex5" ]; then with_ea="$with_ea $exe"; fi
   done
-  for exe in $with_ea; do
+  while IFS= read -r exe; do
+    [ -n "$exe" ] || continue
     case "$(echo "$exe" | tr "A-Z" "a-z")" in *exness*|*fpmarkets*) echo "$exe"; return ;; esac
-  done
-  for exe in $with_ea; do echo "$exe"; return; done
+  done <<< "$with_ea"
+  echo "$with_ea" | head -1
 }
 
 stop_stock() {
