@@ -227,6 +227,9 @@ export async function getDerivRiseFallSupport(
       return { supported: true, minMinutes, maxMinutes };
     } catch (err: any) {
       lastError = err?.message || "contracts_for lookup failed";
+      // A rate-limited lookup must not be retried in a tight loop — that is what turns one
+      // throttled frame into a burst that keeps the whole session throttled.
+      if (/rate limit/i.test(lastError)) break;
       if (attempt < 2) await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
     }
   }
@@ -1114,10 +1117,13 @@ async function openAuthPoolSocketOnce(
       }
     };
 
-    // Always authorize explicitly, including on PAT-derived OTP URLs. Assuming an OTP socket is
-    // already authorized used to produce sessions that connect fine but reject every order.
+    // The Options v1 socket authorizes from the OTP embedded in the URL. `authorize` is a legacy
+    // v3 method: v1 answers it with UnknownMethod ("no recognized method in request"), which made
+    // the connect fail and surfaced as that exact error on every order. Verify the session with a
+    // real method instead — a balance reply proves the OTP is live, and AuthorizationRequired
+    // makes the caller fetch a fresh OTP and retry.
     ws.on("open", () => {
-      ws.send(JSON.stringify({ authorize: token, req_id: 1 }));
+      ws.send(JSON.stringify({ balance: 1, req_id: 1 }));
     });
 
     ws.on("message", (raw) => {
@@ -1127,23 +1133,20 @@ async function openAuthPoolSocketOnce(
           if (data.error) {
             const code = String(data.error.code || "");
             const msg = String(data.error.message || "");
-            // Some OTP sessions come back already authenticated; keep the REST-provided account.
-            if (isPat && /already authori[sz]ed/i.test(code + " " + msg)) {
-              finishConnect();
-              return;
-            }
-            finishConnect(new Error(msg || `Deriv authorize failed (${code || "unknown"})`));
+            finishConnect(new Error(msg || `Deriv session check failed (${code || "unknown"})`));
             return;
           }
-          const auth = data.authorize;
-          entry.account = {
-            loginid: String(auth?.loginid || otpAccount?.loginid || ""),
-            balance: Number(auth?.balance ?? otpAccount?.balance ?? 0),
-            currency: String(auth?.currency || otpAccount?.currency || "USD"),
-            isVirtual: Boolean(auth?.is_virtual ?? otpAccount?.isVirtual),
-            fullname: auth?.fullname ? String(auth.fullname) : undefined,
-            email: auth?.email ? String(auth.email) : undefined,
-          };
+          const bal = data.balance;
+          if (bal) {
+            entry.account = {
+              loginid: String(bal.loginid || otpAccount?.loginid || ""),
+              balance: Number(bal.balance ?? otpAccount?.balance ?? 0),
+              currency: String(bal.currency || otpAccount?.currency || "USD"),
+              isVirtual: Boolean(bal.is_virtual ?? otpAccount?.isVirtual),
+              fullname: otpAccount?.fullname,
+              email: otpAccount?.email,
+            };
+          }
           finishConnect();
           return;
         }
