@@ -7,6 +7,8 @@ import { BinaryMarketPickerModal } from "@/components/binary/BinaryMarketPickerM
 import { BinaryStrategyAnalytics } from "@/components/binary/BinaryStrategyAnalytics";
 import { BinaryBacktestLab } from "@/components/binary/BinaryBacktestLab";
 import { BinaryMarketMatrixStats } from "@/components/binary/BinaryMarketMatrixStats";
+import { BinaryNewsPanel } from "@/components/binary/BinaryNewsPanel";
+import { BinaryTradeCalendar } from "@/components/binary/BinaryTradeCalendar";
 import { BinaryAccountMenu } from "@/components/binary/BinaryAccountMenu";
 import { NumericInput } from "@/components/binary/NumericInput";
 import {
@@ -17,6 +19,7 @@ import {
   ArrowUpRight,
   Award,
   Bookmark,
+  CalendarDays,
   ChevronDown,
   Gauge,
   Target,
@@ -31,6 +34,7 @@ import {
   History,
   KeyRound,
   Loader2,
+  Newspaper,
   Pause,
   Play,
   Plus,
@@ -148,7 +152,7 @@ export default function BinaryTradingPage() {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const [activeTab, setActiveTab] = useState<
-    "radar" | "matrix" | "analytics" | "backtest" | "settings" | "history"
+    "radar" | "matrix" | "analytics" | "news" | "calendar" | "backtest" | "settings" | "history"
   >("radar");
   const [pickerOpen, setPickerOpen] = useState(false);
 
@@ -1175,6 +1179,8 @@ export default function BinaryTradingPage() {
                 { id: "radar", label: "Live Desk", icon: Radar },
                 { id: "matrix", label: "Market Matrix", icon: Cpu },
                 { id: "analytics", label: "Analytics", icon: Award },
+                { id: "news", label: "News", icon: Newspaper },
+                { id: "calendar", label: "Calendar", icon: CalendarDays },
                 { id: "backtest", label: "Backtest Lab", icon: FlaskConical },
                 { id: "settings", label: "Risk & Settings", icon: Settings },
                 { id: "history", label: `History (${closedTrades.length})`, icon: History },
@@ -1953,6 +1959,16 @@ export default function BinaryTradingPage() {
                 }}
               />
             </div>
+          )}
+
+          {/* TAB 2.5: ECONOMIC NEWS & BLACKOUT RADAR */}
+          {activeTab === "news" && (
+            <BinaryNewsPanel />
+          )}
+
+          {/* TAB 2.6: MONTHLY PnL CALENDAR */}
+          {activeTab === "calendar" && (
+            <BinaryTradeCalendar trades={closedTrades} />
           )}
 
           {/* TAB 3: BACKTEST LAB */}
