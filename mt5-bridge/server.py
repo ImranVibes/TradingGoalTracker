@@ -1120,14 +1120,25 @@ def _start_terminal_with_saved_login() -> None:
         return
     subprocess.run(["pkill", "-TERM", "-u", "abc", "-f", "terminal64.exe"], check=False)
     time.sleep(2)
+    # Refresh the EA first: a terminal launched at boot used to attach whatever binary was on disk,
+    # which is how a stale build kept blocking inside OnInit.
+    try:
+        ensure_bridge_ea_compiled(term_dir)
+    except Exception as exc:
+        print(f"[mt5-bridge] EA refresh skipped: {exc}", flush=True)
     ini_path = "/config/.wine/drive_c/mt5_autologin.ini"
+    # The chart symbol must be one this account actually streams. EURUSD was only a safe
+    # placeholder, and its sync stalled (symbol synchronization timeout), so MT5 removed the EA
+    # before OnInit ran. Gold is what the account trades, so the terminal keeps it synchronised.
+    chart_symbol = str(creds.get("symbol") or "XAUUSDm")
     try:
         with open(ini_path, "w", encoding="utf-8") as f:
             f.write(
                 f"[Common]\nLogin={int(creds.get('login') or 0)}\nPassword={creds.get('password')}\n"
                 f"Server={server}\nKeepPrivate=1\nNewsEnable=0\nLiveUpdate=0\n"
                 f"[Experts]\nAllowLiveTrading=1\nAllowDllImport=1\nEnabled=1\nProfile=0\n"
-                f"[StartUp]\nExpert=BridgeEA\nSymbol=EURUSD\nPeriod=M1\n"
+                f"Account={int(creds.get('login') or 0)}\n"
+                f"[StartUp]\nExpert=BridgeEA\nSymbol={chart_symbol}\nPeriod=M1\n"
                 f"[Update]\nNewsEnable=0\n[News]\nEnable=0\n"
             )
     except Exception:
