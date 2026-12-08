@@ -290,6 +290,12 @@ def install_for_broker(server_name: str) -> bool:
     # than creating a root-owned prefix that would break every later launch.
     if not _wait_for_wine_prefix(60):
         return False
+    # The entrypoint runs its own installer. Two wine installers in one prefix deadlock on
+    # the prefix mutex (observed: both stuck at "Installing..." for ten minutes), so wait for
+    # that one to finish before adding the broker terminal.
+    gate = time.time() + 900
+    while time.time() < gate and not discover_terminals():
+        time.sleep(10)
     srv_l = (server_name or "").lower().strip()
     hint = srv_l.split("-")[0].replace(".", "").replace(" ", "")
     installers = staged_installers()
