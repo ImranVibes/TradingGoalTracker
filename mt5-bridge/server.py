@@ -1067,14 +1067,49 @@ def _start_terminal_background() -> None:
     threading.Thread(target=runner, daemon=True).start()
 
 
+def _load_creds_from_session_file() -> Optional[dict]:
+    try:
+        with open(LAST_CREDS_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if data.get("login") and data.get("password") and data.get("server"):
+            return data
+    except Exception:
+        pass
+    return None
+
+
+def _load_creds_from_ini() -> Optional[dict]:
+    # The autologin ini lives on the Wine volume, so it survives a redeploy even when no session
+    # file was ever written. It is produced by the last /connect and names the same account.
+    path = "/config/.wine/drive_c/mt5_autologin.ini"
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            text = f.read()
+    except OSError:
+        return None
+    found = {}
+    for line in text.splitlines():
+        if "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        if key in ("Login", "Password", "Server"):
+            found[key.lower()] = value.strip()
+    if found.get("login") and found.get("password") and found.get("server"):
+        login = found["login"]
+        return {
+            "login": int(login) if login.isdigit() else login,
+            "password": found["password"],
+            "server": found["server"],
+            "symbol": None,
+        }
+    return None
+
+
 def _start_terminal_with_saved_login() -> None:
     """Relaunch the installed broker terminal against the persisted account."""
-    try:
-        if not os.path.isfile(LAST_CREDS_PATH):
-            return
-        with open(LAST_CREDS_PATH, "r", encoding="utf-8") as f:
-            creds = json.load(f)
-    except Exception:
+    creds = _load_creds_from_session_file() or _load_creds_from_ini()
+    if not creds:
         return
     server = str(creds.get("server") or "")
     term_dir = find_broker_terminal(server) or ""
@@ -1099,6 +1134,9 @@ def _start_terminal_with_saved_login() -> None:
         return
     win_term = os.path.join(term_dir, "terminal64.exe").replace("/config/.wine/drive_c", "C:").replace("/", "\\")
     print(f"[mt5-bridge] relaunching terminal for {server}: {win_term}", flush=True)
+    # Persist before waiting for the login: a timeout or a redeploy during warm-up used to leave
+    # no saved session at all, so the next restart had nothing to resume from.
+    _remember_session(int(creds.get("login") or 0), str(creds.get("password") or ""), server, None)
     subprocess.Popen(
         [
             "su", "-s", "/bin/bash", "abc", "-c",
