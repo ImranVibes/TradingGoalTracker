@@ -46,6 +46,8 @@ export interface Mt5GoldSnapshot {
   symbol: string;
   positions: Mt5GoldPosition[];
   spot: { bid: number; ask: number; mid: number; spread: number };
+  /** Terminal clock of the snapshot that produced these numbers. */
+  timeMs?: number;
 }
 
 export async function getGoldMt5Config(): Promise<StoredGoldMt5Config | null> {
@@ -282,6 +284,28 @@ export async function getMt5GoldCandles(
   }
 }
 
+
+/** Candles plus the terminal clock that produced them, so the caller can measure feed age. */
+export async function getMt5GoldCandlesFresh(
+  cfg: StoredGoldMt5Config,
+  timeframe: string,
+  count = 2
+): Promise<{ candles: GoldCandle[]; serverTimeMs: number | null }> {
+  const qs = `?timeframe=${encodeURIComponent(timeframe)}&count=${count}` +
+    (cfg.symbol ? `&symbol=${encodeURIComponent(cfg.symbol)}` : "");
+  const res = await mt5Fetch<{ candles: GoldCandle[]; serverTime?: number }>(
+    cfg,
+    "GET",
+    `/candles${qs}`,
+    undefined,
+    20000,
+    2
+  );
+  const candles = (res.candles || []).filter((c) => Number.isFinite(c.close) && c.close > 0);
+  const serverTimeMs = res.serverTime && Number(res.serverTime) > 0 ? Number(res.serverTime) : null;
+  return { candles, serverTimeMs };
+}
+
 export async function getMt5GoldTrades(cfg: StoredGoldMt5Config, days = 14) {
   try {
     const res = await mt5Fetch<{ trades: any[] }>(cfg, "GET", `/history?days=${days}`, undefined, 15000, 2);
@@ -302,6 +326,8 @@ export async function placeMt5GoldMarketOrder(
     stopLossPrice?: number;
     takeProfitPrice?: number;
     comment?: string;
+    /** Client order id: the bridge returns the original fill for a retried submit. */
+    cid?: string;
   }
 ) {
   return mt5Fetch<{
@@ -311,6 +337,11 @@ export async function placeMt5GoldMarketOrder(
     lots: number;
     price: number;
     symbol: string;
+    sl?: number;
+    tp?: number;
+    margin?: number;
+    marginLevel?: number;
+    confirmed?: boolean;
   }>(cfg, "POST", "/order", {
     symbol: cfg.symbol || undefined,
     side: params.side,
@@ -318,6 +349,7 @@ export async function placeMt5GoldMarketOrder(
     sl: params.stopLossPrice || undefined,
     tp: params.takeProfitPrice || undefined,
     comment: params.comment || "GoldPortal",
+    cid: params.cid || undefined,
   });
 }
 

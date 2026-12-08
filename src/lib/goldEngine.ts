@@ -114,6 +114,10 @@ export interface LiveTradeJournalEntry {
   entryReason: string;
   origSl?: number;
   origTp?: number;
+  /** Broker position ticket once the fill is confirmed, and the client order id it came from. */
+  ticket?: number;
+  cid?: string;
+  riskUsd?: number;
   marketCondition: string;
   newsState: string;
   entryEnv?: TradeForensicEntryEnv;

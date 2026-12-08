@@ -165,7 +165,36 @@ void WriteSnapshot()
    WriteTextFileAtomic("bridge\\snapshot.json", "bridge\\snapshot.tmp", json);
 }
 
-void HandleOrder(string id, string sym, string side, double lots, double sl, double tp, long magic, string comment)
+// Broker rules for protective orders: a stop inside SYMBOL_TRADE_STOPS_LEVEL is rejected with
+// 10016 (invalid stops). Round it out to the minimum instead of failing the whole entry, and
+// refuse only when the levels are on the wrong side of the price or the margin will not cover it.
+double MinStopDistance(string s)
+{
+   double point = SymbolInfoDouble(s, SYMBOL_POINT);
+   if(point <= 0) point = 0.01;
+   long stops = SymbolInfoInteger(s, SYMBOL_TRADE_STOPS_LEVEL);
+   if(stops < 0) stops = 0;
+   double spread = SymbolInfoDouble(s, SYMBOL_ASK) - SymbolInfoDouble(s, SYMBOL_BID);
+   if(spread < 0) spread = 0;
+   // Padded with the spread: a stop exactly at the broker minimum is rejected on the next tick.
+   return (stops * point) + spread + (10 * point);
+}
+
+double ClampStop(bool isBuy, bool isSl, double price, double level, double minDist, int digits)
+{
+   if(level <= 0) return 0.0;
+   if(isBuy)
+   {
+      if(isSl && level > price - minDist) return NormalizeDouble(price - minDist, digits);
+      if(!isSl && level < price + minDist) return NormalizeDouble(price + minDist, digits);
+   }
+   else
+   {
+      if(isSl && level < price + minDist) return NormalizeDouble(price + minDist, digits);
+      if(!isSl && level > price - minDist) return NormalizeDouble(price - minDist, digits);
+   }
+   return NormalizeDouble(level, digits);
+}void HandleOrder(string id, string sym, string side, double lots, double sl, double tp, long magic, string comment)
 {
    string rsym = ResolveGoldSymbol(sym);
    int digits = (int)SymbolInfoInteger(rsym, SYMBOL_DIGITS);
@@ -181,6 +210,46 @@ void HandleOrder(string id, string sym, string side, double lots, double sl, dou
 
    bool isBuy = (side == "BUY");
    double px = isBuy ? SymbolInfoDouble(rsym, SYMBOL_ASK) : SymbolInfoDouble(rsym, SYMBOL_BID);
+   if(px <= 0)
+   {
+      WriteTextFileAtomic("bridge\\res_" + id + ".json", "bridge\\res_" + id + ".tmp",
+                          "{\"success\":false,\"error\":\"no price for " + rsym + " yet\"}");
+      return;
+   }
+
+   // Every entry is protected: a stop is mandatory, and both levels are pushed out to the broker's
+   // minimum distance so the server cannot answer 10016 (invalid stops).
+   if(sl <= 0)
+   {
+      WriteTextFileAtomic("bridge\\res_" + id + ".json", "bridge\\res_" + id + ".tmp",
+                          "{\"success\":false,\"error\":\"stop loss is required for every entry\"}");
+      return;
+   }
+   double minDist = MinStopDistance(rsym);
+   double newSl = ClampStop(isBuy, true, px, sl, minDist, digits);
+   double newTp = (tp > 0) ? ClampStop(isBuy, false, px, tp, minDist, digits) : 0.0;
+   if(newTp > 0 && MathAbs(newTp - px) < minDist)
+   {
+      WriteTextFileAtomic("bridge\\res_" + id + ".json", "bridge\\res_" + id + ".tmp",
+                          "{\"success\":false,\"error\":\"take profit is inside the broker minimum distance\"}");
+      return;
+   }
+
+   double marginNeeded = 0.0;
+   if(!OrderCalcMargin(isBuy ? ORDER_TYPE_BUY : ORDER_TYPE_SELL, rsym, adjLots, px, marginNeeded))
+      marginNeeded = 0.0;
+   double freeMargin = AccountInfoDouble(ACCOUNT_MARGIN_FREE);
+   double equity = AccountInfoDouble(ACCOUNT_EQUITY);
+   // Keep a quarter of equity as headroom: a position sized to the last cent gets closed by the
+   // broker on a normal wiggle instead of by its stop loss.
+   if(marginNeeded > 0 && freeMargin - marginNeeded < equity * 0.25)
+   {
+      string marginErr = StringFormat(
+         "{\"success\":false,\"error\":\"insufficient free margin: need %.2f, have %.2f, equity %.2f\"}",
+         marginNeeded, freeMargin, equity);
+      WriteTextFileAtomic("bridge\\res_" + id + ".json", "bridge\\res_" + id + ".tmp", marginErr);
+      return;
+   }
 
    MqlTradeRequest req;
    MqlTradeResult  res;
@@ -197,8 +266,8 @@ void HandleOrder(string id, string sym, string side, double lots, double sl, dou
    req.comment = StringSubstr((comment == "" ? "GoldPortal" : comment), 0, 31);
    req.type_time = ORDER_TIME_GTC;
    req.type_filling = PickFillingMode(rsym);
-   if(sl > 0) req.sl = NormalizeDouble(sl, digits);
-   if(tp > 0) req.tp = NormalizeDouble(tp, digits);
+   req.sl = newSl;
+   if(newTp > 0) req.tp = newTp;
 
    bool ok = OrderSend(req, res);
    string out = "";
@@ -209,10 +278,19 @@ void HandleOrder(string id, string sym, string side, double lots, double sl, dou
    else
    {
       double fillPx = (res.price > 0) ? res.price : px;
-      out = StringFormat("{\"success\":true,\"ticket\":%I64u,\"deal\":%I64u,\"lots\":%.2f,\"price\":%s,\"symbol\":\"%s\"}",
-                         res.order, res.deal, adjLots, DoubleToString(fillPx, digits), EscapeJson(rsym));
+      // A fill is only real when the position can be selected again; report its live levels.
+      bool confirmed = PositionSelectByTicket(res.order);
+      double liveSl = confirmed ? PositionGetDouble(POSITION_SL) : newSl;
+      double liveTp = confirmed ? PositionGetDouble(POSITION_TP) : newTp;
+      out = StringFormat("{\"success\":true,\"ticket\":%I64u,\"deal\":%I64u,\"lots\":%.2f,\"price\":%s,"
+                         "\"symbol\":\"%s\",\"sl\":%s,\"tp\":%s,\"margin\":%.2f,\"marginLevel\":%.1f,\"confirmed\":%s}",
+                         res.order, res.deal, adjLots, DoubleToString(fillPx, digits), EscapeJson(rsym),
+                         DoubleToString(liveSl, digits), DoubleToString(liveTp, digits),
+                         marginNeeded, AccountInfoDouble(ACCOUNT_MARGIN_LEVEL),
+                         confirmed ? "true" : "false");
    }
    WriteTextFileAtomic("bridge\\res_" + id + ".json", "bridge\\res_" + id + ".tmp", out);
+
 }
 
 // Broker-native OHLC. The portal must analyse the instrument it actually trades, not an
@@ -282,8 +360,8 @@ void HandleCandles(string id, string sym, string tf, int count)
    arr += "]";
 
    string out = StringFormat(
-      "{\"success\":true,\"symbol\":\"%s\",\"timeframe\":\"%s\",\"count\":%d,\"candles\":%s}",
-      EscapeJson(rsym), EscapeJson(tf), got - start, arr);
+      "{\"success\":true,\"symbol\":\"%s\",\"timeframe\":\"%s\",\"count\":%d,\"serverTime\":%I64d,\"candles\":%s}",
+      EscapeJson(rsym), EscapeJson(tf), got - start, (long)TimeCurrent() * 1000, arr);
    WriteTextFileAtomic("bridge\\res_" + id + ".json", "bridge\\res_" + id + ".tmp", out);
 }
 
@@ -303,6 +381,14 @@ void HandleAmend(string id, ulong ticket, double sl, double tp)
    double curTp = PositionGetDouble(POSITION_TP);
    double newSl = (sl > 0) ? NormalizeDouble(sl, digits) : curSl;
    double newTp = (tp > 0) ? NormalizeDouble(tp, digits) : curTp;
+
+   // Same minimum-distance rule as a new entry, otherwise every tighten-to-breakeven amend is
+   // refused with 10016 while the position keeps running unprotected.
+   bool isBuyPos = ((ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+   double pxNow = isBuyPos ? SymbolInfoDouble(psym, SYMBOL_BID) : SymbolInfoDouble(psym, SYMBOL_ASK);
+   double minDist = MinStopDistance(psym);
+   if(newSl > 0) newSl = ClampStop(isBuyPos, true, pxNow, newSl, minDist, digits);
+   if(newTp > 0) newTp = ClampStop(isBuyPos, false, pxNow, newTp, minDist, digits);
 
    MqlTradeRequest req;
    MqlTradeResult  res;

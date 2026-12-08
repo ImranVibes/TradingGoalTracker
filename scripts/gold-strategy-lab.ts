@@ -21,8 +21,18 @@ if (!url || !token) {
 }
 const count = Math.min(50000, Math.max(500, Number(countRaw) || 20000));
 
-const SPREAD = 0.20;
-const SLIPPAGE = 0.05;
+// Realistic XAUUSDm execution costs. The old 0.20 spread was an optimistic median: Exness
+// quotes 0.25-0.45 in normal hours and 1-3 around rollover and news, and a spread-only account
+// still pays commission on some tiers. Every number is overridable so the lab can be re-run
+// against the account's actual specification.
+const SPREAD = Number(process.env.LAB_SPREAD) > 0 ? Number(process.env.LAB_SPREAD) : 0.30;
+const SLIPPAGE = Number(process.env.LAB_SLIPPAGE) > 0 ? Number(process.env.LAB_SLIPPAGE) : 0.05;
+// Exness demo/standard gold is spread-only, so the default is zero commission; set
+// LAB_COMMISSION_PER_LOT for a raw-spread account and the oracle changes.
+const COMMISSION_PER_LOT = Number(process.env.LAB_COMMISSION_PER_LOT) >= 0 ? Number(process.env.LAB_COMMISSION_PER_LOT) : 0;
+const SWAP_PER_LOT_DAY = Number(process.env.LAB_SWAP_PER_LOT_DAY) >= 0 ? Number(process.env.LAB_SWAP_PER_LOT_DAY) : 3;
+// Dollar risk implied by the sizing the bot actually uses (1% of a $10k reference account).
+const RISK_USD = 10000 * ((DEFAULT_GOLD_CONFIG.riskPerTradePct || 1) / 100);
 const MAX_HOLD_BARS: Record<string, number> = { "5m": 288, "15m": 192, "1h": 168, "4h": 60 };
 
 type TradeRow = {
@@ -114,6 +124,11 @@ async function main() {
       else if (hitTp) r = (tr.side === "BUY" ? tr.tp - tr.entry : tr.entry - tr.tp) / tr.risk;
       else if (i - tr.idx >= maxHold) r = (tr.side === "BUY" ? bar.close - tr.entry : tr.entry - bar.close) / tr.risk;
       if (r !== null) {
+        // Round-trip commission plus overnight financing, in R so it is comparable with the
+        // gross numbers the verdicts were originally built on.
+        const nights = Math.max(0, Math.round((bar.time - candles[tr.idx].time) / 86400));
+        const costR = (COMMISSION_PER_LOT + SWAP_PER_LOT_DAY * nights) / RISK_USD;
+        r -= costR;
         byStrategy.get(id)!.push({ strategy: id, side: tr.side, entryTime: candles[tr.idx].time, exitTime: bar.time, r: Number(r.toFixed(3)), bars: i - tr.idx, confidence: tr.confidence, hour: tr.hour });
         openTrade.delete(id);
       }
@@ -150,6 +165,21 @@ async function main() {
   }
   const silent = rows.filter((r) => r.trades === 0).map((r) => r.id);
   if (silent.length) console.log(`\nno trades: ${silent.join(", ")}`);
+
+  // Out-of-sample: the first 70% of the sample sets the expectation, the last 30% has to confirm
+  // it. A rule that only works on the bars it was chosen on is not a rule.
+  const allTrades = ids.flatMap((id) => byStrategy.get(id)!);
+  let oos: { cut: number; inSample: ReturnType<typeof metrics>; outOfSample: ReturnType<typeof metrics> } | null = null;
+  if (allTrades.length >= 40) {
+    const sorted = [...allTrades].sort((a, b) => a.entryTime - b.entryTime);
+    const cut = sorted[Math.floor(sorted.length * 0.7)].entryTime;
+    const inSample = metrics(sorted.filter((t) => t.entryTime < cut));
+    const outOfSample = metrics(sorted.filter((t) => t.entryTime >= cut));
+    oos = { cut, inSample, outOfSample };
+    console.log(`\nout-of-sample split at ${new Date(cut * 1000).toISOString().slice(0, 10)}`);
+    console.log(`  in-sample : ${inSample.trades} trades, ${inSample.expectancyR.toFixed(2)}R/trade, total ${inSample.totalR.toFixed(1)}R`);
+    console.log(`  out-sample: ${outOfSample.trades} trades, ${outOfSample.expectancyR.toFixed(2)}R/trade, total ${outOfSample.totalR.toFixed(1)}R`);
+  }
 
   // Filter diagnostics: which simple gate would have improved a rule. Only reported
   // with enough trades to mean something; nothing is applied automatically.

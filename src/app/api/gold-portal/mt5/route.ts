@@ -5,6 +5,7 @@ import {
   connectMt5Account,
   encryptSecret,
   getGoldMt5Config,
+  getMt5GoldCandlesFresh,
   getMt5GoldSnapshot,
   getMt5GoldTrades,
   placeMt5GoldMarketOrder,
@@ -13,6 +14,21 @@ import {
 } from "@/lib/goldMt5";
 import { decryptSecret } from "@/lib/goldBinance";
 import { getGoldEngineState, saveGoldEngineState } from "@/lib/goldEngine";
+import {
+  acquireGoldLock,
+  appendGoldAudit,
+  candleAgeMinutes,
+  consecutiveLosses,
+  evaluateGoldEntry,
+  getCachedGoldOrder,
+  getGoldRiskSettings,
+  goldRejectStreak,
+  realizedPnlSince,
+  releaseGoldLock,
+  rememberGoldOrder,
+  type Mt5Deal,
+} from "@/lib/goldRisk";
+import { evaluateNewsLockout, fetchEconomicCalendar, getNewsRestrictions } from "@/lib/goldNews";
 import { notifyGoldError, notifyGoldTradeOpened } from "@/lib/goldTelegram";
 
 export const dynamic = "force-dynamic";
@@ -163,58 +179,236 @@ export async function POST(req: NextRequest) {
 
     if (body.action === "order") {
       const side = body.side === "SELL" ? "SELL" : "BUY";
-      const snap = await getMt5GoldSnapshot(cfg);
-      const mid = snap.spot.mid || Number(body.entryPrice || 3600);
-      const slDist = body.slDistance ? Number(body.slDistance) : undefined;
-      const tpDist = body.tpDistance ? Number(body.tpDistance) : undefined;
-      const slPrice = slDist ? (side === "BUY" ? mid - slDist : mid + slDist) : undefined;
-      const tpPrice = tpDist ? (side === "BUY" ? mid + tpDist : mid - tpDist) : undefined;
-      const lots = Math.max(0.01, Number(body.lots || 0.01));
+      const cid = String(body.cid || "mt5-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8));
 
-      const res = await placeMt5GoldMarketOrder(cfg, {
-        side,
-        lots,
-        stopLossPrice: slPrice,
-        takeProfitPrice: tpPrice,
-        comment: body.strategy ? `M:${String(body.strategy).slice(0, 22)}` : "Manual Ticket",
-      });
+      // A retried submit returns the original fill: never a second position.
+      const cached = await getCachedGoldOrder(cid);
+      if (cached) return NextResponse.json(cached);
 
-      const engineState = await getGoldEngineState();
-      const now = Date.now();
-      const journal = engineState.liveTradeJournal || [];
-      journal.unshift({
-        id: `mt5m_${now}`,
-        side,
-        entryTime: now,
-        entryPrice: res.price || mid,
-        lots: res.lots,
-        strategy: body.strategy || "Manual Ticket",
-        entryReason: body.reason || "Manual MT5 Order",
-        origSl: slPrice,
-        origTp: tpPrice,
-        marketCondition: "Live Market",
-        newsState: "N/A",
-        mfeR: 0,
-        maeR: 0,
-      });
-      engineState.liveTradeJournal = journal.slice(0, 100);
-      await saveGoldEngineState(engineState);
+      const lockOwner = "order:" + cid;
+      if (!(await acquireGoldLock(lockOwner))) {
+        return NextResponse.json(
+          { success: false, error: "Another gold order is being submitted right now, retry in a moment" },
+          { status: 409 }
+        );
+      }
 
-      void notifyGoldTradeOpened({
-        accountMode: cfg.isDemo ? `${cfg.label} (MT5 Demo)` : `${cfg.label} (MT5 LIVE)`,
-        side,
-        lots: res.lots,
-        entryPrice: res.price || mid,
-        stopLoss: slPrice,
-        takeProfit: tpPrice,
-        strategy: body.strategy || "Manual",
-        balance: snap.balance,
-        equity: snap.equity,
-      });
+      try {
+        const settings = await getGoldRiskSettings();
+        const snap = await getMt5GoldSnapshot(cfg);
+        const mid = snap.spot.mid || Number(body.entryPrice || 0);
+        if (!(mid > 0)) {
+          return NextResponse.json({ success: false, error: "No broker quote available" }, { status: 503 });
+        }
 
-      return NextResponse.json({ success: true, ticket: res.ticket, lots: res.lots });
+        const slDist = body.slDistance ? Number(body.slDistance) : 0;
+        const tpDist = body.tpDistance ? Number(body.tpDistance) : 0;
+        const slPrice = body.slPrice
+          ? Number(body.slPrice)
+          : slDist > 0
+            ? side === "BUY" ? mid - slDist : mid + slDist
+            : 0;
+        const tpPrice = body.tpPrice
+          ? Number(body.tpPrice)
+          : tpDist > 0
+            ? side === "BUY" ? mid + tpDist : mid - tpDist
+            : 0;
+        const lots = Math.max(0.01, Number(body.lots || 0.01));
+
+        // Feed freshness, measured on the terminal clock that produced the last candle.
+        let candleAge: number | null = null;
+        try {
+          const fresh = await getMt5GoldCandlesFresh(cfg, "15m", 2);
+          const last = fresh.candles[fresh.candles.length - 1];
+          candleAge = candleAgeMinutes(last ? last.time : null, fresh.serverTimeMs);
+        } catch {
+          candleAge = null;
+        }
+
+        const deals = (await getMt5GoldTrades(cfg, 2)) as unknown as Mt5Deal[];
+        const dailyPnl = realizedPnlSince(deals, Date.now() - 24 * 60 * 60 * 1000);
+        const lossStreak = consecutiveLosses(deals);
+        const rejects = await goldRejectStreak();
+
+        let newsLocked = false;
+        let newsReason: string | null = null;
+        try {
+          const [calendar, restrictions] = await Promise.all([fetchEconomicCalendar(), getNewsRestrictions()]);
+          if (calendar.events.length > 0) {
+            const lock = evaluateNewsLockout(calendar.events, restrictions);
+            newsLocked = lock.isLocked;
+            newsReason = lock.reason;
+          }
+        } catch {
+          newsLocked = false;
+        }
+
+        const verdict = evaluateGoldEntry(
+          {
+            side,
+            lots,
+            entryPrice: mid,
+            stopLossPrice: slPrice,
+            takeProfitPrice: tpPrice,
+            spreadUsd: snap.spot.spread,
+            leverage: snap.leverage,
+            balance: snap.balance,
+            equity: snap.equity,
+            freeMargin: snap.freeMargin,
+            marginUsed: snap.marginUsed,
+            openPositions: (snap.positions || []).map((p) => ({
+              side: p.side,
+              lots: p.lots,
+              entryPrice: p.entryPrice,
+              currentPrice: p.currentPrice,
+            })),
+            dailyPnl,
+            consecutiveLosses: lossStreak,
+            recentRejects: rejects.count,
+            lastRejectMs: rejects.lastMs,
+            candleAgeMin: candleAge,
+            newsLocked,
+            newsReason,
+          },
+          settings
+        );
+
+        if (!verdict.allowed) {
+          await appendGoldAudit({
+            ts: Date.now(),
+            cid,
+            source: String(body.source || "manual"),
+            type: "order",
+            ok: false,
+            lots,
+            reasons: verdict.blockers,
+          });
+          return NextResponse.json(
+            {
+              success: false,
+              error: verdict.blockers.join("; "),
+              blockers: verdict.blockers,
+              warnings: verdict.warnings,
+              riskUsd: verdict.riskUsd,
+              marginUsd: verdict.marginUsd,
+              marginLevelAfter: verdict.marginLevelAfter,
+            },
+            { status: 422 }
+          );
+        }
+
+        let res: Awaited<ReturnType<typeof placeMt5GoldMarketOrder>>;
+        try {
+          res = await placeMt5GoldMarketOrder(cfg, {
+            side,
+            lots,
+            stopLossPrice: slPrice,
+            takeProfitPrice: tpPrice,
+            cid,
+            comment: body.strategy ? "M:" + String(body.strategy).slice(0, 22) : "Manual Ticket",
+          });
+        } catch (err: any) {
+          await appendGoldAudit({
+            ts: Date.now(),
+            cid,
+            source: String(body.source || "manual"),
+            type: "order",
+            ok: false,
+            lots,
+            sl: slPrice,
+            tp: tpPrice,
+            error: String(err?.message || "order failed"),
+          });
+          throw err;
+        }
+
+        // A reported fill is verified against the broker: the position must be selectable again.
+        let confirmed = res.confirmed !== false;
+        let ticket = Number(res.ticket || 0);
+        if (!confirmed) {
+          await new Promise((r) => setTimeout(r, 1500));
+          try {
+            const after = await getMt5GoldSnapshot(cfg);
+            const match = (after.positions || []).find(
+              (p) => (!ticket || Number(p.positionId) === ticket) && p.symbol === (res.symbol || snap.symbol)
+            );
+            if (match) {
+              confirmed = true;
+              if (!ticket) ticket = Number(match.positionId);
+            }
+          } catch {
+            confirmed = false;
+          }
+        }
+
+        const result = {
+          success: true,
+          ticket,
+          lots: res.lots ?? lots,
+          price: res.price ?? mid,
+          sl: res.sl ?? slPrice,
+          tp: res.tp ?? tpPrice,
+          confirmed,
+          riskUsd: verdict.riskUsd,
+          marginUsd: verdict.marginUsd,
+          marginLevelAfter: verdict.marginLevelAfter,
+        };
+        await rememberGoldOrder(cid, result);
+
+        const engineState = await getGoldEngineState();
+        const now = Date.now();
+        const journal = engineState.liveTradeJournal || [];
+        journal.unshift({
+          id: "mt5m_" + now,
+          ticket,
+          cid,
+          side,
+          entryTime: now,
+          entryPrice: result.price,
+          lots: result.lots,
+          strategy: body.strategy || "Manual Ticket",
+          entryReason: body.reason || "Manual MT5 Order",
+          origSl: result.sl,
+          origTp: result.tp,
+          riskUsd: result.riskUsd,
+          marketCondition: "Live Market",
+          newsState: newsLocked ? "LOCKED" : "CLEAR",
+          mfeR: 0,
+          maeR: 0,
+        });
+        engineState.liveTradeJournal = journal.slice(0, 100);
+        await saveGoldEngineState(engineState);
+
+        await appendGoldAudit({
+          ts: now,
+          cid,
+          source: String(body.source || "manual"),
+          type: "order",
+          ok: true,
+          ticket,
+          lots: result.lots,
+          price: result.price,
+          sl: result.sl,
+          tp: result.tp,
+        });
+
+        void notifyGoldTradeOpened({
+          accountMode: cfg.isDemo ? cfg.label + " (MT5 Demo)" : cfg.label + " (MT5 LIVE)",
+          side,
+          lots: result.lots,
+          entryPrice: result.price,
+          stopLoss: result.sl,
+          takeProfit: result.tp,
+          strategy: body.strategy || "Manual",
+          balance: snap.balance,
+          equity: snap.equity,
+        });
+
+        return NextResponse.json(result);
+      } finally {
+        await releaseGoldLock(lockOwner);
+      }
     }
-
     if (body.action === "close") {
       const ticket = Number(body.positionId || body.ticket);
       if (!ticket) {

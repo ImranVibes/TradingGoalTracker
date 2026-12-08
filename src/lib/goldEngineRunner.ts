@@ -60,6 +60,14 @@ import { fetchGoldFeed, getLastGoldFeedMeta } from "@/lib/goldFeed";
 import { reconcileBrokerPositions } from "@/lib/goldReconcile";
 import { evaluateGoldGuards, currentSessionBucket, DEFAULT_GOLD_GUARDS } from "@/lib/goldGuards";
 import {
+  acquireGoldLock,
+  appendGoldAudit,
+  consecutiveLosses,
+  realizedPnlSince,
+  releaseGoldLock,
+  type Mt5Deal,
+} from "@/lib/goldRisk";
+import {
   clampSlDistanceInsideLiquidation,
   detectBinancePartialTpTriggered,
   evaluateDirectionalExposure,
@@ -991,13 +999,18 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
           if ((mt5Cfg.maxMarginUsagePct ?? 35) > 0 && marginUsagePct >= (mt5Cfg.maxMarginUsagePct ?? 35)) {
             blockReason = `MT5 Margin usage (${marginUsagePct.toFixed(1)}%) >= cap (${mt5Cfg.maxMarginUsagePct ?? 35}%)`;
           } else {
+            // Realised P&L and the loss streak come from the broker's own deals: the floating P&L
+            // alone said "fine" on the morning after a losing day.
+            const liveDeals = (await getMt5GoldTrades(mt5Cfg, 2)) as unknown as Mt5Deal[];
+            const liveDailyPnl = realizedPnlSince(liveDeals, Date.now() - 24 * 60 * 60 * 1000) + mt5Snap.unrealizedPnl;
             const cb = evaluateLiveCircuitBreaker({
               equity: mt5Snap.equity,
               balance: mt5Snap.balance,
-              dailyPnl: mt5Snap.unrealizedPnl,
-              consecutiveLosses: 0,
+              dailyPnl: liveDailyPnl,
+              consecutiveLosses: consecutiveLosses(liveDeals),
               maxDailyLossPct: config.maxDailyLossPct,
               maxDrawdownPct: localDemo.settings.maxDrawdownPct,
+              maxConsecutiveLosses: localDemo.settings.maxConsecutiveLosses,
             });
             if (cb.blocked) blockReason = cb.reason || "MT5 circuit breaker triggered";
           }
@@ -1119,12 +1132,54 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
               0.01,
               Math.min(config.maxLots, Number((topSignal.suggestedLots * dynMult).toFixed(2)))
             );
-            const execRes = await placeMt5GoldMarketOrder(mt5Cfg, {
-              side: topSignal.side,
-              lots: mt5Lots,
-              stopLossPrice: topSignal.stopLoss,
-              takeProfitPrice: topSignal.tp2,
-              comment: `Auto:${topSignal.strategy}`,
+            const cid = `auto-${topSignal.id}-${now}`;
+            const lockOwner = `auto:${cid}`;
+            if (!(await acquireGoldLock(lockOwner))) {
+              throw new Error("Another gold order is in flight; entry skipped");
+            }
+            let execRes: Awaited<ReturnType<typeof placeMt5GoldMarketOrder>>;
+            try {
+              execRes = await placeMt5GoldMarketOrder(mt5Cfg, {
+                side: topSignal.side,
+                lots: mt5Lots,
+                stopLossPrice: topSignal.stopLoss,
+                takeProfitPrice: topSignal.tp2,
+                cid,
+                comment: `Auto:${topSignal.strategy}`,
+              });
+            } finally {
+              await releaseGoldLock(lockOwner);
+            }
+            // The fill must be selectable again at the broker before it is called executed.
+            if (execRes.confirmed === false) {
+              const recheck = await getMt5GoldSnapshot(mt5Cfg).catch(() => null);
+              const found = (recheck?.positions || []).find(
+                (p) => Number(p.positionId) === Number(execRes.ticket)
+              );
+              if (!found) {
+                await appendGoldAudit({
+                  ts: now,
+                  cid,
+                  type: "order",
+                  ok: false,
+                  lots: mt5Lots,
+                  sl: topSignal.stopLoss,
+                  tp: topSignal.tp2,
+                  error: "Fill not confirmed by the broker",
+                });
+                throw new Error("Order reported success but no position is open at the broker");
+              }
+            }
+            await appendGoldAudit({
+              ts: now,
+              cid,
+              type: "order",
+              ok: true,
+              ticket: Number(execRes.ticket),
+              lots: execRes.lots,
+              price: execRes.price,
+              sl: topSignal.stopLoss,
+              tp: topSignal.tp2,
             });
             topSignal.status = "EXECUTED";
             state.lastAutoOrderAt = now;

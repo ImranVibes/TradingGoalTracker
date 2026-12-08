@@ -61,6 +61,23 @@ import type {
   SignalFrequencyMode,
 } from "@/lib/goldEngine";
 
+
+const RISK_FIELDS: Array<[string, string, number]> = [
+  ["maxRiskPerTradeUsd", "Max Risk $ / Trade", 0.5],
+  ["minRewardRisk", "Min Reward : Risk", 0.1],
+  ["minFreeMarginPct", "Min Free Margin After Entry %", 5],
+  ["minMarginLevelPct", "Min Margin Level %", 50],
+  ["maxSpreadUsd", "Max Spread $", 0.05],
+  ["maxCandleAgeMin", "Max Candle Age (min)", 1],
+  ["maxOpenPositions", "Max Open Positions", 1],
+  ["maxDailyLossPct", "Max Daily Loss %", 0.5],
+  ["maxConsecutiveLosses", "Max Consecutive Losses", 1],
+  ["rejectStreakLimit", "Reject Streak Limit", 1],
+  ["rejectCooldownMins", "Reject Cooldown (min)", 5],
+  ["weekendGapBufferMins", "Weekend Buffer (min)", 15],
+  ["maxExposureUsd", "Max Exposure $", 50],
+];
+
 export default function GoldTradingPortalPage() {
   const [connected, setConnected] = useState(false);
   const [accounts, setAccounts] = useState<CTraderAccountInfo[]>([]);
@@ -123,6 +140,47 @@ export default function GoldTradingPortalPage() {
   const [bnModalFeedback, setBnModalFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const showBinanceModalRef = useRef(false);
   showBinanceModalRef.current = showBinanceModal;
+
+
+  const [riskSettings, setRiskSettings] = useState<Record<string, any> | null>(null);
+  const [riskMsg, setRiskMsg] = useState("");
+  const [riskSaving, setRiskSaving] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/gold-portal/risk")
+      .then((r) => r.json())
+      .then((j) => {
+        if (alive && j?.success) setRiskSettings(j.settings);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const saveRiskSettings = async () => {
+    if (!riskSettings) return;
+    setRiskSaving(true);
+    try {
+      const res = await fetch("/api/gold-portal/risk", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(riskSettings),
+      });
+      const j = await res.json();
+      if (j?.success) {
+        setRiskSettings(j.settings);
+        setRiskMsg("Saved and enforced server-side");
+      } else {
+        setRiskMsg(j?.error || "Save failed");
+      }
+    } catch (err: any) {
+      setRiskMsg(err?.message || "Save failed");
+    }
+    setRiskSaving(false);
+    setTimeout(() => setRiskMsg(""), 5000);
+  };
 
   const [mt5Info, setMt5Info] = useState<any>(null);
   const [showMt5Modal, setShowMt5Modal] = useState(false);
@@ -541,6 +599,10 @@ export default function GoldTradingPortalPage() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "order",
+            // Bucketed client order id: a double click or a retried request within 15s returns
+            // the same fill instead of opening a second position.
+            cid: `m-${side}-${lots}-${Math.round(slDist * 10)}-${Math.round(tpDist * 10)}-${Math.floor(Date.now() / 15000)}`,
+            source: "manual",
             side,
             lots,
             slDistance: slDist,
@@ -550,8 +612,12 @@ export default function GoldTradingPortalPage() {
           }),
         });
         const data = await res.json();
-        if (data.success) {
-          const msg = `${side} ${data.lots} lots ${mt5Info.symbol || "XAUUSD"} filled on ${mt5Info.label}!`;
+        if (data.success && data.confirmed === false) {
+          const msg = `${side} ${data.lots} lots sent, but the broker did not confirm the position yet. Check the ticket list before retrying.`;
+          showToast("err", msg);
+          refreshPortal(selectedTf);
+        } else if (data.success) {
+          const msg = `${side} ${data.lots} lots ${mt5Info.symbol || "XAUUSD"} filled on ${mt5Info.label} @ $${Number(data.price || 0).toFixed(2)} (SL $${Number(data.sl || 0).toFixed(2)} / TP $${Number(data.tp || 0).toFixed(2)})`;
           showToast("ok", msg);
           triggerOrderVoice("placed", side, `manual_open_${side}`);
           triggerBrowserNotification("MT5 Order Filled", msg);
@@ -2297,6 +2363,61 @@ export default function GoldTradingPortalPage() {
                   </div>
                 </div>
 
+
+                <div className="mt-3 rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3">
+                  <div className="flex items-center justify-between mb-2">
+                    <div className="text-[11px] font-bold uppercase tracking-wide text-emerald-300">
+                      Server-Enforced Risk &amp; Margin
+                    </div>
+                    <button
+                      onClick={saveRiskSettings}
+                      disabled={riskSaving || !riskSettings}
+                      className="px-2.5 py-1 rounded-md bg-emerald-500/20 border border-emerald-500/40 text-[10px] font-bold text-emerald-200 disabled:opacity-40"
+                    >
+                      {riskSaving ? "Saving..." : "Save"}
+                    </button>
+                  </div>
+                  {riskMsg ? <div className="text-[10px] text-emerald-300 mb-2">{riskMsg}</div> : null}
+                  <div className="grid grid-cols-2 gap-2.5">
+                    {RISK_FIELDS.map(([key, label, step]) => (
+                      <div key={key}>
+                        <label className="block text-[11px] text-slate-400 mb-1">{label}</label>
+                        <input
+                          type="number"
+                          step={step}
+                          value={riskSettings?.[key] ?? ""}
+                          onChange={(e) =>
+                            setRiskSettings((s) => ({ ...(s || {}), [key]: Number(e.target.value) }))
+                          }
+                          className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-3 text-[10px] text-slate-300">
+                    {([
+                      ["requireStopLoss", "Require SL"],
+                      ["requireTakeProfit", "Require TP"],
+                      ["newsBlackoutEnabled", "News blackout"],
+                      ["requireBrokerFeed", "Broker feed only"],
+                    ] as Array<[string, string]>).map(([key, label]) => (
+                      <label key={key} className="flex items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(riskSettings?.[key])}
+                          onChange={(e) =>
+                            setRiskSettings((s) => ({ ...(s || {}), [key]: e.target.checked }))
+                          }
+                        />
+                        {label}
+                      </label>
+                    ))}
+                  </div>
+                  <div className="mt-1.5 text-[10px] text-slate-500">
+                    Applied on the server to every entry (manual ticket and auto). Margin uses the broker live leverage
+                    and free margin; a retried submit returns the original fill instead of a second position.
+                  </div>
+                </div>
                 <div className="space-y-2.5 pt-1 text-xs">
                   {[
                     {

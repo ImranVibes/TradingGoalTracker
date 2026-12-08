@@ -145,12 +145,15 @@ export const LEGACY_DEFAULT_STRATEGIES: GoldStrategyId[] = [
   "VOLUME_PROFILE",
 ];
 
-export const STRATEGY_SET_VERSION = 4;
+export const STRATEGY_SET_VERSION = 5;
 
-// Walk-forward verdict, 31,552 candles (5m 13,331 / 15m 4,459 / 1h 13,762) with spread and
-// slippage charged and every ambiguous bar scored as a loss. A rule is only kept if it is
-// profitable overall and on at least two timeframes -- gold trends on one chart and chops on
-// another, so one good sample is not evidence. Full tables: scripts/gold-strategy-lab.ts.
+// Walk-forward verdict, 31,552 candles (5m 13,331 / 15m 4,459 / 1h 13,762). Costs are now the
+// account's own: 0.30 spread charged on every fill, 0.05 slippage, overnight swap, no commission
+// (Exness gold is spread-only). Every ambiguous bar is scored as a loss, and the sample is split
+// 70/30 in time -- the last 30% has not been seen by anything that was tuned. A rule is only kept
+// if it is net positive across the three timeframes and positive on at least two of them; gold
+// trends on one chart and chops on another, so one good sample is not evidence.
+// Full tables and the split: scripts/gold-strategy-lab.ts.
 export const RECOMMENDED_SWING_STRATEGIES: GoldStrategyId[] = [
   "TRIPLE_SCREEN",
   "TREND_PULLBACK",
@@ -163,11 +166,9 @@ export const RECOMMENDED_SWING_STRATEGIES: GoldStrategyId[] = [
   "CVD_DIVERGENCE",
   "ICHIMOKU_TREND",
   "ADX_DI_CROSS",
-  "ENGULFING_LEVEL",
   "LIQUIDITY_FVG",
   "NY_OPENING_RANGE",
   "VWAP_REVERSION",
-  "ASIAN_LONDON_BREAKOUT",
 ];
 
 // Net negative across the sample: still installed so saved configs keep loading, but the
@@ -180,20 +181,25 @@ export const RETIRED_STRATEGIES: GoldStrategyId[] = [
   "SUPERTREND_FLIP",
   "RSI_DIVERGENCE",
   "EMA_CROSS_200",
+  "ENGULFING_LEVEL",
+  "ASIAN_LONDON_BREAKOUT",
+  "MACD_IMPULSE",
 ];
 
-// One rule survived but only on a single timeframe: off by default, not retired.
-export const WATCHLIST_STRATEGIES: GoldStrategyId[] = ["MACD_IMPULSE"];
+// Nothing is on probation right now: every rule the costs spared is in RECOMMENDED.
+export const WATCHLIST_STRATEGIES: GoldStrategyId[] = [];
 
 export const STRATEGY_VERDICT_NOTE: Partial<Record<GoldStrategyId, string>> = {
-  DONCHIAN_BREAKOUT: "-33R over 354 trades",
-  PIVOT_LEVEL_FADE: "-36R over 290 trades",
-  VOLUME_CLIMAX: "-1R: only worked on 15m, lost on 5m and 1h",
-  ICT_OTE_KILLZONE: "-4R: lost 12R on the 1h chart",
-  SUPERTREND_FLIP: "-3R: gave back every 5m gain on 15m and 1h",
-  RSI_DIVERGENCE: "-3R, flat to negative on all three timeframes",
-  EMA_CROSS_200: "barely fired: 90 trades in 31k bars, net -4R",
-  MACD_IMPULSE: "watchlist: -14R on 5m/15m, +22R on 1h",
+  DONCHIAN_BREAKOUT: "-41R: negative on all three timeframes",
+  PIVOT_LEVEL_FADE: "-43R: negative on all three timeframes",
+  VOLUME_CLIMAX: "-11R: only 15m paid, 1h gave back twice as much",
+  ICT_OTE_KILLZONE: "-6R: lost 14R on the 1h chart",
+  SUPERTREND_FLIP: "-7R: gave back every 5m gain on 15m and 1h",
+  RSI_DIVERGENCE: "-6R: negative on every timeframe",
+  EMA_CROSS_200: "barely fired: 90 trades in 31k bars, net -7R",
+  ENGULFING_LEVEL: "+2R gross but only on 5m: -21R on 15m, used to be a keeper",
+  ASIAN_LONDON_BREAKOUT: "-9R: 317 trades on 1h at -0.04R, too few elsewhere",
+  MACD_IMPULSE: "-2R: 15m lost -0.13R per trade",
 };
 
 export function getEffectiveStrategiesForTimeframe(

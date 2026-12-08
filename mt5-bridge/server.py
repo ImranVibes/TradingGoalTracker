@@ -56,6 +56,15 @@ CMD_PATH = os.path.join(COMMON_BRIDGE_DIR, "cmd.txt")
 CMD_TMP_PATH = os.path.join(COMMON_BRIDGE_DIR, "cmd.tmp")
 
 _cmd_lock = threading.Lock()
+
+# Every command and answer is appended here: a durable trail of intent -> fill, which the
+# bridge used to delete along with the response file.
+AUDIT_PATH = "/config/bridge-audit.jsonl"
+_audit_lock = threading.Lock()
+# Successful results keyed by client order id: a retried POST returns the original fill
+# instead of opening a second position.
+_result_cache: dict = {}
+
 _PREWARMED = False
 
 # A first MT5 launch recompiles the whole MQL5 library; allow for it before giving up.
@@ -112,7 +121,37 @@ def read_snapshot(max_age_sec: float = 15.0) -> Optional[dict]:
     return best
 
 
+def _audit(kind: str, payload: dict) -> None:
+    try:
+        with _audit_lock:
+            if os.path.exists(AUDIT_PATH) and os.path.getsize(AUDIT_PATH) > 5_000_000:
+                os.replace(AUDIT_PATH, AUDIT_PATH + ".1")
+            with open(AUDIT_PATH, "a", encoding="utf-8") as f:
+                f.write(json.dumps({"ts": time.time(), "kind": kind, "data": payload}, default=str) + chr(10))
+    except Exception:
+        pass
+
+
+def _cached_result(cid: str, ttl: float = 900.0):
+    hit = _result_cache.get(cid)
+    if not hit:
+        return None
+    ts, data = hit
+    if time.time() - ts > ttl:
+        _result_cache.pop(cid, None)
+        return None
+    return data
+
+
 def send_ea_cmd(params: dict, timeout_sec: float = 12.0) -> dict:
+    cid = str(params.get("cid") or "")
+    if cid:
+        cached = _cached_result(cid)
+        if cached is not None:
+            _audit("replay", {"cid": cid})
+            return cached
+    _audit("cmd", params)
+
     # Write into the folder the running terminal actually uses, and mirror into the legacy path so
     # a terminal launched either way picks the command up.
     active = bridge_dir()
@@ -159,6 +198,9 @@ def send_ea_cmd(params: dict, timeout_sec: float = 12.0) -> dict:
                         os.remove(res_path)
                     except OSError:
                         pass
+                    _audit("res", {"cid": cid, "data": data})
+                    if cid:
+                        _result_cache[cid] = (time.time(), data)
                     return data
                 except Exception:
                     pass
@@ -561,6 +603,7 @@ class OrderReq(BaseModel):
     tp: Optional[float] = None
     comment: Optional[str] = "GoldPortal"
     magic: int = 77001
+    cid: Optional[str] = None
 
 
 class AmendReq(BaseModel):
@@ -651,9 +694,13 @@ def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)
 
 
 def _remember_session(login: int, password: str, server: str, symbol: Optional[str]) -> None:
-    """Persist the login so a container restart can resume MT5 without the app re-sending it."""
+    """Persist the account so a restart resumes MT5 without the app re-sending it.
+
+    The password is deliberately NOT stored here: the terminal already keeps it in its own
+    autologin ini, and a second plaintext copy on the volume is one more place to leak from.
+    """
     try:
-        payload = {"login": int(login), "password": password, "server": server, "symbol": symbol}
+        payload = {"login": int(login), "server": server, "symbol": symbol}
         tmp = LAST_CREDS_PATH + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(payload, f)
@@ -669,10 +716,9 @@ def _remember_session(login: int, password: str, server: str, symbol: Optional[s
 def _restore_session() -> None:
     """Resume the last known MT5 session after a restart (best effort, never fatal)."""
     try:
-        if not os.path.isfile(LAST_CREDS_PATH):
+        data = _load_creds_from_session_file() or _load_creds_from_ini()
+        if not data:
             return
-        with open(LAST_CREDS_PATH, "r", encoding="utf-8") as f:
-            data = json.load(f)
         login = int(data.get("login") or 0)
         password = str(data.get("password") or "")
         server = str(data.get("server") or "")
@@ -1123,6 +1169,8 @@ def _load_creds_from_ini() -> Optional[dict]:
     # file was ever written. It is produced by the last /connect and names the same account.
     path = "/config/.wine/drive_c/mt5_autologin.ini"
     try:
+        # The terminal needs the password here, so at least keep the file owner-only.
+        os.chmod(path, 0o600)
         with open(path, "r", encoding="utf-8", errors="ignore") as f:
             text = f.read()
     except OSError:
@@ -1234,7 +1282,28 @@ def snapshot(symbol: Optional[str] = None, authorization: Optional[str] = Header
         "symbol": str(snap.get("symbol") or "XAUUSD"),
         "positions": snap.get("positions") or [],
         "spot": snap.get("spot") or {"bid": 0.0, "ask": 0.0, "mid": 0.0, "spread": 0.2},
+        # Terminal clock that produced this snapshot: the app compares it with the quote and
+        # candle timestamps to spot a frozen feed that still answers requests.
+        "timeMs": int(float(snap.get("time") or 0) * 1000),
     }
+
+
+@app.get("/audit")
+def audit(lines: int = 100, authorization: Optional[str] = Header(default=None)):
+    """Append-only trail of every command and answer, oldest first."""
+    check_auth(authorization)
+    try:
+        with open(AUDIT_PATH, "r", encoding="utf-8", errors="ignore") as f:
+            rows = f.read().splitlines()[-max(1, min(lines, 2000)):]
+    except OSError:
+        rows = []
+    out = []
+    for row in rows:
+        try:
+            out.append(json.loads(row))
+        except Exception:
+            continue
+    return {"lines": out}
 
 
 @app.post("/order")
@@ -1249,6 +1318,7 @@ def place_order(req: OrderReq, authorization: Optional[str] = Header(default=Non
         "tp": req.tp or 0.0,
         "magic": req.magic,
         "comment": req.comment or "GoldPortal",
+        "cid": req.cid,
     })
     if not res.get("success"):
         raise HTTPException(status_code=400, detail=f"MT5 order rejected ({res.get('code')}): {res.get('error')}")
