@@ -71,12 +71,13 @@ export async function POST(req: NextRequest) {
         state.derivDemoClosedTrades = delAll
           ? []
           : state.derivDemoClosedTrades.filter((t) => !idSet.has(t.id));
-        await saveBinaryEngineState(state);
+        // A deletion is intentional, so it must replace rather than merge with the stored list.
+        await saveBinaryEngineState(state, { replace: true });
       } else if (config.accountMode === "DERIV_REAL") {
         state.derivRealClosedTrades = delAll
           ? []
           : state.derivRealClosedTrades.filter((t) => !idSet.has(t.id));
-        await saveBinaryEngineState(state);
+        await saveBinaryEngineState(state, { replace: true });
       } else {
         localAcc.closedTrades = delAll
           ? []

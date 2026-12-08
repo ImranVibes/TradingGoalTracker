@@ -418,7 +418,10 @@ export async function getBinaryEngineState(): Promise<BinaryEngineState> {
   };
 }
 
-export async function saveBinaryEngineState(state: BinaryEngineState): Promise<void> {
+export async function saveBinaryEngineState(
+  state: BinaryEngineState,
+  opts: { replace?: boolean } = {}
+): Promise<void> {
   if (state.activityLog.length > 120) state.activityLog = state.activityLog.slice(0, 120);
   if (state.derivDemoClosedTrades.length > 300) state.derivDemoClosedTrades = state.derivDemoClosedTrades.slice(0, 300);
   if (state.derivRealClosedTrades.length > 300) state.derivRealClosedTrades = state.derivRealClosedTrades.slice(0, 300);
@@ -428,7 +431,74 @@ export async function saveBinaryEngineState(state: BinaryEngineState): Promise<v
     trimmedCandles[k] = arr.slice(-120);
   }
   state.lastCandlesByKey = trimmedCandles;
-  await setSettingValue(BINARY_STATE_KEY, state);
+
+  // The background cycle and the API routes each keep their own snapshot. A cycle that started
+  // before an order was placed used to save its stale copy over the new one, which is how a
+  // filled contract and its log line could disappear before settlement. Merge the append-only
+  // collections from storage unless the caller is deliberately replacing them (delete_trades).
+  let outgoing: BinaryEngineState = state;
+  if (!opts.replace) {
+    try {
+      const stored = await getSettingValue<Partial<BinaryEngineState>>(BINARY_STATE_KEY);
+      if (stored) {
+        const unionById = <T extends { id: string }>(next: T[], prev: T[] | undefined, limit: number): T[] => {
+          const seen = new Map<string, T>();
+          for (const item of next || []) seen.set(item.id, item);
+          for (const item of prev || []) if (!seen.has(item.id)) seen.set(item.id, item);
+          return Array.from(seen.values()).slice(0, limit);
+        };
+        const mergeMax = (
+          prev: Record<string, number> | undefined,
+          next: Record<string, number> | undefined
+        ): Record<string, number> => {
+          const out: Record<string, number> = { ...(prev || {}) };
+          for (const [k, v] of Object.entries(next || {})) out[k] = Math.max(out[k] ?? 0, v);
+          return out;
+        };
+
+        const merged = {
+          ...stored,
+          ...state,
+          activityLog: unionById(state.activityLog, stored.activityLog, 120).sort(
+            (a, b) => b.timestamp - a.timestamp
+          ),
+          derivDemoClosedTrades: unionById(
+            state.derivDemoClosedTrades,
+            stored.derivDemoClosedTrades,
+            300
+          ),
+          derivRealClosedTrades: unionById(
+            state.derivRealClosedTrades,
+            stored.derivRealClosedTrades,
+            300
+          ),
+          lastTradeTimeBySymbol: mergeMax(stored.lastTradeTimeBySymbol, state.lastTradeTimeBySymbol),
+          symbolPausedUntil: mergeMax(stored.symbolPausedUntil, state.symbolPausedUntil),
+        } as BinaryEngineState;
+
+        // Open contracts are a live set: keep the caller's removals, but re-add anything another
+        // writer opened that this snapshot never saw. A settled contract stays settled because
+        // its id is already in one of the merged closed lists.
+        const settledIds = new Set([
+          ...merged.derivDemoClosedTrades.map((t) => t.id),
+          ...merged.derivRealClosedTrades.map((t) => t.id),
+        ]);
+        const mergeOpen = (next: BinaryOpenContract[], prev: BinaryOpenContract[] | undefined) => {
+          const seen = new Map<string, BinaryOpenContract>();
+          for (const c of next || []) seen.set(c.id, c);
+          for (const c of prev || []) if (!seen.has(c.id) && !settledIds.has(c.id)) seen.set(c.id, c);
+          return Array.from(seen.values());
+        };
+        merged.derivDemoOpenContracts = mergeOpen(state.derivDemoOpenContracts, stored.derivDemoOpenContracts);
+        merged.derivRealOpenContracts = mergeOpen(state.derivRealOpenContracts, stored.derivRealOpenContracts);
+        outgoing = merged;
+      }
+    } catch {
+      // A failed read must not block the write: saving our snapshot is still better than losing it.
+    }
+  }
+
+  await setSettingValue(BINARY_STATE_KEY, outgoing);
 }
 
 function appendLog(
