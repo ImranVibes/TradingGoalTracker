@@ -248,19 +248,25 @@ function createBootstrapAdmin(existing: AppUser[]): AppUser {
   };
 }
 
-/** Creates the first administrator on a fresh install and heals older stores. */
+/**
+ * Creates the first administrator on a fresh install and heals older stores.
+ * The inner variant assumes the user lock is already held; calling the locking
+ * variant from inside a locked section would wait on itself forever.
+ */
+async function ensureBootstrapAdminInner(): Promise<AppUser> {
+  const users = await readUsers();
+  const existing = users.find((u) => u.role === "ADMIN");
+  if (existing) return existing;
+  const admin = users.find((u) => u.id === BOOTSTRAP_ADMIN_ID) || createBootstrapAdmin(users);
+  const next = users.some((u) => u.id === admin.id)
+    ? users.map((u) => (u.id === admin.id ? { ...u, role: "ADMIN" as UserRole } : u))
+    : [admin, ...users];
+  await writeUsers(next);
+  return next.find((u) => u.id === admin.id)!;
+}
+
 export async function ensureBootstrapAdmin(): Promise<AppUser> {
-  return withUserLock(async () => {
-    const users = await readUsers();
-    const existing = users.find((u) => u.role === "ADMIN");
-    if (existing) return existing;
-    const admin = users.find((u) => u.id === BOOTSTRAP_ADMIN_ID) || createBootstrapAdmin(users);
-    const next = users.some((u) => u.id === admin.id)
-      ? users.map((u) => (u.id === admin.id ? { ...u, role: "ADMIN" as UserRole } : u))
-      : [admin, ...users];
-    await writeUsers(next);
-    return next.find((u) => u.id === admin.id)!;
-  });
+  return withUserLock(ensureBootstrapAdminInner);
 }
 
 export async function listUsers(): Promise<AppUser[]> {
@@ -293,7 +299,7 @@ export async function findUserByIdentifier(identifier: string): Promise<AppUser 
 
 export async function createUser(input: UserInput): Promise<AppUser> {
   return withUserLock(async () => {
-    await ensureBootstrapAdmin();
+    await ensureBootstrapAdminInner();
     const users = await readUsers();
     const user = buildUser(input, users);
     await writeUsers([...users, user]);
@@ -306,7 +312,7 @@ export async function updateUser(
   patch: UserPatch
 ): Promise<{ ok: boolean; user?: AppUser; error?: string }> {
   return withUserLock(async () => {
-    await ensureBootstrapAdmin();
+    await ensureBootstrapAdminInner();
     const users = await readUsers();
     const idx = users.findIndex((u) => u.id === id);
     if (idx === -1) return { ok: false, error: "User not found." };
@@ -374,7 +380,7 @@ export async function updateUser(
 
 export async function deleteUser(id: string): Promise<{ ok: boolean; error?: string }> {
   return withUserLock(async () => {
-    await ensureBootstrapAdmin();
+    await ensureBootstrapAdminInner();
     const users = await readUsers();
     const target = users.find((u) => u.id === id);
     if (!target) return { ok: false, error: "User not found." };
@@ -403,7 +409,7 @@ export interface AuthResult {
  */
 export async function authenticateUser(identifier: string, password: string): Promise<AuthResult> {
   return withUserLock(async () => {
-    await ensureBootstrapAdmin();
+    await ensureBootstrapAdminInner();
     const users = await readUsers();
     const key = (identifier || "").trim().toLowerCase();
     const idx = users.findIndex(
