@@ -147,7 +147,13 @@ def send_ea_cmd(params: dict, timeout_sec: float = 12.0) -> dict:
                     pass
             time.sleep(0.02)
 
-    raise HTTPException(status_code=504, detail="MT5 BridgeEA command timeout")
+    # 503, not 504: the bridge is healthy and only the terminal is late, and the bot treats a 503
+    # as "still starting" instead of a failed command.
+    raise HTTPException(
+        status_code=503,
+        detail="MT5 BridgeEA command timeout: the terminal did not answer in time, retry shortly",
+        headers={"Retry-After": "30"},
+    )
 
 
 def discover_terminals() -> list:
@@ -993,12 +999,92 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
     )
 
 
+def _start_terminal_background() -> None:
+    """Bring MT5 back after a container restart without waiting on a caller.
+
+    The Wine volume keeps the installed broker terminal, so this is a plain relaunch with the
+    saved login; nothing is reinstalled and nothing is recompiled.
+    """
+    if _BROKER_INSTALLING["server"]:
+        return
+    lock = _BROKER_INSTALL_LOCK
+    if not lock.acquire(blocking=False):
+        return
+
+    def runner():
+        try:
+            time.sleep(1.0)
+            _ensure_terminal_installed()
+            _start_terminal_with_saved_login()
+        except Exception as exc:  # never kill the request thread
+            print(f"[mt5-bridge] background terminal start failed: {exc}", flush=True)
+        finally:
+            lock.release()
+
+    threading.Thread(target=runner, daemon=True).start()
+
+
+def _start_terminal_with_saved_login() -> None:
+    """Relaunch the installed broker terminal against the persisted account."""
+    try:
+        if not os.path.isfile(LAST_CREDS_PATH):
+            return
+        with open(LAST_CREDS_PATH, "r", encoding="utf-8") as f:
+            creds = json.load(f)
+    except Exception:
+        return
+    server = str(creds.get("server") or "")
+    term_dir = find_broker_terminal(server) or ""
+    if not term_dir or not os.path.isfile(os.path.join(term_dir, "terminal64.exe")):
+        return
+    if subprocess.run(["pgrep", "-u", "abc", "-f", "terminal64.exe"], capture_output=True).stdout.strip():
+        return
+    ini_path = "/config/.wine/drive_c/mt5_autologin.ini"
+    try:
+        with open(ini_path, "w", encoding="utf-8") as f:
+            f.write(
+                f"[Common]\nLogin={int(creds.get('login') or 0)}\nPassword={creds.get('password')}\n"
+                f"Server={server}\nKeepPrivate=1\nNewsEnable=0\nLiveUpdate=0\n"
+                f"[Experts]\nAllowLiveTrading=1\nAllowDllImport=1\nEnabled=1\nProfile=0\n"
+                f"[StartUp]\nExpert=BridgeEA\nSymbol=EURUSD\nPeriod=M1\n"
+                f"[Update]\nNewsEnable=0\n[News]\nEnable=0\n"
+            )
+    except Exception:
+        return
+    win_term = os.path.join(term_dir, "terminal64.exe").replace("/config/.wine/drive_c", "C:").replace("/", "\\")
+    print(f"[mt5-bridge] relaunching terminal for {server}: {win_term}", flush=True)
+    subprocess.Popen(
+        [
+            "su", "-s", "/bin/bash", "abc", "-c",
+            f'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" '
+            f'wine "{win_term}" /portable "/config:C:\\\\mt5_autologin.ini"',
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def _terminal_unavailable() -> str:
+    """One answer for every "MT5 is not up yet" case.
+
+    It is deliberately a 503 with a plain message: the bot already knows how to wait and retry a
+    warming MT5, and a 500 read as a hard failure while the terminal was still starting.
+    """
+    # A reconnect in flight is the normal reason /snapshot fails, so say so instead of "not connected".
+    if _BROKER_INSTALLING:
+        return "MT5 terminal is being installed for this broker; retry in a few minutes"
+    if not subprocess.run(["pgrep", "-u", "abc", "-f", "terminal64.exe"], capture_output=True).stdout.strip():
+        _start_terminal_background()
+        return "MT5 terminal is starting; retry in a minute"
+    return "MT5 terminal is connected but has not finished logging in; retry in a minute"
+
+
 @app.get("/snapshot")
 def snapshot(symbol: Optional[str] = None, authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
     snap = read_snapshot(max_age_sec=15.0)
     if not snap or not snap.get("connected"):
-        raise HTTPException(status_code=503, detail="MT5 terminal not connected")
+        raise HTTPException(status_code=503, detail=_terminal_unavailable(), headers={"Retry-After": "60"})
     return {
         "balance": round(float(snap.get("balance") or 0), 2),
         "equity": round(float(snap.get("equity") or 0), 2),
