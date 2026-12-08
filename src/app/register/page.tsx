@@ -87,7 +87,7 @@ function RegisterForm() {
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="Imran Khan"
+                  placeholder="Your full name"
                   className={field}
                 />
               </div>
@@ -151,7 +151,7 @@ function RegisterForm() {
               <input
                 value={referralCode}
                 onChange={(e) => setReferralCode(e.target.value.toUpperCase())}
-                placeholder="FFA00E0B62"
+                placeholder="Enter code"
                 className="w-full rounded-xl bg-[#090d16] border border-slate-700/90 px-3 py-2.5 text-sm text-white font-mono tracking-wider placeholder:text-slate-600 focus:border-sky-500 focus:outline-none"
               />
             </div>
