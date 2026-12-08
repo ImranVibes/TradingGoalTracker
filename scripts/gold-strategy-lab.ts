@@ -32,6 +32,8 @@ type TradeRow = {
   exitTime: number;
   r: number;
   bars: number;
+  confidence: number;
+  hour: number;
 };
 
 async function fetchCandles(): Promise<GoldCandle[]> {
@@ -87,7 +89,7 @@ async function main() {
 
   const ids = ALL_GOLD_STRATEGIES.map((s) => s.id);
   const byStrategy = new Map<string, TradeRow[]>(ids.map((id) => [id, []]));
-  const openTrade = new Map<string, { side: "BUY" | "SELL"; entry: number; sl: number; tp: number; risk: number; idx: number }>();
+  const openTrade = new Map<string, { side: "BUY" | "SELL"; entry: number; sl: number; tp: number; risk: number; idx: number; confidence: number; hour: number }>();
   const maxHold = MAX_HOLD_BARS[TF_KEY(tf)] ?? 200;
   const warmup = 260;
   const windowSize = 600;
@@ -95,7 +97,7 @@ async function main() {
 
   for (let i = warmup; i < n; i++) {
     // 1. Manage open trades on this bar first (conservative SL-first).
-    for (const [id, tr] of openTrade) {
+    for (const [id, tr] of Array.from(openTrade.entries())) {
       const bar = candles[i];
       const hitSl = tr.side === "BUY" ? bar.low <= tr.sl : bar.high >= tr.sl;
       const hitTp = tr.side === "BUY" ? bar.high >= tr.tp : bar.low <= tr.tp;
@@ -104,7 +106,7 @@ async function main() {
       else if (hitTp) r = (tr.side === "BUY" ? tr.tp - tr.entry : tr.entry - tr.tp) / tr.risk;
       else if (i - tr.idx >= maxHold) r = (tr.side === "BUY" ? bar.close - tr.entry : tr.entry - bar.close) / tr.risk;
       if (r !== null) {
-        byStrategy.get(id)!.push({ strategy: id, side: tr.side, entryTime: candles[tr.idx].time, exitTime: bar.time, r: Number(r.toFixed(3)), bars: i - tr.idx });
+        byStrategy.get(id)!.push({ strategy: id, side: tr.side, entryTime: candles[tr.idx].time, exitTime: bar.time, r: Number(r.toFixed(3)), bars: i - tr.idx, confidence: tr.confidence, hour: tr.hour });
         openTrade.delete(id);
       }
     }
@@ -127,7 +129,7 @@ async function main() {
       const risk = Math.abs(cand.entryPrice - cand.stopLoss);
       if (!Number.isFinite(risk) || risk < atr * 0.3) continue;
       const fill = candles[i].open + (cand.side === "BUY" ? SPREAD / 2 : -SPREAD / 2);
-      openTrade.set(cand.strategy, { side: cand.side, entry: fill, sl: cand.stopLoss, tp: cand.tp2, risk, idx: i });
+      openTrade.set(cand.strategy, { side: cand.side, entry: fill, sl: cand.stopLoss, tp: cand.tp2, risk, idx: i, confidence: cand.confidence, hour: new Date(cand.timestamp * 1000).getUTCHours() });
     }
   }
 
@@ -140,6 +142,33 @@ async function main() {
   }
   const silent = rows.filter((r) => r.trades === 0).map((r) => r.id);
   if (silent.length) console.log(`\nno trades: ${silent.join(", ")}`);
+
+  // Filter diagnostics: which simple gate would have improved a rule. Only reported
+  // with enough trades to mean something; nothing is applied automatically.
+  const hints: string[] = [];
+  for (const r of rows) {
+    const trades = byStrategy.get(r.id)!;
+    if (trades.length < 12) continue;
+    const base = r.expectancyR;
+    const buckets: { label: string; rows: TradeRow[] }[] = [
+      { label: "conf>=78", rows: trades.filter((t) => t.confidence >= 78) },
+      { label: "conf<78", rows: trades.filter((t) => t.confidence < 78) },
+      { label: "London", rows: trades.filter((t) => t.hour >= 7 && t.hour < 12) },
+      { label: "NY", rows: trades.filter((t) => t.hour >= 12 && t.hour < 17) },
+      { label: "Asia", rows: trades.filter((t) => t.hour >= 0 && t.hour < 7) },
+    ];
+    const best = buckets
+      .filter((b) => b.rows.length >= 10)
+      .map((b) => ({ ...b, exp: b.rows.reduce((s, t) => s + t.r, 0) / b.rows.length }))
+      .sort((a, b) => b.exp - a.exp)[0];
+    if (best && best.exp > base + Math.max(0.08, Math.abs(base) * 0.35)) {
+      hints.push(`${r.id}: ${best.label} -> ${best.exp.toFixed(2)}R over ${best.rows.length} trades (baseline ${base.toFixed(2)}R)`);
+    }
+  }
+  if (hints.length) {
+    console.log("\nfilter hints (diagnostic, not applied):");
+    for (const h of hints) console.log("  " + h);
+  }
 
   const outFile = process.env.LAB_OUT;
   if (outFile) {

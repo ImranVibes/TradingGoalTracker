@@ -236,12 +236,34 @@ def staged_installers() -> list:
     return out
 
 
+def _wait_for_wine_prefix(timeout_sec: float = 900.0) -> bool:
+    """Block until s6 has created the Wine drive, then hand it to the MT5 user.
+
+    The image entrypoint owns prefix creation. Touching /config/.wine before drive_c exists
+    creates a root-owned skeleton, and every later `wine` call fails with
+    "wine: '/config/.wine' is not owned by you" -- which is exactly how the first login
+    after a deploy used to die.
+    """
+    drive_c = "/config/.wine/drive_c"
+    deadline = time.time() + timeout_sec
+    while time.time() < deadline:
+        if os.path.isdir(drive_c):
+            subprocess.run(["chown", "-R", "abc:abc", "/config/.wine"], check=False)
+            return True
+        time.sleep(5)
+    return False
+
+
 def install_for_broker(server_name: str) -> bool:
     """Install a staged broker terminal if one is known to serve this server. Blocking.
 
     Ordering matters: the broker that names the installer wins, and MetaQuotes' own generic
     installer is a last resort, because it installs a terminal carrying no broker servers at all.
     """
+    # A request may arrive before the prefix exists; give s6 a short grace period rather
+    # than creating a root-owned prefix that would break every later launch.
+    if not _wait_for_wine_prefix(60):
+        return False
     srv_l = (server_name or "").lower().strip()
     hint = srv_l.split("-")[0].replace(".", "").replace(" ", "")
     installers = staged_installers()
@@ -692,8 +714,6 @@ def _ensure_terminal_installed() -> None:
     minutes, which no HTTP caller can wait for.
     """
     try:
-        if discover_terminals():
-            return
         server = str(STATE.get("server") or "")
         if not server and os.path.isfile(LAST_CREDS_PATH):
             with open(LAST_CREDS_PATH, "r", encoding="utf-8") as f:
@@ -701,7 +721,23 @@ def _ensure_terminal_installed() -> None:
         if not server:
             print("[mt5-bridge] no persisted login; POST /connect owns the first install", flush=True)
             return
-        print(f"[mt5-bridge] no terminal installed; installing for {server}", flush=True)
+        # The image ships a generic MetaQuotes terminal, which carries no broker servers.
+        # Only a terminal that can actually serve this account means "already installed".
+        if find_broker_terminal(server):
+            print(f"[mt5-bridge] broker terminal already present for {server}", flush=True)
+            return
+        if not _wait_for_wine_prefix():
+            print("[mt5-bridge] wine prefix never appeared; skipping bootstrap install", flush=True)
+            return
+        # The entrypoint installs its own generic terminal first. Two wine installers writing
+        # into one prefix corrupt it, so wait for that install to land before adding the broker.
+        stop_at = time.time() + 900
+        while time.time() < stop_at and not discover_terminals():
+            time.sleep(10)
+        if find_broker_terminal(server):
+            print(f"[mt5-bridge] broker terminal appeared for {server}", flush=True)
+            return
+        print(f"[mt5-bridge] no {server} terminal yet; installing it", flush=True)
         ok = install_for_broker(server)
         print(f"[mt5-bridge] bootstrap install ok={ok} terminals={discover_terminals()[:2]}", flush=True)
     except Exception as exc:  # noqa: BLE001
