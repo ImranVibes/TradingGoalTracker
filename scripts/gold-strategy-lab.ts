@@ -37,6 +37,14 @@ type TradeRow = {
 };
 
 async function fetchCandles(): Promise<GoldCandle[]> {
+  // "file:/path/to/candles.json" replays a saved series, for testing the lab offline.
+  if (url.startsWith("file:")) {
+    const fs = await import("node:fs");
+    const raw = JSON.parse(fs.readFileSync(url.slice(5), "utf8"));
+    const list: GoldCandle[] = Array.isArray(raw) ? raw : raw.candles;
+    if (!list?.length) throw new Error("no candles in file");
+    return list.slice(-count);
+  }
   const res = await fetch(`${url.replace(/\/+$/, "")}/candles?timeframe=${tf}&count=${count}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -173,7 +181,16 @@ async function main() {
   const outFile = process.env.LAB_OUT;
   if (outFile) {
     const fs = await import("node:fs");
-    fs.writeFileSync(outFile, JSON.stringify({ tf, candles: n, from: candles[0].time, to: candles[n - 1].time, spread: SPREAD, slippage: SLIPPAGE, rows }, null, 2));
+    // Per-trade rows too: the aggregation that picks defaults needs the raw trades, not the
+    // summary line printed above.
+    fs.writeFileSync(
+      outFile,
+      JSON.stringify(
+        { tf, candles: n, from: candles[0].time, to: candles[n - 1].time, spread: SPREAD, slippage: SLIPPAGE, rows, trades: ids.flatMap((id) => byStrategy.get(id)!) },
+        null,
+        2
+      )
+    );
     console.log(`\nwrote ${outFile}`);
   }
 }

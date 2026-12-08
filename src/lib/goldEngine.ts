@@ -5,6 +5,8 @@ import {
   getEffectiveStrategiesForTimeframe,
   LEGACY_DEFAULT_STRATEGIES,
   RECOMMENDED_SWING_STRATEGIES,
+  RETIRED_STRATEGIES,
+  STRATEGY_SET_VERSION,
 } from "./goldConstants";
 export { getEffectiveStrategiesForTimeframe };
 import { getWeekdayBiasConfidenceDelta, type WeekdayStat } from "./goldSeasonality";
@@ -239,14 +241,13 @@ export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
   rollingAutoThrottleEnabled: true,
   oppositeFlowEarlyExitEnabled: true,
   progressiveTrailingEnabled: true,
-  strategySetVersion: 3,
+  strategySetVersion: STRATEGY_SET_VERSION,
 };
 
-// One-time config migration. v2 auto-enabled all five new swing strategies;
-// backtests then showed three of them (Donchian, Supertrend, RSI divergence)
-// were net negative, so v3 narrows that auto-added list to the tested core.
-// An untouched legacy default list is also upgraded; a genuinely custom list
-// (anything outside the old defaults) is left alone.
+// One-time config migration. v4 replaces the untested default list with the strategies that
+// survived the three-timeframe walk-forward (see RECOMMENDED_SWING_STRATEGIES) and drops the
+// retired, consistently losing ones from saved custom lists. Everything else a user picked by
+// hand is left alone.
 export async function getGoldPortalConfig(): Promise<GoldPortalConfig> {
   const saved = await getSettingValue<Partial<GoldPortalConfig>>(GOLD_CONFIG_KEY);
   const merged: GoldPortalConfig = { ...DEFAULT_GOLD_CONFIG, ...(saved || {}) };
@@ -257,12 +258,11 @@ export async function getGoldPortalConfig(): Promise<GoldPortalConfig> {
     merged.enabledStrategies.length > 0 &&
     merged.enabledStrategies.every((id) => LEGACY_DEFAULT_STRATEGIES.includes(id));
 
-  if (saved && savedVersion < 3) {
-    if (savedVersion === 2 || looksLikeLegacyDefault) {
+  if (saved && savedVersion < STRATEGY_SET_VERSION) {
+    if (savedVersion <= 3 || looksLikeLegacyDefault) {
       merged.enabledStrategies = [...RECOMMENDED_SWING_STRATEGIES];
-      // The same backtest showed the 5m chart was only marginally positive
-      // while 15m carried the swing edge, so the upgraded install moves to
-      // 15m. A v1 custom setup keeps whatever timeframe the user chose.
+      // 15m is the reference chart: the 5m edge is thinner and far costlier in spread,
+      // and the 1h sample is too short to trade blind, so a migrated install watches 15m.
       merged.timeframe = "15m";
       merged.enabledTimeframes = Array.from(new Set<GoldTimeframe>([...(merged.enabledTimeframes || []), "15m"]));
       if (merged.strategiesByTimeframe) {
@@ -274,8 +274,12 @@ export async function getGoldPortalConfig(): Promise<GoldPortalConfig> {
         }
         merged.strategiesByTimeframe = byTf;
       }
+    } else if (Array.isArray(merged.enabledStrategies)) {
+      // A hand-picked list keeps its picks, minus the rules that lost money every sample.
+      const kept = merged.enabledStrategies.filter((id) => !RETIRED_STRATEGIES.includes(id));
+      if (kept.length > 0) merged.enabledStrategies = kept;
     }
-    merged.strategySetVersion = 3;
+    merged.strategySetVersion = STRATEGY_SET_VERSION;
     await setSettingValue(GOLD_CONFIG_KEY, merged);
   }
 

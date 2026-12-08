@@ -145,14 +145,56 @@ export const LEGACY_DEFAULT_STRATEGIES: GoldStrategyId[] = [
   "VOLUME_PROFILE",
 ];
 
+export const STRATEGY_SET_VERSION = 4;
+
+// Walk-forward verdict, 31,552 candles (5m 13,331 / 15m 4,459 / 1h 13,762) with spread and
+// slippage charged and every ambiguous bar scored as a loss. A rule is only kept if it is
+// profitable overall and on at least two timeframes -- gold trends on one chart and chops on
+// another, so one good sample is not evidence. Full tables: scripts/gold-strategy-lab.ts.
 export const RECOMMENDED_SWING_STRATEGIES: GoldStrategyId[] = [
+  "TRIPLE_SCREEN",
   "TREND_PULLBACK",
+  "RANGE_RETEST",
   "SESSION_TRADING",
-  "ASIAN_LONDON_BREAKOUT",
   "STRUCTURE_BOS",
+  "KELTNER_BREAKOUT",
+  "VOLUME_PROFILE",
   "VOLATILITY_SQUEEZE",
-  "ICT_OTE_KILLZONE",
+  "CVD_DIVERGENCE",
+  "ICHIMOKU_TREND",
+  "ADX_DI_CROSS",
+  "ENGULFING_LEVEL",
+  "LIQUIDITY_FVG",
+  "NY_OPENING_RANGE",
+  "VWAP_REVERSION",
+  "ASIAN_LONDON_BREAKOUT",
 ];
+
+// Net negative across the sample: still installed so saved configs keep loading, but the
+// defaults never enable them and the UI marks them retired with the measured result.
+export const RETIRED_STRATEGIES: GoldStrategyId[] = [
+  "DONCHIAN_BREAKOUT",
+  "PIVOT_LEVEL_FADE",
+  "VOLUME_CLIMAX",
+  "ICT_OTE_KILLZONE",
+  "SUPERTREND_FLIP",
+  "RSI_DIVERGENCE",
+  "EMA_CROSS_200",
+];
+
+// One rule survived but only on a single timeframe: off by default, not retired.
+export const WATCHLIST_STRATEGIES: GoldStrategyId[] = ["MACD_IMPULSE"];
+
+export const STRATEGY_VERDICT_NOTE: Partial<Record<GoldStrategyId, string>> = {
+  DONCHIAN_BREAKOUT: "-33R over 354 trades",
+  PIVOT_LEVEL_FADE: "-36R over 290 trades",
+  VOLUME_CLIMAX: "-1R: only worked on 15m, lost on 5m and 1h",
+  ICT_OTE_KILLZONE: "-4R: lost 12R on the 1h chart",
+  SUPERTREND_FLIP: "-3R: gave back every 5m gain on 15m and 1h",
+  RSI_DIVERGENCE: "-3R, flat to negative on all three timeframes",
+  EMA_CROSS_200: "barely fired: 90 trades in 31k bars, net -4R",
+  MACD_IMPULSE: "watchlist: -14R on 5m/15m, +22R on 1h",
+};
 
 export function getEffectiveStrategiesForTimeframe(
   config: {

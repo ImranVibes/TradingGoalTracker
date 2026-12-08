@@ -51,7 +51,7 @@ import type {
   CTraderPosition,
   GoldCandle,
 } from "@/lib/ctrader";
-import { ALL_GOLD_STRATEGIES, RECOMMENDED_SWING_STRATEGIES } from "@/lib/goldConstants";
+import { ALL_GOLD_STRATEGIES, RECOMMENDED_SWING_STRATEGIES, RETIRED_STRATEGIES, STRATEGY_VERDICT_NOTE } from "@/lib/goldConstants";
 import type {
   BotExecutionMode,
   GoldAuditEntry,
@@ -2098,11 +2098,23 @@ export default function GoldTradingPortalPage() {
                           <div className="flex-1 min-w-0">
                             <div className="flex items-center justify-between gap-2">
                               <span className="text-xs font-semibold text-white">{st.name}</span>
-                              <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 shrink-0">
-                                {st.category}
+                              <span className="flex items-center gap-1 shrink-0">
+                                {RETIRED_STRATEGIES.includes(st.id) && (
+                                  <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                                    Retired
+                                  </span>
+                                )}
+                                <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-amber-300">
+                                  {st.category}
+                                </span>
                               </span>
                             </div>
                             <div className="text-[11px] text-slate-400">{st.desc}</div>
+                            {STRATEGY_VERDICT_NOTE[st.id] && (
+                              <div className="text-[10px] text-rose-300/80">
+                                Backtest: {STRATEGY_VERDICT_NOTE[st.id]}
+                              </div>
+                            )}
                             <div className="flex flex-wrap items-center gap-1 mt-1.5">
                               {tfChoices.map((tf) => {
                                 const listForTf =
