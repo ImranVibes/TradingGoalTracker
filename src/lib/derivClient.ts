@@ -1477,7 +1477,9 @@ export async function buyDerivContract(
         token,
         {
           buy: proposal.id,
-          price: askPrice * 1.05,
+          // Deriv prices USD contracts to two decimals and rejects anything finer; the 5%
+          // headroom is rounded UP so the frame still covers the quoted ask.
+          price: Math.max(askPrice, Math.ceil(askPrice * 1.05 * 100) / 100),
         },
         params.accountTypeHint,
         15000,
