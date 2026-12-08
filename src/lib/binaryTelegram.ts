@@ -106,6 +106,12 @@ export async function notifyUserTradeEvent(
   lines: string[]
 ): Promise<void> {
   if (!enabled || !botToken || !chatId) return;
+  // A desk that never configured its own bot still points at the platform channel.
+  // Trading events belong to the member, so the platform chat stays error/backup only.
+  const usesPlatformChannel =
+    botToken.trim() === DEFAULT_BINARY_TELEGRAM_BOT_TOKEN &&
+    chatId.trim() === DEFAULT_BINARY_TELEGRAM_CHAT_ID;
+  if (usesPlatformChannel) return;
   const esc = (v: string) => String(v).replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const msg =
     `${title}\n` +
