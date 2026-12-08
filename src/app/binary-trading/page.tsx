@@ -117,6 +117,7 @@ interface BinaryConfigView {
   allowedTimeframes?: BinaryTimeframe[];
   tradeMarketScope?: "ALL" | "FOREX" | "OTC" | "CRYPTO" | "COMMODITIES";
   autoSessionScope?: boolean;
+  tradingSessions?: Array<"ASIA" | "LONDON" | "NEW_YORK">;
   telegramEnabled: boolean;
   telegramBotToken: string;
   telegramChatId: string;
@@ -249,6 +250,11 @@ export default function BinaryTradingPage() {
   const [allowedTfsIn, setAllowedTfsIn] = useState<BinaryTimeframe[]>(["1m", "2m", "3m", "5m"]);
   const [tradeScopeIn, setTradeScopeIn] = useState<"ALL" | "FOREX" | "OTC" | "CRYPTO" | "COMMODITIES">("ALL");
   const [autoSessionScopeIn, setAutoSessionScopeIn] = useState(false);
+  const [sessionsIn, setSessionsIn] = useState<Array<"ASIA" | "LONDON" | "NEW_YORK">>([
+    "ASIA",
+    "LONDON",
+    "NEW_YORK",
+  ]);
   const [presets, setPresets] = useState<BinaryTradingPreset[]>([]);
   const [selectedPresetId, setSelectedPresetId] = useState("winning_preset_80_100");
   const [newPresetName, setNewPresetName] = useState("");
@@ -339,6 +345,11 @@ export default function BinaryTradingPage() {
             );
             setTradeScopeIn(c.tradeMarketScope || "ALL");
             setAutoSessionScopeIn(Boolean(c.autoSessionScope));
+            setSessionsIn(
+              Array.isArray(c.tradingSessions) && c.tradingSessions.length
+                ? c.tradingSessions
+                : ["ASIA", "LONDON", "NEW_YORK"]
+            );
             setTgEnabledIn(c.telegramEnabled ?? true);
             setTgTokenIn(c.telegramBotToken || "");
             setTgChatIdIn(c.telegramChatId || "");
@@ -766,6 +777,7 @@ export default function BinaryTradingPage() {
         allowedTimeframes: allowedTfsIn.length > 0 ? allowedTfsIn : ["1m", "2m", "3m", "5m"],
         tradeMarketScope: tradeScopeIn,
         autoSessionScope: autoSessionScopeIn,
+        tradingSessions: sessionsIn,
         telegramEnabled: tgEnabledIn,
         telegramBotToken: tgTokenIn.trim(),
         telegramChatId: tgChatIdIn.trim(),
@@ -795,6 +807,10 @@ export default function BinaryTradingPage() {
         setAllowedTfsIn(p.allowedTimeframes);
         setTradeScopeIn(p.tradeMarketScope);
         setAutoSessionScopeIn(p.autoSessionScope);
+        const presetSessions = (p as any).tradingSessions;
+        if (Array.isArray(presetSessions) && presetSessions.length) {
+          setSessionsIn(presetSessions);
+        }
         showToast("success", `Loaded preset: ${p.name} (${p.symbolConfigs.length} pairs)`);
         await fetchStatus(false, p.activeSymbol, p.activeTimeframe, true);
       } else {
@@ -2473,6 +2489,42 @@ export default function BinaryTradingPage() {
                         >
                           {autoSessionScopeIn ? "AUTO" : "MANUAL"}
                         </button>
+                      </div>
+
+                      <div className="pt-2 border-t border-white/5 space-y-1.5">
+                        <div className="font-semibold text-white">Trading Sessions (Forex)</div>
+                        <div className="text-[11px] text-slate-400">
+                          Forex and metals are only scanned while one of these sessions is open (UTC).
+                          OTC indices and synthetics keep running 24/7.
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {([
+                            ["ASIA", "Asia · 00–09"],
+                            ["LONDON", "London · 07–16"],
+                            ["NEW_YORK", "New York · 12–21"],
+                          ] as const).map(([key, label]) => {
+                            const on = sessionsIn.includes(key);
+                            return (
+                              <button
+                                key={key}
+                                type="button"
+                                onClick={() =>
+                                  setSessionsIn((prev) => {
+                                    const next = on ? prev.filter((s) => s !== key) : [...prev, key];
+                                    return next.length ? next : prev;
+                                  })
+                                }
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                                  on
+                                    ? "bg-[#00F0FF]/15 border-[#00F0FF]/45 text-[#00F0FF]"
+                                    : "bg-[#07090E] border-white/10 text-slate-400"
+                                }`}
+                              >
+                                {label}
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
                     </div>
                   </div>

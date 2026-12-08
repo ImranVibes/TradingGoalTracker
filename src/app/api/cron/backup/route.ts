@@ -19,7 +19,9 @@ async function handle(req: NextRequest) {
       const gate = await requireAdmin(req);
       if (!gate.ok) return gate.response;
     }
-    const result = await runDailyBackup("cron");
+    const raw = (req.nextUrl.searchParams.get("mode") || "auto").toLowerCase();
+    const mode = raw === "full" || raw === "delta" ? raw : undefined;
+    const result = await runDailyBackup("cron", mode);
     return NextResponse.json({ ...result, last: await getLastBackup() }, { status: result.ok ? 200 : 502 });
   } catch (err: any) {
     return NextResponse.json(

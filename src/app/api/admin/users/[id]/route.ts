@@ -12,10 +12,18 @@ const UpdateUserSchema = z
     email: z.string().max(160).optional(),
     password: z.string().min(6).max(128).optional(),
     role: z.enum(["ADMIN", "USER"]).optional(),
-    status: z.enum(["ACTIVE", "SUSPENDED"]).optional(),
+    status: z.enum(["ACTIVE", "SUSPENDED", "PENDING"]).optional(),
     botAccess: z.boolean().optional(),
     referredBy: z.string().max(32).optional(),
     notes: z.string().max(500).optional(),
+    limits: z
+      .object({
+        maxStakeUsd: z.number().min(0.35).max(5000).optional(),
+        maxDailyLossUsd: z.number().min(1).max(50000).optional(),
+        maxMartingaleSteps: z.number().min(1).max(5).optional(),
+        maxOpenTrades: z.number().min(1).max(15).optional(),
+      })
+      .optional(),
   })
   .strict();
 

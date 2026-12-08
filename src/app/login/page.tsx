@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef, Suspense } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   Lock,
@@ -10,6 +11,7 @@ import {
   EyeOff,
   ArrowRight,
   User,
+  UserPlus,
 } from "lucide-react";
 import { Robot3D } from "@/components/binary/Robot3D";
 
@@ -233,10 +235,13 @@ function LoginFormContent() {
         )}
 
         <div className="pt-3 border-t border-slate-800/80 flex items-center justify-between text-[11px]">
-          <span className="text-slate-500 flex items-center gap-1">
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-            Access is invite-only
-          </span>
+          <Link
+            href="/register"
+            className="text-sky-400 hover:text-sky-300 font-semibold flex items-center gap-1"
+          >
+            <UserPlus className="w-3.5 h-3.5" />
+            Create an account
+          </Link>
           <span
             className={`font-mono font-semibold ${
               remainingAttempts <= 1

@@ -6,7 +6,40 @@ const USERS_KEY = "app_users_v1";
 const AUDIT_KEY = "platform_audit_v1";
 
 export type UserRole = "ADMIN" | "USER";
-export type UserStatus = "ACTIVE" | "SUSPENDED";
+export type UserStatus = "ACTIVE" | "SUSPENDED" | "PENDING";
+
+/**
+ * Hard ceilings an administrator sets per member. The bot config is clamped to these on
+ * every save and again at order time, so a crafted config request cannot exceed them.
+ */
+export interface UserRiskLimits {
+  maxStakeUsd: number;
+  maxDailyLossUsd: number;
+  maxMartingaleSteps: number;
+  maxOpenTrades: number;
+}
+
+export const DEFAULT_USER_LIMITS: UserRiskLimits = {
+  maxStakeUsd: 25,
+  maxDailyLossUsd: 100,
+  maxMartingaleSteps: 3,
+  maxOpenTrades: 5,
+};
+
+export function normalizeRiskLimits(raw: any): UserRiskLimits {
+  const n = (v: any, fallback: number, min: number, max: number) => {
+    const num = Number(v);
+    return Number.isFinite(num) ? Math.min(Math.max(num, min), max) : fallback;
+  };
+  return {
+    maxStakeUsd: n(raw?.maxStakeUsd, DEFAULT_USER_LIMITS.maxStakeUsd, 0.35, 5000),
+    maxDailyLossUsd: n(raw?.maxDailyLossUsd, DEFAULT_USER_LIMITS.maxDailyLossUsd, 1, 50000),
+    maxMartingaleSteps: Math.round(
+      n(raw?.maxMartingaleSteps, DEFAULT_USER_LIMITS.maxMartingaleSteps, 1, 5)
+    ),
+    maxOpenTrades: Math.round(n(raw?.maxOpenTrades, DEFAULT_USER_LIMITS.maxOpenTrades, 1, 15)),
+  };
+}
 
 export interface AppUser {
   id: string;
@@ -25,6 +58,11 @@ export interface AppUser {
   referralCode: string;
   /** Referral code of the person who brought this user in. */
   referredBy: string;
+  /** Server-enforced ceilings for this member's bot. */
+  limits: UserRiskLimits;
+  /** Set when a self-registration was approved or rejected. */
+  reviewedAt: string | null;
+  reviewedBy: string;
   notes: string;
   createdAt: string;
   updatedAt: string;
@@ -51,6 +89,7 @@ export interface UserInput {
   status?: UserStatus;
   botAccess?: boolean;
   referredBy?: string;
+  limits?: Partial<UserRiskLimits>;
   notes?: string;
 }
 
@@ -63,6 +102,7 @@ export interface UserPatch {
   status?: UserStatus;
   botAccess?: boolean;
   referredBy?: string;
+  limits?: Partial<UserRiskLimits>;
   notes?: string;
 }
 
@@ -141,7 +181,12 @@ function normalize(raw: any): AppUser {
     email: String(raw?.email || ""),
     name: String(raw?.name || raw?.username || "User"),
     role: raw?.role === "ADMIN" ? "ADMIN" : "USER",
-    status: raw?.status === "SUSPENDED" ? "SUSPENDED" : "ACTIVE",
+    status:
+      raw?.status === "SUSPENDED"
+        ? "SUSPENDED"
+        : raw?.status === "PENDING"
+        ? "PENDING"
+        : "ACTIVE",
     botAccess: raw?.botAccess !== false,
     tenantId: String(raw?.tenantId || "").trim() || DEFAULT_TENANT,
     passwordSalt: String(raw?.passwordSalt || ""),
@@ -149,6 +194,9 @@ function normalize(raw: any): AppUser {
     sessionVersion: Number.isFinite(Number(raw?.sessionVersion)) ? Number(raw.sessionVersion) : 1,
     referralCode: String(raw?.referralCode || makeReferralCode()),
     referredBy: String(raw?.referredBy || ""),
+    limits: normalizeRiskLimits(raw?.limits),
+    reviewedAt: raw?.reviewedAt || null,
+    reviewedBy: String(raw?.reviewedBy || ""),
     notes: String(raw?.notes || ""),
     createdAt: raw?.createdAt || now,
     updatedAt: raw?.updatedAt || now,
@@ -199,7 +247,8 @@ function buildUser(input: UserInput, existing: AppUser[]): AppUser {
     email,
     name: (input.name || username).trim().slice(0, 80),
     role: input.role === "ADMIN" ? "ADMIN" : "USER",
-    status: input.status === "SUSPENDED" ? "SUSPENDED" : "ACTIVE",
+    status:
+      input.status === "SUSPENDED" ? "SUSPENDED" : input.status === "PENDING" ? "PENDING" : "ACTIVE",
     botAccess: input.botAccess !== false,
     // Each account gets a private binary workspace. The bootstrap admin keeps the
     // legacy "default" workspace so the historical demo account and trade log survive.
@@ -209,6 +258,9 @@ function buildUser(input: UserInput, existing: AppUser[]): AppUser {
     sessionVersion: 1,
     referralCode: makeReferralCode(),
     referredBy: (input.referredBy || "").trim().toUpperCase(),
+    limits: normalizeRiskLimits(input.limits),
+    reviewedAt: null,
+    reviewedBy: "",
     notes: (input.notes || "").slice(0, 500),
     createdAt: now,
     updatedAt: now,
@@ -238,6 +290,9 @@ function createBootstrapAdmin(existing: AppUser[]): AppUser {
     sessionVersion: 1,
     referralCode: code,
     referredBy: "",
+    limits: { ...DEFAULT_USER_LIMITS },
+    reviewedAt: now,
+    reviewedBy: "bootstrap",
     notes: "Bootstrap administrator",
     createdAt: now,
     updatedAt: now,
@@ -353,10 +408,20 @@ export async function updateUser(
         const admins = users.filter((u) => u.role === "ADMIN" && u.id !== id && u.status === "ACTIVE");
         if (admins.length === 0) return { ok: false, error: "Cannot suspend the last remaining admin." };
       }
-      next.status = patch.status === "SUSPENDED" ? "SUSPENDED" : "ACTIVE";
+      next.status =
+        patch.status === "SUSPENDED"
+          ? "SUSPENDED"
+          : patch.status === "PENDING"
+          ? "PENDING"
+          : "ACTIVE";
+      if (patch.status !== "PENDING") {
+        next.reviewedAt = next.reviewedAt || nowIso();
+        next.reviewedBy = next.reviewedBy || "admin";
+      }
     }
     if (patch.botAccess !== undefined) next.botAccess = Boolean(patch.botAccess);
     if (patch.referredBy !== undefined) next.referredBy = patch.referredBy.trim().toUpperCase().slice(0, 32);
+    if (patch.limits !== undefined) next.limits = normalizeRiskLimits({ ...next.limits, ...patch.limits });
     if (patch.notes !== undefined) next.notes = patch.notes.slice(0, 500);
 
     if (patch.password !== undefined) {
@@ -433,6 +498,13 @@ export async function authenticateUser(identifier: string, password: string): Pr
     }
     if (user.status === "SUSPENDED") {
       return { ok: false, error: "This account has been suspended. Contact the administrator." };
+    }
+    if (user.status === "PENDING") {
+      return {
+        ok: false,
+        error:
+          "Your account is waiting for administrator approval. You can sign in as soon as it is approved.",
+      };
     }
 
     if (!verifyPassword(password, user.passwordSalt, user.passwordHash)) {
@@ -512,6 +584,20 @@ export function validUsername(username: string): boolean {
 
 export function generateUsername(name: string): string {
   return slugUsername(name);
+}
+
+export async function findUserByReferralCode(code: string): Promise<AppUser | null> {
+  const key = (code || "").trim().toUpperCase();
+  if (!key) return null;
+  const users = await readUsers();
+  return users.find((u) => u.referralCode.toUpperCase() === key) || null;
+}
+
+/** The owner of a binary workspace, whose limits every config save is clamped to. */
+export async function getRiskLimitsForTenant(tenantId: string): Promise<UserRiskLimits> {
+  const users = await readUsers();
+  const owner = users.find((u) => u.tenantId === tenantId);
+  return owner ? normalizeRiskLimits(owner.limits) : { ...DEFAULT_USER_LIMITS };
 }
 
 /** Tenants that should be scanned by the background bot worker. */

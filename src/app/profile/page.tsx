@@ -15,6 +15,8 @@ import {
   User,
   Users,
   Wallet,
+  Download,
+  TrendingUp,
 } from "lucide-react";
 
 interface ProfileUser {
@@ -30,6 +32,21 @@ interface ProfileUser {
   createdAt: string;
   lastLoginAt: string | null;
   loginCount: number;
+}
+
+interface EquityPoint {
+  t: number;
+  equity: number;
+  pnl: number;
+  symbol: string;
+  result: string;
+}
+
+interface EquityData {
+  startingEquity: number;
+  balance: number;
+  trades: number;
+  points: EquityPoint[];
 }
 
 interface ProfileData {
@@ -72,6 +89,7 @@ export default function ProfilePage() {
   const [savingPassword, setSavingPassword] = useState(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [equity, setEquity] = useState<EquityData | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -83,6 +101,9 @@ export default function ProfilePage() {
       setName(json.user.name);
       setUsername(json.user.username);
       setEmail(json.user.email);
+      const eqRes = await fetch("/api/profile/equity", { cache: "no-store" });
+      const eqJson = await eqRes.json().catch(() => null);
+      if (eqJson?.success) setEquity(eqJson);
     } catch (err: any) {
       setError(err?.message || "Failed to load profile");
     } finally {
@@ -258,6 +279,70 @@ export default function ProfilePage() {
           </div>
         </div>
 
+        <div className="rounded-2xl border border-slate-800 bg-[#0f172a] p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <h2 className="text-sm font-bold text-white flex items-center gap-2">
+              <TrendingUp className="w-4 h-4 text-emerald-400" />
+              Equity curve
+            </h2>
+            <a
+              href="/api/profile/export"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#090d16] px-2.5 py-1.5 text-[11px] font-semibold text-slate-300 hover:text-white"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Export CSV
+            </a>
+          </div>
+          {!equity ? (
+            <div className="h-32 flex items-center justify-center text-xs text-slate-500">
+              <Loader2 className="w-3.5 h-3.5 animate-spin mr-2" /> Loading curve…
+            </div>
+          ) : equity.points.length < 2 ? (
+            <div className="h-32 flex items-center justify-center text-xs text-slate-500">
+              No settled trades yet — the curve appears after your first result.
+            </div>
+          ) : (
+            (() => {
+              const pts = equity.points;
+              const values = pts.map((p) => p.equity);
+              const min = Math.min(...values);
+              const max = Math.max(...values);
+              const span = max - min || 1;
+              const W = 600;
+              const H = 140;
+              const x = (i: number) => (i / (pts.length - 1)) * W;
+              const y = (v: number) => H - ((v - min) / span) * (H - 12) - 6;
+              const line = pts.map((p, i) => `${x(i).toFixed(1)},${y(p.equity).toFixed(1)}`).join(" ");
+              const area = `0,${H} ${line} ${W},${H}`;
+              const rising = values[values.length - 1] >= values[0];
+              const stroke = rising ? "#10B981" : "#F43F5E";
+              return (
+                <>
+                  <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-36" preserveAspectRatio="none">
+                    <polygon points={area} fill={stroke} opacity={0.12} />
+                    <polyline
+                      points={line}
+                      fill="none"
+                      stroke={stroke}
+                      strokeWidth={2}
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                      vectorEffect="non-scaling-stroke"
+                    />
+                  </svg>
+                  <div className="flex justify-between text-[10px] text-slate-500 mt-1 font-mono">
+                    <span>start {money(equity.startingEquity)}</span>
+                    <span>{equity.trades} settled</span>
+                    <span className={rising ? "text-emerald-400" : "text-rose-400"}>
+                      now {money(equity.balance)}
+                    </span>
+                  </div>
+                </>
+              );
+            })()
+          )}
+        </div>
+
         <div className="grid lg:grid-cols-2 gap-4">
           <form onSubmit={saveProfile} className="rounded-2xl border border-slate-800 bg-[#0f172a] p-5 space-y-3">
             <h2 className="text-sm font-bold text-white flex items-center gap-2">
@@ -403,6 +488,28 @@ export default function ProfilePage() {
                 {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
               </button>
             </div>
+            <div className="flex items-center gap-2 rounded-lg border border-slate-700 bg-[#090d16] px-3 py-2">
+              <span className="text-[11px] uppercase tracking-wider text-slate-500">Invite link</span>
+              <span className="font-mono text-[11px] text-slate-300 truncate max-w-[220px]">
+                https://binary.vibetools.digital/register?ref={referrals.code}
+              </span>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(
+                      `https://binary.vibetools.digital/register?ref=${referrals.code}`
+                    );
+                    setCopied(true);
+                    setTimeout(() => setCopied(false), 1800);
+                  } catch {}
+                }}
+                className="p-1 text-slate-400 hover:text-white"
+                title="Copy invite link"
+              >
+                {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+              </button>
+            </div>
             <div className="text-xs text-slate-400">
               Referred users: <span className="text-white font-semibold">{referrals.count}</span>
             </div>
@@ -412,8 +519,8 @@ export default function ProfilePage() {
             </div>
           </div>
           <p className="text-[10px] text-slate-500 mt-2">
-            Accounts created under the administrator&apos;s referral get bot access. Your code lets the
-            admin attribute new members to you.
+            Anyone with your invite link can register, but the administrator still approves every
+            account before the bot unlocks.
           </p>
         </div>
       </div>

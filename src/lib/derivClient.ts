@@ -124,6 +124,33 @@ export function isStructurallyNonBinarySymbol(symbol: string): boolean {
   return false;
 }
 
+export type DerivMarketClass = "forex" | "commodities" | "crypto" | "indices" | "synthetics";
+
+/**
+ * One classification used by scoping, session gating and stake floors. Deriv encodes
+ * the market in the symbol prefix; world indices (WLD*, R_*) are OTC indices, not
+ * commodities, and mis-bucketing them put them on the wrong side of the forex filter.
+ */
+export function classifyDerivSymbol(symbol: string): DerivMarketClass {
+  const s = (symbol || "").trim();
+  if (/^frx/i.test(s)) {
+    return /^frx(XAU|XAG|XPT|XPD|BRO|WTI|XNG|OIL|COPPER)/i.test(s) ? "commodities" : "forex";
+  }
+  if (/^cry/i.test(s)) return "crypto";
+  if (/^(WLD|R_|JD|stpRNG|RB|BOOM|CRASH)/i.test(s)) return "indices";
+  return "synthetics";
+}
+
+/**
+ * Deriv rejects orders under a per-market floor: forex and metals book at $0.50,
+ * indices/synthetics at $0.35. Sending the global $0.35 minimum to a forex market
+ * is what produced "stake is below the minimum" rejections mid-cycle.
+ */
+export function getMinStakeUsdForSymbol(symbol: string): number {
+  const market = classifyDerivSymbol(symbol);
+  return market === "forex" || market === "commodities" ? 0.5 : 0.35;
+}
+
 // Serialize OTP-authenticated Deriv orders across all Next.js route chunks via globalThis
 const dg = globalThis as unknown as { __derivOrderQueue?: Promise<void> };
 async function withDerivOrderLock<T>(fn: () => Promise<T>): Promise<T> {
@@ -1434,7 +1461,7 @@ export async function buyDerivContract(
     Math.max(requestedDuration, cachedMinDuration, support.minMinutes),
     Math.max(support.minMinutes, support.maxMinutes)
   );
-  const amount = Math.max(0.35, Number(params.stakeUsd.toFixed(2)));
+  const amount = Math.max(getMinStakeUsdForSymbol(params.symbol), Number(params.stakeUsd.toFixed(2)));
   const safeAppId = sanitizeAppId(appId);
   const poolKey = `${safeAppId}:${params.accountTypeHint || "default"}:${token.slice(-10)}`;
 

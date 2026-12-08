@@ -1,6 +1,6 @@
 import { getSettingValue, setSettingValue } from "./db";
 import { DEFAULT_TENANT, currentBinaryTenant, runWithBinaryTenant, tenantKey } from "./tenant";
-import { listActiveBotTenants } from "./users";
+import { getRiskLimitsForTenant, listActiveBotTenants } from "./users";
 import {
   buyDerivContract,
   DEFAULT_DERIV_APP_ID,
@@ -9,8 +9,10 @@ import {
   fetchDerivActiveSymbols,
   fetchDerivCandles,
   fetchDerivContractStatus,
+  classifyDerivSymbol,
   getCachedDerivRiseFallSupport,
   getDerivRiseFallSupport,
+  getMinStakeUsdForSymbol,
   getLastDerivLatencyMs,
   isDerivSocketClosedError,
   isStructurallyNonBinarySymbol,
@@ -39,6 +41,7 @@ import {
   DEFAULT_BINARY_TELEGRAM_BOT_TOKEN,
   DEFAULT_BINARY_TELEGRAM_CHAT_ID,
   notifyBinaryError,
+  notifyUserTradeEvent,
 } from "./binaryTelegram";
 import {
   analyzeLossMartingaleRecovery,
@@ -57,6 +60,44 @@ import {
 
 export const BINARY_CONFIG_KEY = "binary_bot_config_v2";
 export const BINARY_STATE_KEY = "binary_engine_state_v2";
+
+export type TradingSessionName = "ASIA" | "LONDON" | "NEW_YORK";
+
+export const TRADING_SESSIONS: Record<
+  TradingSessionName,
+  { label: string; startHourUtc: number; endHourUtc: number }
+> = {
+  ASIA: { label: "Asia · 00:00–09:00 UTC", startHourUtc: 0, endHourUtc: 9 },
+  LONDON: { label: "London · 07:00–16:00 UTC", startHourUtc: 7, endHourUtc: 16 },
+  NEW_YORK: { label: "New York · 12:00–21:00 UTC", startHourUtc: 12, endHourUtc: 21 },
+};
+
+export function normalizeTradingSessions(raw: any): TradingSessionName[] {
+  const all: TradingSessionName[] = ["ASIA", "LONDON", "NEW_YORK"];
+  if (!Array.isArray(raw)) return all;
+  const picked = raw.filter((v): v is TradingSessionName => all.includes(v));
+  return picked.length ? Array.from(new Set(picked)) : all;
+}
+
+export function activeTradingSessions(nowDate = new Date()): TradingSessionName[] {
+  const hour = nowDate.getUTCHours() + nowDate.getUTCMinutes() / 60;
+  return (Object.keys(TRADING_SESSIONS) as TradingSessionName[]).filter((name) => {
+    const { startHourUtc, endHourUtc } = TRADING_SESSIONS[name];
+    return startHourUtc <= endHourUtc
+      ? hour >= startHourUtc && hour < endHourUtc
+      : hour >= startHourUtc || hour < endHourUtc;
+  });
+}
+
+/** Forex is only traded while at least one of the member's chosen sessions is open. */
+export function isForexSessionOpen(
+  config: Pick<BinaryBotConfig, "tradingSessions">,
+  nowDate = new Date()
+): boolean {
+  const chosen = normalizeTradingSessions(config.tradingSessions);
+  const active = activeTradingSessions(nowDate);
+  return chosen.some((s) => active.includes(s));
+}
 
 export interface SymbolBinaryConfig {
   symbol: string;
@@ -127,6 +168,8 @@ export interface BinaryBotConfig {
   allowedTimeframes: BinaryTimeframe[];
   tradeMarketScope: "ALL" | "FOREX" | "OTC" | "CRYPTO" | "COMMODITIES";
   autoSessionScope: boolean;
+  /** Forex liquidity windows the scanner may trade inside (UTC). */
+  tradingSessions: TradingSessionName[];
 
   // Telegram Error Notifications
   telegramEnabled: boolean;
@@ -284,6 +327,7 @@ export const DEFAULT_BINARY_CONFIG: BinaryBotConfig = {
   allowedTimeframes: ["1m", "2m", "3m", "5m"],
   tradeMarketScope: "ALL",
   autoSessionScope: false,
+  tradingSessions: ["ASIA", "LONDON", "NEW_YORK"],
 
   telegramEnabled: true,
   telegramBotToken: DEFAULT_BINARY_TELEGRAM_BOT_TOKEN,
@@ -347,6 +391,7 @@ export async function getBinaryBotConfig(): Promise<BinaryBotConfig> {
         : DEFAULT_BINARY_CONFIG.allowedTimeframes,
     tradeMarketScope: saved?.tradeMarketScope || "ALL",
     autoSessionScope: Boolean(saved?.autoSessionScope),
+    tradingSessions: normalizeTradingSessions(saved?.tradingSessions),
     martingaleMinConfidence: Math.min(
       Math.max(Number(saved?.martingaleMinConfidence ?? 86) || 86, 50),
       98
@@ -392,8 +437,18 @@ export async function saveBinaryBotConfig(patch: Partial<BinaryBotConfig>): Prom
         : current.allowedTimeframes,
     tradeMarketScope: patch.tradeMarketScope ?? current.tradeMarketScope ?? "ALL",
     autoSessionScope: patch.autoSessionScope ?? current.autoSessionScope ?? false,
+    tradingSessions: normalizeTradingSessions(patch.tradingSessions ?? current.tradingSessions),
     symbolConfigs: (patch.symbolConfigs ?? current.symbolConfigs).slice(0, 150),
   };
+
+  // Administrator ceilings win over whatever the client sent. These are re-checked at
+  // order time too, so a stale config saved before a limit was lowered still obeys it.
+  const limits = await getRiskLimitsForTenant(currentBinaryTenant());
+  merged.stakeUsd = Math.min(merged.stakeUsd, limits.maxStakeUsd);
+  merged.maxSingleStakeUsd = Math.min(merged.maxSingleStakeUsd, limits.maxStakeUsd);
+  merged.martingaleMaxSteps = Math.min(merged.martingaleMaxSteps, limits.maxMartingaleSteps);
+  merged.maxConcurrentTrades = Math.min(merged.maxConcurrentTrades, limits.maxOpenTrades);
+  merged.dailyStopLossValue = Math.min(merged.dailyStopLossValue, limits.maxDailyLossUsd);
 
   await setSettingValue(tenantKey(BINARY_CONFIG_KEY), merged);
   // Re-engaging the bot is an explicit override of any risk pause.
@@ -557,6 +612,36 @@ function appendSettledLogOnce(
   );
 }
 
+/** Member-facing settlement alert. The platform channel stays for errors and backups. */
+function notifySettlement(
+  config: BinaryBotConfig,
+  profile: string,
+  t: {
+    direction: string;
+    symbol: string;
+    result: string;
+    netPnlUsd: number;
+    strategy?: string;
+    timeframe?: string;
+    stakeUsd?: number;
+    contractId?: string | number;
+  }
+) {
+  const icon = t.result === "WIN" ? "✅" : t.result === "LOSS" ? "🔻" : "➖";
+  void notifyUserTradeEvent(
+    config.telegramBotToken,
+    config.telegramChatId,
+    config.telegramEnabled,
+    `${icon} <b>Trade settled · ${t.result}</b>`,
+    [
+      `${profile} · ${t.direction} ${t.symbol}${t.timeframe ? ` (${t.timeframe})` : ""}`,
+      `Stake $${Number(t.stakeUsd || 0).toFixed(2)} → P&L ${t.netPnlUsd >= 0 ? "+" : ""}$${t.netPnlUsd.toFixed(2)}`,
+      t.strategy ? `Strategy: ${t.strategy}` : "",
+      t.contractId ? `#${t.contractId}` : "",
+    ].filter(Boolean)
+  );
+}
+
 function getActiveDerivToken(config: BinaryBotConfig): string {
   if (config.accountMode === "DERIV_DEMO") return config.derivDemoToken;
   if (config.accountMode === "DERIV_REAL") return config.derivRealToken;
@@ -618,7 +703,15 @@ export async function executeBinaryTradeNow(params: {
   const localAcc = await getLocalBinaryDemoAccount();
 
   const bankroll = getEffectiveBankroll(config, localAcc.balance);
-  const stakeUsd = Math.max(0.35, params.stakeUsd ?? config.stakeUsd);
+  const limits = await getRiskLimitsForTenant(currentBinaryTenant());
+  // Deriv's booking floor differs per market, and the administrator's stake ceiling is
+  // applied here too so a manual order cannot bypass the saved limit.
+  const marketFloor = getMinStakeUsdForSymbol(params.symbol);
+  const requested = Number(params.stakeUsd ?? config.stakeUsd);
+  const stakeUsd = Math.min(
+    Math.max(marketFloor, Number.isFinite(requested) ? requested : marketFloor),
+    Math.max(marketFloor, limits.maxStakeUsd)
+  );
   const durationMinutes = Math.min(Math.max(Math.round(params.durationMinutes), 1), 300);
 
   if (config.accountMode === "DERIV_DEMO" || config.accountMode === "DERIV_REAL") {
@@ -775,6 +868,18 @@ export async function executeBinaryTradeNow(params: {
         "TRADE",
         `[${config.accountMode}] ${params.isAuto ? "AI AUTO " : ""}${params.direction} ${params.symbol} (${params.timeframe || "1m"}) • $${res.buy.buyPrice.toFixed(2)} • ${actualDuration}m • #${res.buy.contractId}`
       );
+      void notifyUserTradeEvent(
+        config.telegramBotToken,
+        config.telegramChatId,
+        config.telegramEnabled,
+        `📈 <b>${params.isAuto ? "AI " : ""}Trade opened</b>`,
+        [
+          `${config.accountMode} · ${params.direction} ${params.symbol} (${params.timeframe || "1m"}) → ${actualDuration}m`,
+          `Stake $${res.buy.buyPrice.toFixed(2)} · payout ${payoutPct.toFixed(1)}%`,
+          `Confidence ${params.confidence}% · ${params.strategy}`,
+          `Entry ${contract.entrySpot} · #${res.buy.contractId}`,
+        ]
+      );
       await saveBinaryEngineState(state);
       return { ok: true, contract };
     } catch (err: any) {
@@ -914,6 +1019,18 @@ export async function executeBinaryTradeNow(params: {
     "TRADE",
     `[LOCAL] ${params.isAuto ? "AI AUTO " : ""}${params.direction} ${params.symbol} (${params.timeframe || "1m"}) • $${opened.contract.stakeUsd.toFixed(2)} @ ${spot} • ${durationMinutes}m`
   );
+  void notifyUserTradeEvent(
+    config.telegramBotToken,
+    config.telegramChatId,
+    config.telegramEnabled,
+    `📈 <b>${params.isAuto ? "AI " : ""}Trade opened</b>`,
+    [
+      `LOCAL · ${params.direction} ${params.symbol} (${params.timeframe || "1m"}) → ${durationMinutes}m`,
+      `Stake $${opened.contract.stakeUsd.toFixed(2)} · payout ${opened.contract.payoutPct}%`,
+      `Confidence ${params.confidence}% · ${params.strategy}`,
+      `Entry ${spot}`,
+    ]
+  );
   await saveBinaryEngineState(state);
   return { ok: true, contract: opened.contract };
 }
@@ -1041,13 +1158,11 @@ export function matchesTradeMarketScope(
   scope: BinaryBotConfig["tradeMarketScope"] = "ALL"
 ): boolean {
   if (!scope || scope === "ALL") return true;
-  const isCommodity = /^frx(XAU|XAG|BRO|WTI)/i.test(symbol) || /^WLD/i.test(symbol);
-  const isForex = /^frx/i.test(symbol) && !isCommodity;
-  const isCrypto = /^cry/i.test(symbol);
-  if (scope === "FOREX") return isForex;
-  if (scope === "COMMODITIES") return isCommodity;
-  if (scope === "CRYPTO") return isCrypto;
-  if (scope === "OTC") return !isForex && !isCommodity && !isCrypto;
+  const market = classifyDerivSymbol(symbol);
+  if (scope === "FOREX") return market === "forex";
+  if (scope === "COMMODITIES") return market === "commodities";
+  if (scope === "CRYPTO") return market === "crypto";
+  if (scope === "OTC") return market === "indices" || market === "synthetics";
   return true;
 }
 
@@ -1164,6 +1279,7 @@ export async function settleExpiredContractsIfNeeded(): Promise<void> {
   );
 
   let changed = false;
+
   if (hasExpiredLocal) {
     const settled = settleLocalBinaryContracts(localAcc, latestPriceBySymbol);
     for (const t of settled) {
@@ -1174,6 +1290,7 @@ export async function settleExpiredContractsIfNeeded(): Promise<void> {
         "TRADE",
         `[LOCAL] Settled ${t.direction} ${t.symbol} (${t.strategy}): ${t.result} (${t.netPnlUsd >= 0 ? "+" : ""}$${t.netPnlUsd.toFixed(2)})`
       );
+      notifySettlement(config, "LOCAL", t);
       changed = true;
     }
     if (settled.length > 0) await saveLocalBinaryDemoAccount(localAcc);
@@ -1246,6 +1363,16 @@ export async function settleExpiredContractsIfNeeded(): Promise<void> {
             result,
             netPnlUsd
           );
+          notifySettlement(config, profile, {
+            direction: oc.direction,
+            symbol: oc.symbol,
+            result,
+            netPnlUsd,
+            strategy: oc.strategy,
+            timeframe: oc.timeframe,
+            stakeUsd: oc.stakeUsd,
+            contractId: oc.contractId,
+          });
           changed = true;
         } else {
           stillOpen.push(oc);
@@ -1295,6 +1422,16 @@ export async function settleExpiredContractsIfNeeded(): Promise<void> {
             result,
             netPnlUsd
           );
+          notifySettlement(config, profile, {
+            direction: oc.direction,
+            symbol: oc.symbol,
+            result,
+            netPnlUsd,
+            strategy: oc.strategy,
+            timeframe: oc.timeframe,
+            stakeUsd: oc.stakeUsd,
+            contractId: oc.contractId,
+          });
           changed = true;
         } else {
           stillOpen.push(oc);
@@ -1403,6 +1540,7 @@ export async function runBinaryEngineCycle(
     }
     // Charts hidden because Deriv does not offer a contract that short for that market.
     let durationBlockedCharts = 0;
+    let sessionBlockedCharts = 0;
     const durationBlockedSymbols: string[] = [];
     for (const sc of config.symbolConfigs) {
       // Boom/Crash and crypto have no intraday Rise/Fall. Range Break (RB*) DOES, so it
@@ -1414,6 +1552,16 @@ export async function runBinaryEngineCycle(
       // (cachedSupport.error) must NOT hide the market from the scanner.
       if (cachedSupport && !cachedSupport.supported && !cachedSupport.error && !isViewedSym) continue;
       if (!matchesTradeMarketScope(sc.symbol, effectiveScope) && !isViewedSym) continue;
+      // Forex/metals only scan inside the member's chosen liquidity sessions; OTC indices
+      // and synthetics are available around the clock and are unaffected.
+      if (
+        !isViewedSym &&
+        classifyDerivSymbol(sc.symbol) === "forex" &&
+        !isForexSessionOpen(config)
+      ) {
+        sessionBlockedCharts += 1;
+        continue;
+      }
       // Skip symbols temporarily paused due to live loss streak (unless user is viewing it)
       if ((state.symbolPausedUntil?.[sc.symbol] || 0) > nowMs && !isViewedSym) continue;
       // Self-heal a chart blanked by the old calibration bug: an entry with no timeframes at
@@ -1629,6 +1777,16 @@ export async function runBinaryEngineCycle(
               result,
               closed.netPnlUsd
             );
+            notifySettlement(config, profile, {
+              direction: oc.direction,
+              symbol: oc.symbol,
+              result,
+              netPnlUsd: closed.netPnlUsd,
+              strategy: oc.strategy,
+              timeframe: oc.timeframe,
+              stakeUsd: oc.stakeUsd,
+              contractId: oc.contractId,
+            });
             try {
               const info = await verifyDerivCredentials(config.derivAppId, token, hint);
               if (profile === "DERIV_DEMO") config.derivDemoAccountInfo = info;
@@ -1880,6 +2038,17 @@ export async function runBinaryEngineCycle(
             "WARN",
             `Daily Stop-Loss (-$${stopLossUsd.toFixed(2)}) hit. New entries paused until 00:00 UTC (auto-resume).`
           );
+          void notifyUserTradeEvent(
+            config.telegramBotToken,
+            config.telegramChatId,
+            config.telegramEnabled,
+            "🛑 <b>Risk halt · daily stop-loss</b>",
+            [
+              `Today's P&L: ${metrics.todayNetPnl >= 0 ? "+" : ""}$${metrics.todayNetPnl.toFixed(2)}`,
+              `Limit: -$${stopLossUsd.toFixed(2)}`,
+              "New entries paused until 00:00 UTC.",
+            ]
+          );
         }
       } else if (metrics.todayNetPnl >= Math.abs(takeProfitUsd)) {
         if (!state.riskHalt) {
@@ -1893,6 +2062,17 @@ export async function runBinaryEngineCycle(
             state,
             "INFO",
             `Daily Take-Profit (+$${takeProfitUsd.toFixed(2)}) reached. New entries paused until 00:00 UTC (auto-resume).`
+          );
+          void notifyUserTradeEvent(
+            config.telegramBotToken,
+            config.telegramChatId,
+            config.telegramEnabled,
+            "🎯 <b>Daily take-profit reached</b>",
+            [
+              `Today's P&L: +$${metrics.todayNetPnl.toFixed(2)}`,
+              `Target: +$${takeProfitUsd.toFixed(2)}`,
+              "New entries paused until 00:00 UTC.",
+            ]
           );
         }
       } else if (trailingLockHit) {
@@ -2046,7 +2226,11 @@ export async function runBinaryEngineCycle(
               ? `Best setup ${Math.max(0, ...nonNeutral.map((o) => o.confidence))}% is below your ${activeMinConf}% threshold${
                   hasLadderStreak ? " (raised for martingale recovery)" : ""
                 }`
-              : "Qualifying setups were blocked by cooldown, news or a paused market") + durationNote;
+              : "Qualifying setups were blocked by cooldown, news or a paused market") +
+            durationNote +
+            (sessionBlockedCharts > 0
+              ? ` · ${sessionBlockedCharts} forex chart(s) outside your chosen sessions`
+              : "");
 
           if (Date.now() - (g.__lastScannerHeartbeatAt || 0) >= 5 * 60_000) {
             g.__lastScannerHeartbeatAt = Date.now();

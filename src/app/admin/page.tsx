@@ -39,8 +39,14 @@ interface UserRow {
   name: string;
   email: string;
   role: "ADMIN" | "USER";
-  status: "ACTIVE" | "SUSPENDED";
+  status: "ACTIVE" | "SUSPENDED" | "PENDING";
   botAccess: boolean;
+  limits: {
+    maxStakeUsd: number;
+    maxDailyLossUsd: number;
+    maxMartingaleSteps: number;
+    maxOpenTrades: number;
+  };
   referralCode: string;
   referredBy: string;
   notes: string;
@@ -66,10 +72,14 @@ interface FormState {
   email: string;
   password: string;
   role: "ADMIN" | "USER";
-  status: "ACTIVE" | "SUSPENDED";
+  status: "ACTIVE" | "SUSPENDED" | "PENDING";
   botAccess: boolean;
   referredBy: string;
   notes: string;
+  maxStakeUsd: number;
+  maxDailyLossUsd: number;
+  maxMartingaleSteps: number;
+  maxOpenTrades: number;
 }
 
 const EMPTY_FORM: FormState = {
@@ -82,6 +92,10 @@ const EMPTY_FORM: FormState = {
   botAccess: true,
   referredBy: "",
   notes: "",
+  maxStakeUsd: 25,
+  maxDailyLossUsd: 100,
+  maxMartingaleSteps: 3,
+  maxOpenTrades: 5,
 };
 
 function money(n: number): string {
@@ -120,6 +134,9 @@ export default function AdminPage() {
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [formError, setFormError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<UserRow | null>(null);
+  const [desk, setDesk] = useState<any | null>(null);
+  const [deskUser, setDeskUser] = useState<UserRow | null>(null);
+  const [deskBusy, setDeskBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -160,9 +177,10 @@ export default function AdminPage() {
     const total = users.length;
     const active = users.filter((u) => u.status === "ACTIVE").length;
     const withBot = users.filter((u) => u.botAccess).length;
+    const pending = users.filter((u) => u.status === "PENDING").length;
     const balance = users.reduce((sum, u) => sum + Number(u.binary?.balance || 0), 0);
     const netPnl = users.reduce((sum, u) => sum + Number(u.binary?.netPnl || 0), 0);
-    return { total, active, withBot, balance, netPnl };
+    return { total, active, withBot, pending, balance, netPnl };
   }, [users]);
 
   const openCreate = () => {
@@ -184,6 +202,10 @@ export default function AdminPage() {
       botAccess: u.botAccess,
       referredBy: u.referredBy,
       notes: u.notes,
+      maxStakeUsd: u.limits?.maxStakeUsd ?? 25,
+      maxDailyLossUsd: u.limits?.maxDailyLossUsd ?? 100,
+      maxMartingaleSteps: u.limits?.maxMartingaleSteps ?? 3,
+      maxOpenTrades: u.limits?.maxOpenTrades ?? 5,
     });
     setFormError(null);
     setModalOpen(true);
@@ -203,6 +225,12 @@ export default function AdminPage() {
         botAccess: form.botAccess,
         referredBy: form.referredBy.trim(),
         notes: form.notes,
+        limits: {
+          maxStakeUsd: Number(form.maxStakeUsd),
+          maxDailyLossUsd: Number(form.maxDailyLossUsd),
+          maxMartingaleSteps: Number(form.maxMartingaleSteps),
+          maxOpenTrades: Number(form.maxOpenTrades),
+        },
       };
       if (form.password.trim()) payload.password = form.password.trim();
       if (!editing && !form.password.trim()) {
@@ -226,6 +254,59 @@ export default function AdminPage() {
       setFormError(err?.message || "Request failed");
     } finally {
       setBusy(false);
+    }
+  };
+
+  const approveUser = async (u: UserRow) => {
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/admin/users/${encodeURIComponent(u.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "ACTIVE", botAccess: true }),
+      });
+      const data = await res.json();
+      if (!data.success) throw new Error(data.error || "Approval failed");
+      await load();
+    } catch (err: any) {
+      setError(err?.message || "Approval failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openDesk = async (u: UserRow) => {
+    setDeskUser(u);
+    setDesk({ loading: true });
+    try {
+      const res = await fetch(`/api/admin/users/${encodeURIComponent(u.id)}/desk`, {
+        cache: "no-store",
+      });
+      const data = await res.json();
+      if (!data.success) throw new Error(data.error || "Could not load desk");
+      setDesk(data);
+    } catch (err: any) {
+      setDesk({ error: err?.message || "Could not load desk" });
+    }
+  };
+
+  const toggleDesk = async (pause: boolean) => {
+    if (!deskUser) return;
+    setDeskBusy(true);
+    try {
+      const res = await fetch(`/api/admin/users/${encodeURIComponent(deskUser.id)}/desk`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: pause ? "pause" : "resume" }),
+      });
+      const data = await res.json();
+      if (!data.success) throw new Error(data.error || "Action failed");
+      await openDesk(deskUser);
+      await load();
+    } catch (err: any) {
+      setDesk({ ...(desk || {}), error: err?.message || "Action failed" });
+    } finally {
+      setDeskBusy(false);
     }
   };
 
@@ -308,6 +389,7 @@ export default function AdminPage() {
           {[
             { label: "Accounts", value: String(stats.total), icon: Users, tone: "text-sky-400" },
             { label: "Active", value: String(stats.active), icon: CheckCircle2, tone: "text-emerald-400" },
+            { label: "Pending approval", value: String(stats.pending), icon: AlertTriangle, tone: stats.pending > 0 ? "text-amber-400" : "text-slate-400" },
             { label: "Bot enabled", value: String(stats.withBot), icon: Bot, tone: "text-cyan-400" },
             { label: "Combined P&L", value: money(stats.netPnl), icon: Wallet, tone: stats.netPnl >= 0 ? "text-emerald-400" : "text-rose-400" },
           ].map((s) => (
@@ -384,6 +466,11 @@ export default function AdminPage() {
                             suspended
                           </span>
                         )}
+                        {u.status === "PENDING" && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                            pending approval
+                          </span>
+                        )}
                         {u.locked && (
                           <span className="px-1.5 py-0.5 rounded text-[10px] bg-amber-500/15 text-amber-300 border border-amber-500/30">
                             locked
@@ -438,6 +525,22 @@ export default function AdminPage() {
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex items-center justify-end gap-1">
+                        {u.status === "PENDING" && (
+                          <button
+                            onClick={() => approveUser(u)}
+                            className="px-2 py-1 rounded-lg text-[10px] font-bold bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/30"
+                            title="Approve this registration"
+                          >
+                            Approve
+                          </button>
+                        )}
+                        <button
+                          onClick={() => openDesk(u)}
+                          className="p-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-300 hover:text-white"
+                          title="Support view"
+                        >
+                          <Activity className="w-3.5 h-3.5" />
+                        </button>
                         <button
                           onClick={() => openEdit(u)}
                           className="p-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-300 hover:text-white"
@@ -575,11 +678,15 @@ export default function AdminPage() {
                     className={inputClass}
                     value={form.status}
                     onChange={(e) =>
-                      setForm({ ...form, status: e.target.value as "ACTIVE" | "SUSPENDED" })
+                      setForm({
+                        ...form,
+                        status: e.target.value as "ACTIVE" | "SUSPENDED" | "PENDING",
+                      })
                     }
                   >
                     <option value="ACTIVE">Active</option>
                     <option value="SUSPENDED">Suspended</option>
+                    <option value="PENDING">Pending approval</option>
                   </select>
                 </div>
               </div>
@@ -593,6 +700,62 @@ export default function AdminPage() {
                 />
                 <span className="text-xs text-slate-300">Allow binary bot access</span>
               </label>
+
+              <div className="rounded-xl border border-slate-700 bg-[#090d16] p-3 space-y-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Risk ceilings (enforced server-side)
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className={labelClass}>Max stake $</label>
+                    <input
+                      className={inputClass}
+                      type="number"
+                      step="0.5"
+                      min={0.5}
+                      value={form.maxStakeUsd}
+                      onChange={(e) => setForm({ ...form, maxStakeUsd: Number(e.target.value) })}
+                    />
+                  </div>
+                  <div>
+                    <label className={labelClass}>Max daily loss $</label>
+                    <input
+                      className={inputClass}
+                      type="number"
+                      step="1"
+                      min={1}
+                      value={form.maxDailyLossUsd}
+                      onChange={(e) => setForm({ ...form, maxDailyLossUsd: Number(e.target.value) })}
+                    />
+                  </div>
+                  <div>
+                    <label className={labelClass}>Max martingale steps</label>
+                    <input
+                      className={inputClass}
+                      type="number"
+                      step="1"
+                      min={1}
+                      max={5}
+                      value={form.maxMartingaleSteps}
+                      onChange={(e) =>
+                        setForm({ ...form, maxMartingaleSteps: Number(e.target.value) })
+                      }
+                    />
+                  </div>
+                  <div>
+                    <label className={labelClass}>Max open trades</label>
+                    <input
+                      className={inputClass}
+                      type="number"
+                      step="1"
+                      min={1}
+                      max={15}
+                      value={form.maxOpenTrades}
+                      onChange={(e) => setForm({ ...form, maxOpenTrades: Number(e.target.value) })}
+                    />
+                  </div>
+                </div>
+              </div>
 
               <div>
                 <label className={labelClass}>Referred by (referral code)</label>
@@ -639,6 +802,123 @@ export default function AdminPage() {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {deskUser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="fixed inset-0 bg-black/80" onClick={() => setDesk(null)} />
+          <div className="relative w-full max-w-2xl max-h-[88vh] overflow-y-auto rounded-2xl border border-slate-700 bg-[#0f172a] shadow-2xl">
+            <div className="flex items-start justify-between gap-3 p-4 border-b border-slate-800 sticky top-0 bg-[#0f172a]">
+              <div>
+                <h3 className="text-sm font-bold text-white">
+                  {deskUser.name} <span className="text-slate-500 font-mono text-xs">@{deskUser.username}</span>
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Read-only support view · tenant {deskUser.id.slice(0, 10)}
+                </p>
+              </div>
+              <button onClick={() => setDesk(null)} className="p-1 text-slate-400 hover:text-white">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-4">
+              {desk?.loading && (
+                <div className="text-xs text-slate-400 flex items-center gap-2">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" /> Loading desk…
+                </div>
+              )}
+              {desk?.error && (
+                <div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg p-2">
+                  {desk.error}
+                </div>
+              )}
+              {desk && !desk.loading && !desk.error && (
+                <>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div className="rounded-lg bg-[#090d16] border border-slate-800 p-2.5">
+                      <div className="text-[10px] uppercase text-slate-500">Balance</div>
+                      <div className="text-sm font-mono text-white">{money(desk.summary.balance)}</div>
+                    </div>
+                    <div className="rounded-lg bg-[#090d16] border border-slate-800 p-2.5">
+                      <div className="text-[10px] uppercase text-slate-500">Today P&L</div>
+                      <div className={`text-sm font-mono ${desk.summary.todayNetPnl >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                        {money(desk.summary.todayNetPnl)}
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-[#090d16] border border-slate-800 p-2.5">
+                      <div className="text-[10px] uppercase text-slate-500">Open</div>
+                      <div className="text-sm font-mono text-white">{desk.summary.openContracts}</div>
+                    </div>
+                    <div className="rounded-lg bg-[#090d16] border border-slate-800 p-2.5">
+                      <div className="text-[10px] uppercase text-slate-500">Auto-trade</div>
+                      <div className={`text-sm font-bold ${desk.config.autoTradeEnabled ? "text-emerald-400" : "text-slate-400"}`}>
+                        {desk.config.autoTradeEnabled ? "ON" : "PAUSED"}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="text-[11px] text-slate-400 space-y-0.5">
+                    <div>Mode: <span className="text-slate-200">{desk.config.accountMode}</span> · stake <span className="text-slate-200">${desk.config.stakeUsd}</span> · max stake <span className="text-slate-200">${desk.config.maxSingleStakeUsd}</span></div>
+                    <div>Market scope: <span className="text-slate-200">{desk.config.tradeMarketScope}</span> · sessions: <span className="text-slate-200">{(desk.config.tradingSessions || []).join(", ")}</span></div>
+                    {desk.state.riskHalt && (
+                      <div className="text-amber-300">Risk pause: {desk.state.riskHalt.reason}</div>
+                    )}
+                    {desk.state.noTradeReason && (
+                      <div className="text-slate-500">Idle: {desk.state.noTradeReason}</div>
+                    )}
+                  </div>
+
+                  {desk.openContracts?.length > 0 && (
+                    <div>
+                      <div className="text-[10px] uppercase tracking-wider text-slate-500 mb-1">Open contracts</div>
+                      <div className="space-y-1">
+                        {desk.openContracts.map((c: any) => (
+                          <div key={c.id} className="flex justify-between text-[11px] bg-[#090d16] border border-slate-800 rounded-lg px-2 py-1.5">
+                            <span className="text-slate-300">{c.direction} {c.symbol} ({c.timeframe})</span>
+                            <span className="font-mono text-slate-400">${c.stakeUsd} · {c.durationMinutes}m</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div>
+                    <div className="text-[10px] uppercase tracking-wider text-slate-500 mb-1">Recent settled trades</div>
+                    {desk.closedTrades?.length ? (
+                      <div className="space-y-1 max-h-48 overflow-y-auto">
+                        {desk.closedTrades.map((t: any) => (
+                          <div key={t.id} className="flex justify-between text-[11px] bg-[#090d16] border border-slate-800 rounded-lg px-2 py-1.5">
+                            <span className="text-slate-300">{t.direction} {t.symbol} · {t.result}</span>
+                            <span className={`font-mono ${t.netPnlUsd >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                              {t.netPnlUsd >= 0 ? "+" : ""}{money(t.netPnlUsd)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-slate-500">No settled trades yet.</p>
+                    )}
+                  </div>
+
+                  <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+                    <button
+                      onClick={() => void toggleDesk(desk.config.autoTradeEnabled)}
+                      disabled={deskBusy}
+                      className={`px-3 py-2 rounded-lg text-xs font-bold text-white disabled:opacity-50 ${
+                        desk.config.autoTradeEnabled
+                          ? "bg-rose-600 hover:bg-rose-500"
+                          : "bg-emerald-600 hover:bg-emerald-500"
+                      }`}
+                    >
+                      {desk.config.autoTradeEnabled ? "Pause this desk" : "Resume this desk"}
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
         </div>
       )}
 

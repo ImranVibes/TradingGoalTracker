@@ -3,8 +3,10 @@ import { SESSION_COOKIE_NAME, verifySessionToken } from "./lib/auth-edge";
 
 const PUBLIC_PATHS = [
   "/login",
+  "/register",
   "/api/auth/login",
   "/api/auth/logout",
+  "/api/auth/register",
   "/api/auth/status",
   "/api/health",
 ];
@@ -79,6 +81,14 @@ export async function middleware(req: NextRequest) {
   const isAdmin = !payload?.role || payload.role === "ADMIN";
 
   if (pathname === "/login" && valid) {
+    const url = req.nextUrl.clone();
+    url.pathname = isAdmin ? "/" : "/binary-trading";
+    url.search = "";
+    return applySecurityHeaders(NextResponse.redirect(url));
+  }
+
+  // Registration is for signed-out visitors; signed-in users go to their desk.
+  if (pathname === "/register" && valid && !onBinaryHost) {
     const url = req.nextUrl.clone();
     url.pathname = isAdmin ? "/" : "/binary-trading";
     url.search = "";

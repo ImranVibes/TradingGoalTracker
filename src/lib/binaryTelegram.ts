@@ -93,3 +93,23 @@ export async function notifyBinaryError(
 
   await sendBinaryTelegramMessage(botToken, chatId, msg);
 }
+
+/**
+ * Per-member trade channel: entries, settlements and risk pauses go to the member's own
+ * chat, while the platform channel stays reserved for errors and backups.
+ */
+export async function notifyUserTradeEvent(
+  botToken: string,
+  chatId: string,
+  enabled: boolean,
+  title: string,
+  lines: string[]
+): Promise<void> {
+  if (!enabled || !botToken || !chatId) return;
+  const esc = (v: string) => String(v).replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const msg =
+    `${title}\n` +
+    lines.map((l) => esc(l)).join("\n") +
+    `\n<b>Time:</b> ${new Date().toISOString()}`;
+  await sendBinaryTelegramMessage(botToken, chatId, msg);
+}
