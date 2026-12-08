@@ -13,3 +13,5 @@ yarn-error.log*
 data/*.db
 data/*.sqlite
 data/*.json
+# strategy-lab data dumps
+.lab-*.json
