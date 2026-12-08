@@ -1507,7 +1507,7 @@ export default function BinaryTradingPage() {
                         className="flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[10px] font-bold text-[#10B981] transition-colors hover:bg-emerald-500/20 disabled:opacity-40"
                       >
                         {bulkAdding ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
-                        Scan All
+                        Scan All ({calMinWinRateIn}%+)
                       </button>
                       <button
                         type="button"
@@ -1519,6 +1519,124 @@ export default function BinaryTradingPage() {
                         <Plus className="h-3 w-3" />
                         Add 20
                       </button>
+                    </div>
+                  </div>
+
+                  {/* Presets & scanner threshold - quick controls above the market list */}
+                  <div className="space-y-2 border-b border-white/5 bg-[#07090E]/40 px-4 py-3">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="mr-1 flex items-center gap-1 text-[10px] font-bold uppercase tracking-[0.14em] text-emerald-400">
+                        <Bookmark className="h-3 w-3" /> Presets
+                      </span>
+                      <button
+                        type="button"
+                        disabled={presetBusy}
+                        onClick={() => void handleApplyPreset("winning_preset_80_100")}
+                        title="Load the 80-100% win-rate setups across synthetics, OTC, crypto and 15m forex"
+                        className="flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2 py-1 text-[10px] font-bold text-[#10B981] transition-colors hover:bg-emerald-500/25 hover:text-white disabled:opacity-50"
+                      >
+                        {presetBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
+                        Winning Preset (80-100%)
+                      </button>
+                      {presets.length > 0 && (
+                        <>
+                          <select
+                            value={selectedPresetId}
+                            onChange={(e) => setSelectedPresetId(e.target.value)}
+                            className="min-w-[150px] rounded-lg border border-white/10 bg-[#07090E] px-2 py-1 text-[10px] text-white outline-none focus:border-cyan-500/50"
+                          >
+                            {presets.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.name} ({p.symbolConfigs.length} pairs)
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={presetBusy}
+                            onClick={() => void handleApplyPreset(selectedPresetId)}
+                            className="rounded-lg border border-cyan-500/35 bg-cyan-500/15 px-2 py-1 text-[10px] font-bold text-[#00F0FF] transition-colors hover:bg-cyan-500/25 disabled:opacity-50"
+                          >
+                            Load
+                          </button>
+                          {selectedPresetId !== "winning_preset_80_100" && (
+                            <button
+                              type="button"
+                              disabled={presetBusy}
+                              onClick={() => void handleDeletePreset(selectedPresetId)}
+                              title="Delete selected custom preset"
+                              className="rounded-lg border border-rose-500/25 bg-rose-500/10 p-1 text-rose-400 transition-colors hover:bg-rose-500/20 disabled:opacity-50"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          )}
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setShowSavePresetBox((v) => !v)}
+                        className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-[10px] font-semibold text-slate-300 transition-colors hover:text-white"
+                      >
+                        <Save className="h-3 w-3" /> Save
+                      </button>
+                    </div>
+
+                    {showSavePresetBox && (
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={newPresetName}
+                          onChange={(e) => setNewPresetName(e.target.value)}
+                          placeholder="Preset name (e.g. London Forex 15m)"
+                          className="min-w-[180px] flex-1 rounded-lg border border-white/15 bg-[#07090E] px-2.5 py-1 text-[11px] text-white placeholder-slate-500 outline-none focus:border-cyan-500/50"
+                        />
+                        <button
+                          type="button"
+                          disabled={presetBusy || !newPresetName.trim()}
+                          onClick={() => void handleSavePreset()}
+                          className="rounded-lg bg-emerald-500 px-2.5 py-1 text-[10px] font-bold text-black transition-colors hover:bg-emerald-400 disabled:opacity-50"
+                        >
+                          Save current
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="mr-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-400">
+                        Min Win %
+                      </span>
+                      {[55, 60, 65, 70, 75].map((pct) => (
+                        <button
+                          key={pct}
+                          type="button"
+                          onClick={() => {
+                            setCalMinWinRateIn(pct);
+                            void patchConfig({ calibrationMinWinRate: pct }, `Min Win Rate set to ${pct}%`);
+                          }}
+                          className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-bold transition-colors ${
+                            calMinWinRateIn === pct
+                              ? "border border-cyan-500/40 bg-cyan-500/20 text-[#00F0FF]"
+                              : "border border-white/5 bg-[#07090E] text-slate-400 hover:text-white"
+                          }`}
+                        >
+                          {pct}%
+                        </button>
+                      ))}
+                      <NumericInput
+                        min={45}
+                        max={85}
+                        allowDecimal={false}
+                        value={calMinWinRateIn}
+                        onChangeValue={(v) => {
+                          const clamped = Math.min(Math.max(Math.round(v || 60), 45), 85);
+                          setCalMinWinRateIn(clamped);
+                          void patchConfig({ calibrationMinWinRate: clamped }, `Min Win Rate set to ${clamped}%`);
+                        }}
+                        className="w-11 rounded-md border border-white/15 bg-[#07090E] px-1.5 py-0.5 text-center font-mono text-[10px] text-white"
+                      />
+                      <span className="ml-1 text-[10px] text-slate-500">
+                        calibration keeps {calMinWinRateIn}%+ setups
+                      </span>
                     </div>
                   </div>
 
