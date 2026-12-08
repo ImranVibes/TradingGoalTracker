@@ -479,6 +479,14 @@ int OnInit()
    // Breadcrumb: if the terminal reports "loaded successfully" but never prints the final line,
    // this file shows exactly how far init got before Wine cancelled it.
    Print("BridgeEA init: start");
+   // Breadcrumb written with the plainest possible call, before any helper runs: if this file
+   // exists but no snapshot follows, the crash is inside WriteSnapshot, not in the loader.
+   int boot = FileOpen("bridge\\boot.txt", FILE_WRITE | FILE_TXT | FILE_ANSI | FILE_COMMON);
+   if(boot != INVALID_HANDLE)
+   {
+      FileWriteString(boot, "init-start " + IntegerToString((long)TimeLocal()));
+      FileClose(boot);
+   }
    bool folderOk = FolderCreate("bridge", FILE_COMMON);
    int folderErr = GetLastError();
    Print("BridgeEA init: FolderCreate=", folderOk, " err=", folderErr,
@@ -488,6 +496,12 @@ int OnInit()
    WriteSnapshot();
    Print("BridgeEA init: snapshot written, snapshot=", FileIsExist("bridge\\snapshot.json", FILE_COMMON));
    Print("BridgeEA initialized for Gold Portal");
+   int done = FileOpen("bridge\\boot.txt", FILE_WRITE | FILE_TXT | FILE_ANSI | FILE_COMMON);
+   if(done != INVALID_HANDLE)
+   {
+      FileWriteString(done, "init-done " + IntegerToString((long)TimeLocal()));
+      FileClose(done);
+   }
    return(INIT_SUCCEEDED);
 }
 
