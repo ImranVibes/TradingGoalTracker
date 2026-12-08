@@ -54,6 +54,20 @@ export function timeframeToMinutes(tf: BinaryTimeframe): number {
   return ALL_TIMEFRAMES.find((t) => t.id === tf)?.minutes ?? 1;
 }
 
+/**
+ * Deriv lists a minimum contract duration per market (forex CALL/PUT starts at 15m, synthetics
+ * start at 1m/15s). A signal whose timeframe is shorter than that minimum cannot be traded as
+ * written: the order would be silently stretched to a longer expiry, so the contract no longer
+ * covers the move the setup was read from. Those charts must be skipped, not stretched.
+ */
+export function isTimeframeTradableAtMinimum(
+  tf: BinaryTimeframe,
+  minDurationMinutes: number
+): boolean {
+  if (!Number.isFinite(minDurationMinutes) || minDurationMinutes <= 0) return true;
+  return timeframeToMinutes(tf) >= minDurationMinutes;
+}
+
 export interface BinaryStrategyMeta {
   id: BinaryStrategyId;
   name: string;

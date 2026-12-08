@@ -15,8 +15,18 @@ import {
   computeBinaryAccountMetrics,
   getLocalBinaryDemoAccount,
 } from "@/lib/binaryDemoAccount";
-import { ALL_BINARY_STRATEGIES, ALL_TIMEFRAMES, type BinaryTimeframe } from "@/lib/binaryStrategy";
-import { fetchDerivActiveSymbols } from "@/lib/derivClient";
+import {
+  ALL_BINARY_STRATEGIES,
+  ALL_TIMEFRAMES,
+  timeframeToMinutes,
+  type BinaryTimeframe,
+} from "@/lib/binaryStrategy";
+import {
+  fetchDerivActiveSymbols,
+  getCachedDerivRiseFallSupport,
+  getDerivRiseFallSupport,
+  getDerivSocketHealth,
+} from "@/lib/derivClient";
 
 export const dynamic = "force-dynamic";
 
@@ -40,7 +50,7 @@ export async function GET(req: NextRequest) {
       // Return full 5,000-bar cached chart if warm; otherwise fetch 5,000 bars fast & refresh radar in background
       const preState = await getBinaryEngineState();
       const cachedFull = getCachedActiveChartCandles(activeSym, activeTf);
-      if (cachedFull.length >= 1000 && preState.radarOpportunities.length > 0) {
+      if (cachedFull.length >= 400 && preState.radarOpportunities.length > 0) {
         cycleRes.candles = cachedFull;
         cycleRes.radar = preState.radarOpportunities;
         void runBinaryEngineCycle(activeSym, activeTf);
@@ -62,6 +72,48 @@ export async function GET(req: NextRequest) {
     ]);
 
     const view = getActiveAccountView(config, state, localAcc);
+    const derivHealth = getDerivSocketHealth();
+    // What Deriv actually offers per configured market: Rise/Fall availability plus the minimum
+    // contract duration. Forex CALL/PUT starts at 15m, so a 1m forex chart can be viewed but not
+    // traded. The dashboard needs this to explain why a chart is idle instead of looking broken.
+    const marketSupport = config.symbolConfigs.map((sc) => {
+      const support = getCachedDerivRiseFallSupport(sc.symbol);
+      return {
+        symbol: sc.symbol,
+        supported: support ? support.supported : null,
+        minMinutes: support?.minMinutes || 0,
+        maxMinutes: support?.maxMinutes || 0,
+        error: support?.error || null,
+      };
+    });
+    // Warm the cache for the chart on screen without holding up the response.
+    void getDerivRiseFallSupport(activeSym).catch(() => {});
+    const whyNotTrading: string[] = [];
+    if (!config.autoTradeEnabled) whyNotTrading.push("AI bot is disengaged — press Engage AI Bot");
+    if (state.riskHalt && state.riskHalt.until > Date.now()) {
+      whyNotTrading.push(
+        `Risk pause: ${state.riskHalt.reason} until ${new Date(state.riskHalt.until).toISOString().slice(0, 16).replace("T", " ")} UTC`
+      );
+    }
+    if (!derivHealth.connected) whyNotTrading.push("Deriv market socket is reconnecting — charts and signals may be stale");
+    if (view.openContracts.length >= config.maxConcurrentTrades) {
+      whyNotTrading.push(`Max concurrent trades reached (${view.openContracts.length}/${config.maxConcurrentTrades})`);
+    }
+    const activeSupport = marketSupport.find((m) => m.symbol === activeSym);
+    if (
+      activeSupport?.supported &&
+      activeSupport.minMinutes > 0 &&
+      timeframeToMinutes(activeTf) < activeSupport.minMinutes
+    ) {
+      whyNotTrading.push(
+        `${activeSym} ${activeTf} is below Deriv's ${activeSupport.minMinutes}m minimum expiry — switch this market to ${activeSupport.minMinutes}m or longer to trade it`
+      );
+    }
+    const workerStatus = getBinaryBackgroundWorkerStatus();
+    if (workerStatus?.lastError) {
+      whyNotTrading.push(`Scanner error: ${workerStatus.lastError}`);
+    }
+    if (state.noTradeReason) whyNotTrading.push(state.noTradeReason);
     const metrics = computeBinaryAccountMetrics(
       view.balance,
       config.accountMode === "LOCAL" ? localAcc.startingBalance : view.balance,
@@ -94,7 +146,12 @@ export async function GET(req: NextRequest) {
       radar: cycleRes.radar.length > 0 ? cycleRes.radar : state.radarOpportunities,
       candles,
       activityLog: state.activityLog.slice(0, 60),
-      workerStatus: getBinaryBackgroundWorkerStatus(),
+      workerStatus,
+      riskHalt: state.riskHalt || null,
+      noTradeReason: state.noTradeReason || null,
+      derivHealth,
+      marketSupport,
+      whyNotTrading,
       symbols: allSymbols,
       strategies: ALL_BINARY_STRATEGIES,
       timeframes: ALL_TIMEFRAMES,

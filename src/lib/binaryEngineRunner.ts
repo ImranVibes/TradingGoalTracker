@@ -10,6 +10,7 @@ import {
   getCachedDerivRiseFallSupport,
   getDerivRiseFallSupport,
   getLastDerivLatencyMs,
+  isDerivSocketClosedError,
   isStructurallyNonBinarySymbol,
   verifyDerivCredentials,
 } from "./derivClient";
@@ -21,6 +22,7 @@ import {
   BinaryStrategyId,
   BinaryTimeframe,
   computeHtfTrendBias,
+  isTimeframeTradableAtMinimum,
   MarketRegime,
   timeframeToGranularitySec,
   timeframeToMinutes,
@@ -178,6 +180,17 @@ export interface BinaryEngineState {
   /** Last news lockout we logged, so the activity feed is not flooded every scan. */
   newsBlackoutReason?: string | null;
   newsBlackoutLoggedAt?: number;
+  /**
+   * Risk-driven pause. Unlike flipping autoTradeEnabled off, this is temporary: the scanner keeps
+   * running and the bot resumes by itself at `until` (the next UTC day for daily limits).
+   */
+  riskHalt?: { reason: string; until: number; hitAt: number; kind: "SL" | "TP" | "TRAIL" } | null;
+  /** Last "no trade" explanation we wrote, so the feed isn't spammed every 10s. */
+  noTradeReason?: string | null;
+  noTradeLoggedAt?: number;
+  /** Throttles the "AI signal -> order" line so one stuck signal doesn't flood the feed. */
+  lastSignalLogKey?: string | null;
+  lastSignalLogAt?: number;
   radarOpportunities: RadarOpportunity[];
   lastCandlesByKey: Record<string, DerivCandle[]>;
   activityLog: BinaryActivityLogEntry[];
@@ -193,6 +206,9 @@ const ALL_STRAT_IDS: BinaryStrategyId[] = ALL_BINARY_STRATEGIES.map((s) => s.id)
  * analyzeBinarySignal() run with zero strategies, so the chart silently reported NEUTRAL
  * forever and the scanner logged "0 signals" while auto-trade sat idle.
  */
+/** Bars requested for the chart on screen: one WebSocket frame, deep enough for every indicator. */
+const ACTIVE_CHART_BARS = 1200;
+
 function resolveChartStrategies(
   config: BinaryBotConfig,
   tfSpecific: BinaryStrategyId[] | undefined,
@@ -364,6 +380,14 @@ export async function saveBinaryBotConfig(patch: Partial<BinaryBotConfig>): Prom
   };
 
   await setSettingValue(BINARY_CONFIG_KEY, merged);
+  // Re-engaging the bot is an explicit override of any risk pause.
+  if (patch.autoTradeEnabled === true) {
+    const st = await getBinaryEngineState();
+    if (st.riskHalt) {
+      st.riskHalt = null;
+      await saveBinaryEngineState(st);
+    }
+  }
   return merged;
 }
 
@@ -383,6 +407,11 @@ export async function getBinaryEngineState(): Promise<BinaryEngineState> {
     strategyPausedUntilByKey: saved?.strategyPausedUntilByKey || {},
     peakTodayNetPnl: saved?.peakTodayNetPnl || 0,
     peakTodayDate: saved?.peakTodayDate || "",
+    riskHalt: saved?.riskHalt || null,
+    noTradeReason: saved?.noTradeReason || null,
+    noTradeLoggedAt: saved?.noTradeLoggedAt || 0,
+    lastSignalLogKey: saved?.lastSignalLogKey || null,
+    lastSignalLogAt: saved?.lastSignalLogAt || 0,
     radarOpportunities: Array.isArray(saved?.radarOpportunities) ? saved!.radarOpportunities : [],
     lastCandlesByKey: saved?.lastCandlesByKey || {},
     activityLog: Array.isArray(saved?.activityLog) ? saved!.activityLog : [],
@@ -538,6 +567,25 @@ export async function executeBinaryTradeNow(params: {
       };
     }
 
+    // An AI signal read from a short chart must never be filled with a longer contract: the
+    // expiry would cover a different move than the setup predicted. Manual orders still clamp,
+    // because the user asked for that stake and duration explicitly.
+    if (
+      params.isAuto &&
+      !isTimeframeTradableAtMinimum(params.timeframe || "1m", support.minMinutes)
+    ) {
+      appendLog(
+        state,
+        "WARN",
+        `${params.symbol}: ${params.timeframe} signal skipped — Deriv's minimum Rise/Fall expiry is ${support.minMinutes}m. Add ${support.minMinutes}m or longer to its timeframes.`
+      );
+      await saveBinaryEngineState(state);
+      return {
+        ok: false,
+        error: `${params.symbol} needs a ${support.minMinutes}m+ contract; ${params.timeframe} chart is too short on Deriv`,
+      };
+    }
+
     const effectiveDuration = Math.min(
       Math.max(durationMinutes, support.minMinutes),
       Math.min(maxAllowedMinutes, support.maxMinutes || maxAllowedMinutes)
@@ -613,6 +661,22 @@ export async function executeBinaryTradeNow(params: {
       const errMsg = err?.message || "Unknown error";
       const lower = errMsg.toLowerCase();
       const derivCode = String(err?.derivCode || "");
+
+      // The pooled OTP socket dying is a transport hiccup, not a rejected trade and not a closed
+      // market. Report it once and retry on the next scan instead of pausing the symbol for hours.
+      if (lower.includes("deriv_socket_closed") || isDerivSocketClosedError(err)) {
+        const now = Date.now();
+        if (!state.noTradeLoggedAt || now - state.noTradeLoggedAt > 60_000) {
+          state.noTradeLoggedAt = now;
+          appendLog(
+            state,
+            "WARN",
+            `Deriv session dropped during ${params.symbol} order — reconnecting, will retry next scan.`
+          );
+        }
+        await saveBinaryEngineState(state);
+        return { ok: false, error: "Deriv session dropped — retrying next scan" };
+      }
       if (lower.includes("low_payout")) {
         // Skip low-payout contract for 10 minutes without Telegram error spam
         state.lastTradeTimeBySymbol[params.symbol] = Date.now() + 10 * 60_000;
@@ -753,7 +817,13 @@ export async function fetchSingleChartFast(
 
   let candles: DerivCandle[] = [];
   try {
-    candles = await fetchDerivCandles(config.derivAppId, symbol, gran, 5000);
+    // One request per chart. Asking for 5,000 bars meant 3 chunked frames per chart, so a single
+    // pair switch queued behind ~30 frames of the scanner and took a minute (or timed out and
+    // came back empty). 1,200 bars is ~8x what the chart window draws and keeps every
+    // indicator (50 EMA, ADX) warm.
+    candles = await fetchDerivCandles(config.derivAppId, symbol, gran, ACTIVE_CHART_BARS, {
+      priority: true,
+    });
     if (candles.length > 0) {
       state.lastCandlesByKey[key] = candles;
       setCachedActiveChartCandles(symbol, timeframe, candles);
@@ -1190,6 +1260,9 @@ export async function runBinaryEngineCycle(
     if (force15mForForex) {
       allowedTfSet.add("15m");
     }
+    // Charts hidden because Deriv does not offer a contract that short for that market.
+    let durationBlockedCharts = 0;
+    const durationBlockedSymbols: string[] = [];
     for (const sc of config.symbolConfigs) {
       // Boom/Crash and crypto have no intraday Rise/Fall. Range Break (RB*) DOES, so it
       // must be scanned rather than skipped like the old BOOM|CRASH|RB\d filter did.
@@ -1206,8 +1279,17 @@ export async function runBinaryEngineCycle(
       // all inherits the bot's allowed timeframes instead of staying invisible forever.
       const chartTfs: BinaryTimeframe[] =
         sc.timeframes.length > 0 ? sc.timeframes : (config.allowedTimeframes || ["1m"]);
+      // Deriv's minimum contract duration decides which of these charts are actually tradable
+      // (forex CALL/PUT starts at 15m). Scanning 1m forex produced signals that could only be
+      // filled as a 15m contract, i.e. a different trade than the one that was analysed.
+      const minExpiryMinutes = cachedSupport?.supported ? cachedSupport.minMinutes : 0;
       for (const tf of chartTfs) {
         if (!allowedTfSet.has(tf) && !(isViewedSym && tf === activeTf)) continue;
+        if (!isTimeframeTradableAtMinimum(tf, minExpiryMinutes) && !(isViewedSym && tf === activeTf)) {
+          durationBlockedCharts += 1;
+          if (!durationBlockedSymbols.includes(sc.symbol)) durationBlockedSymbols.push(sc.symbol);
+          continue;
+        }
         const tfSpecific = sc.strategiesByTimeframe?.[tf];
         const baseStrats = resolveChartStrategies(config, tfSpecific, sc.enabledStrategies);
         const allowed = baseStrats.filter(
@@ -1242,7 +1324,7 @@ export async function runBinaryEngineCycle(
           const gran = timeframeToGranularitySec(target.timeframe);
           let candles: DerivCandle[] = [];
           const isActiveChart = target.symbol === activeSym && target.timeframe === activeTf;
-          const candleCount = isActiveChart ? 5000 : 110;
+          const candleCount = isActiveChart ? ACTIVE_CHART_BARS : 110;
           try {
             candles = await fetchDerivCandles(config.derivAppId, target.symbol, gran, candleCount);
             if (candles.length > 0) {
@@ -1583,8 +1665,19 @@ export async function runBinaryEngineCycle(
       }
     }
 
+    // A risk pause is temporary by design: it lifts by itself at the next UTC rollover so the bot
+    // can never sit idle for days because it hit one good or bad day.
+    if (state.riskHalt) {
+      if (state.riskHalt.until <= Date.now()) {
+        appendLog(state, "INFO", `Risk pause lifted (${state.riskHalt.reason}) — auto-trading resumed.`);
+        state.riskHalt = null;
+      } else if (config.autoTradeEnabled) {
+        state.aiState = "COOLDOWN";
+      }
+    }
+
     // Auto-Trade Execution
-    if (config.autoTradeEnabled) {
+    if (config.autoTradeEnabled && !state.riskHalt) {
       const openList =
         config.accountMode === "DERIV_DEMO"
           ? state.derivDemoOpenContracts
@@ -1617,23 +1710,58 @@ export async function runBinaryEngineCycle(
         (state.peakTodayNetPnl || 0) >= config.trailingProfitTriggerUsd &&
         metrics.todayNetPnl <= ((state.peakTodayNetPnl || 0) * config.trailingProfitLockPct) / 100;
 
+      // Daily limits pause for the rest of the UTC day, then lift automatically. They used to
+      // switch auto-trading OFF permanently, which is why the bot would go silent for days after
+      // a good or bad session until someone noticed and re-engaged it by hand.
+      const nextUtcMidnight = (() => {
+        const d = new Date();
+        d.setUTCHours(24, 0, 0, 0);
+        return d.getTime();
+      })();
+
       if (metrics.todayNetPnl <= -Math.abs(stopLossUsd)) {
-        config.autoTradeEnabled = false;
-        await setSettingValue(BINARY_CONFIG_KEY, config);
-        appendLog(state, "WARN", `Daily Stop-Loss (-$${stopLossUsd.toFixed(2)}) hit. AI Bot disengaged.`);
+        if (!state.riskHalt) {
+          state.riskHalt = {
+            reason: `Daily stop-loss -$${stopLossUsd.toFixed(2)}`,
+            until: nextUtcMidnight,
+            hitAt: Date.now(),
+            kind: "SL",
+          };
+          appendLog(
+            state,
+            "WARN",
+            `Daily Stop-Loss (-$${stopLossUsd.toFixed(2)}) hit. New entries paused until 00:00 UTC (auto-resume).`
+          );
+        }
       } else if (metrics.todayNetPnl >= Math.abs(takeProfitUsd)) {
-        config.autoTradeEnabled = false;
-        await setSettingValue(BINARY_CONFIG_KEY, config);
-        appendLog(state, "INFO", `Daily Take-Profit (+$${takeProfitUsd.toFixed(2)}) reached! AI Bot disengaged.`);
+        if (!state.riskHalt) {
+          state.riskHalt = {
+            reason: `Daily take-profit +$${takeProfitUsd.toFixed(2)}`,
+            until: nextUtcMidnight,
+            hitAt: Date.now(),
+            kind: "TP",
+          };
+          appendLog(
+            state,
+            "INFO",
+            `Daily Take-Profit (+$${takeProfitUsd.toFixed(2)}) reached. New entries paused until 00:00 UTC (auto-resume).`
+          );
+        }
       } else if (trailingLockHit) {
-        const lockedFloor = (((state.peakTodayNetPnl || 0) * config.trailingProfitLockPct) / 100).toFixed(2);
-        config.autoTradeEnabled = false;
-        await setSettingValue(BINARY_CONFIG_KEY, config);
-        appendLog(
-          state,
-          "INFO",
-          `Trailing Profit Lock triggered at +$${metrics.todayNetPnl.toFixed(2)} (locked ${config.trailingProfitLockPct}% = +$${lockedFloor} of +$${(state.peakTodayNetPnl || 0).toFixed(2)} peak)`
-        );
+        if (!state.riskHalt) {
+          const lockedFloor = (((state.peakTodayNetPnl || 0) * config.trailingProfitLockPct) / 100).toFixed(2);
+          state.riskHalt = {
+            reason: `Trailing profit lock +$${lockedFloor}`,
+            until: nextUtcMidnight,
+            hitAt: Date.now(),
+            kind: "TRAIL",
+          };
+          appendLog(
+            state,
+            "INFO",
+            `Trailing Profit Lock at +$${metrics.todayNetPnl.toFixed(2)} (kept ${config.trailingProfitLockPct}% = +$${lockedFloor} of +$${(state.peakTodayNetPnl || 0).toFixed(2)} peak). New entries paused until 00:00 UTC.`
+          );
+        }
       } else {
         let newsEvents: EconomicEventItem[] = [];
         const newsRules: BinaryNewsRestrictions = normalizeNewsRestrictions(config.news, undefined);
@@ -1649,6 +1777,13 @@ export async function runBinaryEngineCycle(
           if (!matchesTradeMarketScope(o.symbol, effectiveScope)) return false;
           if (!allowedTfSet.has(o.timeframe)) return false;
           if ((state.symbolPausedUntil?.[o.symbol] || 0) > Date.now()) return false;
+          const oppSupport = getCachedDerivRiseFallSupport(o.symbol);
+          if (
+            oppSupport?.supported &&
+            !isTimeframeTradableAtMinimum(o.timeframe, oppSupport.minMinutes)
+          ) {
+            return false;
+          }
           if (o.confidence < config.minConfidence) return false;
           if (openList.filter((c) => c.symbol === o.symbol).length >= config.maxTradesPerSymbol) return false;
           if ((Date.now() - (state.lastTradeTimeBySymbol[o.symbol] || 0)) / 1000 < config.cooldownSeconds) return false;
@@ -1669,11 +1804,6 @@ export async function runBinaryEngineCycle(
 
         if (bestOpp && openList.length < config.maxConcurrentTrades) {
           state.aiState = "ANALYZING_CONFLUENCE";
-          appendLog(
-            state,
-            "AI",
-            `${bestOpp.symbol} (${bestOpp.timeframe}) -> ${bestOpp.reasons[0] || bestOpp.strategyUsed} -> Conf ${bestOpp.confidence}% -> Executing ${bestOpp.direction}`
-          );
           const nextStake = computeNextStake(config, state, bestOpp.symbol, bankroll);
           const maxAllowedMinutes = Math.max(
             1,
@@ -1683,7 +1813,7 @@ export async function runBinaryEngineCycle(
           );
           const cappedDuration = Math.min(bestOpp.recommendedExpiryMinutes, maxAllowedMinutes);
           await saveBinaryEngineState(state);
-          await executeBinaryTradeNow({
+          const tradeRes = await executeBinaryTradeNow({
             direction: bestOpp.direction as "CALL" | "PUT",
             symbol: bestOpp.symbol,
             timeframe: bestOpp.timeframe,
@@ -1694,6 +1824,28 @@ export async function runBinaryEngineCycle(
             reasons: bestOpp.reasons,
             isAuto: true,
           });
+
+          const sigKey = `${bestOpp.symbol}:${bestOpp.timeframe}:${bestOpp.direction}:${bestOpp.strategyUsed}`;
+          if (tradeRes.ok) {
+            state.noTradeReason = null;
+            appendLog(
+              state,
+              "AI",
+              `${bestOpp.symbol} (${bestOpp.timeframe}) -> ${bestOpp.strategyUsed} -> Conf ${bestOpp.confidence}% -> ${bestOpp.direction} filled`
+            );
+            state.lastSignalLogKey = sigKey;
+            state.lastSignalLogAt = Date.now();
+          } else {
+            state.noTradeReason = `${bestOpp.symbol} ${bestOpp.direction} blocked: ${tradeRes.error || "order rejected"}`;
+            state.noTradeLoggedAt = Date.now();
+            // One stuck signal must not print the same "executing" line every 10 seconds.
+            if (state.lastSignalLogKey !== sigKey || Date.now() - (state.lastSignalLogAt || 0) > 3 * 60_000) {
+              state.lastSignalLogKey = sigKey;
+              state.lastSignalLogAt = Date.now();
+              appendLog(state, "WARN", `AI ${bestOpp.direction} ${bestOpp.symbol} not placed: ${tradeRes.error || "order rejected"}`);
+            }
+          }
+          await saveBinaryEngineState(state);
           const activeKey = `${activeSym}:${activeTf}`;
           const activeCandles = getCachedActiveChartCandles(activeSym, activeTf);
           return {
@@ -1701,15 +1853,33 @@ export async function runBinaryEngineCycle(
             candles: activeCandles.length > 0 ? activeCandles : state.lastCandlesByKey[activeKey] || [],
             radar,
           };
-        } else if (Date.now() - (g.__lastScannerHeartbeatAt || 0) >= 5 * 60_000) {
-          g.__lastScannerHeartbeatAt = Date.now();
+        } else {
+          // Explain why the bot is idle — "no trades" with no reason is what looks like a bug.
           const nonNeutral = radar.filter((o) => o.direction !== "NEUTRAL");
           const aboveConf = nonNeutral.filter((o) => o.confidence >= config.minConfidence);
-          appendLog(
-            state,
-            "INFO",
-            `Scanner heartbeat: ${chartTargets.length} charts scanned (scope=${effectiveScope}, mode=${config.executionMode}, minConf=${config.minConfidence}%), ${nonNeutral.length} signals (${aboveConf.length} >= minConf), open=${openList.length}/${config.maxConcurrentTrades}`
-          );
+          const durationNote =
+            durationBlockedCharts > 0
+              ? ` · ${durationBlockedCharts} chart(s) skipped: ${durationBlockedSymbols
+                  .slice(0, 3)
+                  .join(", ")}${durationBlockedSymbols.length > 3 ? "…" : ""} need Deriv's minimum expiry`
+              : "";
+          state.noTradeReason =
+            (openList.length >= config.maxConcurrentTrades
+              ? `Max concurrent trades reached (${openList.length}/${config.maxConcurrentTrades})`
+              : nonNeutral.length === 0
+              ? `No directional setup on ${chartTargets.length} charts`
+              : aboveConf.length === 0
+              ? `Best setup ${Math.max(0, ...nonNeutral.map((o) => o.confidence))}% is below your ${config.minConfidence}% threshold`
+              : "Qualifying setups were blocked by cooldown, news or a paused market") + durationNote;
+
+          if (Date.now() - (g.__lastScannerHeartbeatAt || 0) >= 5 * 60_000) {
+            g.__lastScannerHeartbeatAt = Date.now();
+            appendLog(
+              state,
+              "INFO",
+              `Scanner heartbeat: ${chartTargets.length} charts scanned (scope=${effectiveScope}, mode=${config.executionMode}, minConf=${config.minConfidence}%), ${nonNeutral.length} signals (${aboveConf.length} >= minConf), open=${openList.length}/${config.maxConcurrentTrades} — ${state.noTradeReason}`
+            );
+          }
         }
       }
     }

@@ -286,6 +286,9 @@ const poolState: {
   pending: Map<number, PendingReq>;
   heartbeat: ReturnType<typeof setInterval> | null;
   lastPongAt: number;
+  connectedAt: number;
+  reconnects: number;
+  lastError: string;
 } = {
   ws: null,
   connecting: null,
@@ -293,7 +296,30 @@ const poolState: {
   pending: new Map(),
   heartbeat: null,
   lastPongAt: 0,
+  connectedAt: 0,
+  reconnects: 0,
+  lastError: "",
 };
+
+/** Live health of the shared Deriv market socket, surfaced in the dashboard. */
+export function getDerivSocketHealth(): {
+  connected: boolean;
+  latencyMs: number;
+  pendingRequests: number;
+  reconnects: number;
+  lastError: string;
+  connectedForSec: number;
+} {
+  const connected = Boolean(poolState.ws && poolState.ws.readyState === WebSocket.OPEN);
+  return {
+    connected,
+    latencyMs: lastMeasuredLatencyMs,
+    pendingRequests: poolState.pending.size,
+    reconnects: poolState.reconnects,
+    lastError: poolState.lastError,
+    connectedForSec: connected && poolState.connectedAt ? Math.round((Date.now() - poolState.connectedAt) / 1000) : 0,
+  };
+}
 
 /** Ask the socket for a pong; resolves false when the session is gone. */
 async function probePublicSocket(ws: WebSocket, timeoutMs = 4000): Promise<boolean> {
@@ -313,6 +339,7 @@ async function probePublicSocket(ws: WebSocket, timeoutMs = 4000): Promise<boole
 }
 
 function cleanupPublicPool(reason: string) {
+  if (poolState.ws) poolState.lastError = reason;
   if (poolState.heartbeat) {
     clearInterval(poolState.heartbeat);
     poolState.heartbeat = null;
@@ -371,13 +398,27 @@ async function getPublicOptionsSocket(): Promise<WebSocket> {
       lastMeasuredLatencyMs = Math.max(1, Date.now() - startedAt);
       poolState.ws = ws;
       poolState.connecting = null;
+      poolState.connectedAt = Date.now();
+      poolState.reconnects += 1;
+      poolState.lastError = "";
 
       if (poolState.heartbeat) clearInterval(poolState.heartbeat);
       poolState.heartbeat = setInterval(() => {
-        if (poolState.ws && poolState.ws.readyState === WebSocket.OPEN) {
-          try {
-            poolState.ws.send(JSON.stringify({ ping: 1 }));
-          } catch {}
+        const ws = poolState.ws;
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        // A TCP connection can stay "OPEN" long after Deriv stopped answering it. Pinging
+        // without checking for a reply was why the dashboard showed a healthy 300ms socket
+        // while every chart request timed out: requests queued, nothing came back, and the
+        // bot looked alive but could not trade. Any frame counts as proof of life.
+        const silentForMs = Date.now() - (poolState.lastPongAt || poolState.connectedAt || 0);
+        if (silentForMs > 45_000) {
+          cleanupPublicPool(`Deriv public WebSocket silent for ${Math.round(silentForMs / 1000)}s`);
+          return;
+        }
+        try {
+          ws.send(JSON.stringify({ ping: 1 }));
+        } catch {
+          cleanupPublicPool("Deriv public WebSocket send failed");
         }
       }, 15000);
 
@@ -429,52 +470,110 @@ const DERIV_METHOD_KEYS = [
   "proposal",
   "buy",
   "ticks_history",
+  "ticks",
   "active_symbols",
   "proposal_open_contract",
   "portfolio",
   "balance",
+  "contracts_for",
+  "sell",
+  "cancel",
+  "statement",
+  "transaction",
 ];
 
 /**
  * Deriv's Options WebSocket has no "method" field: it resolves the call from a method key in the
  * body ({"proposal": 1, ...}) and otherwise answers {"code":"UnknownMethod",
- * "message":"no recognized method in request"}. The legacy wss://…/websockets/v3 socket accepted
- * {"proposal": {...}}; this one takes the bare integer, so a payload carrying proposal:{...} must
- * be flattened to proposal:1 with the request fields alongside it.
+ * "message":"no recognized method in request"}.
+ *
+ * Two rules matter more than they look:
+ *  - Never append "proposal" to a payload that already names another method. Sending
+ *    {"contracts_for": "frxEURCHF", ...} together with proposal:1 makes the server answer
+ *    "request matches more than one method" and then CLOSE the socket (code 1008). That single
+ *    mistake used to kill the shared chart socket every time the bot checked a contract list.
+ *  - This API only accepts "underlying_symbol". A leftover "symbol" field is rejected with
+ *    InputValidationFailed, so it is renamed for every shape (flat or legacy-nested).
  */
+function normalizeUnderlyingSymbol(body: Record<string, any>): Record<string, any> {
+  if (body.symbol !== undefined && body.underlying_symbol === undefined) {
+    body.underlying_symbol = body.symbol;
+    delete body.symbol;
+  }
+  return body;
+}
+
 export function withDerivMethod(payload: Record<string, any>): Record<string, any> {
   for (const key of DERIV_METHOD_KEYS) {
     if (!Object.prototype.hasOwnProperty.call(payload, key)) continue;
     const value = payload[key];
     if (value === null || typeof value !== "object" || Array.isArray(value)) {
-      return payload; // already in the shape this socket expects
+      // Already a method request; only the symbol field name may need fixing.
+      return normalizeUnderlyingSymbol({ ...payload });
     }
     // Legacy shape {"proposal": {...fields}} -> {"proposal": 1, ...fields}
-    const flattened: Record<string, any> = { ...payload, [key]: 1 };
-    delete flattened[key];
-    return { ...value, [key]: 1, ...flattened };
+    const { [key]: _method, ...rest } = payload;
+    return normalizeUnderlyingSymbol({ ...rest, ...value, [key]: 1 });
   }
-  const body: Record<string, any> = {};
-  for (const [key, value] of Object.entries(payload)) {
-    if (key === "req_id") continue;
-    if (key === "symbol") body.underlying_symbol = value;
-    else body[key] = value;
-  }
-  body.proposal = 1;
-  return body;
+  // A bare payload was historically treated as a proposal request.
+  return normalizeUnderlyingSymbol({ ...payload, proposal: 1 });
 }
 
-async function publicOptionsRpc<T = any>(
-  payload: Record<string, any>,
-  timeoutMs = 15000
-): Promise<T> {
-  const ws = await getPublicOptionsSocket();
-  const reqId = poolState.nextReqId++;
-  if (poolState.nextReqId > 1_000_000) poolState.nextReqId = 1;
+// Cap concurrent frames per public socket. The runner asks for ~50 charts per scan; letting all
+// of them hit one socket at once produced intermittent "socket closed" failures under load.
+const PUBLIC_MAX_INFLIGHT = 6;
+const publicGate: { inflight: number; waiters: Array<() => void> } = { inflight: 0, waiters: [] };
 
-  return new Promise<T>((resolve, reject) => {
+async function acquirePublicSlot(): Promise<void> {
+  if (publicGate.inflight < PUBLIC_MAX_INFLIGHT) {
+    publicGate.inflight += 1;
+    return;
+  }
+  // The releasing request hands its slot straight to the next waiter (inflight stays constant).
+  await new Promise<void>((resolve) => publicGate.waiters.push(resolve));
+}
+
+function releasePublicSlot(): void {
+  const next = publicGate.waiters.shift();
+  if (next) next();
+  else publicGate.inflight = Math.max(0, publicGate.inflight - 1);
+}
+
+function isTransientSocketError(err: unknown): boolean {
+  const msg = String((err as any)?.message || err || "").toLowerCase();
+  return (
+    msg.includes("closed") ||
+    msg.includes("not open") ||
+    msg.includes("stale") ||
+    msg.includes("timed out") ||
+    msg.includes("socket")
+  );
+}
+
+/** One raw round-trip on the pooled public socket. */
+function publicOptionsRpcOnce<T>(payload: Record<string, any>, timeoutMs: number): Promise<T> {
+  return new Promise<T>(async (resolve, reject) => {
+    let ws: WebSocket;
+    try {
+      ws = await getPublicOptionsSocket();
+    } catch (err) {
+      reject(err instanceof Error ? err : new Error(String(err)));
+      return;
+    }
+    const reqId = poolState.nextReqId++;
+    if (poolState.nextReqId > 1_000_000) poolState.nextReqId = 1;
+
     const timer = setTimeout(() => {
       poolState.pending.delete(reqId);
+      // A timeout on a socket that is not answering means the session is dead, not slow.
+      // Forgetting it here makes the single retry reconnect instead of replaying onto a
+      // wedged socket and failing again.
+      if (
+        ws.readyState !== WebSocket.OPEN ||
+        Date.now() - (poolState.lastPongAt || poolState.connectedAt || 0) > 20_000
+      ) {
+        cleanupPublicPool("Deriv public WebSocket stopped answering");
+      }
       reject(new Error("Deriv request timed out"));
     }, timeoutMs);
 
@@ -483,7 +582,7 @@ async function publicOptionsRpc<T = any>(
       poolState.pending.delete(reqId);
       // One dead frame must not fail the whole scan: forget the socket so the next caller
       // reconnects, and report a readable error the runner can retry on.
-      cleanupPublicPool("Deriv public WebSocket closed");
+      if (ws.readyState !== WebSocket.OPEN) cleanupPublicPool("Deriv public WebSocket closed");
       reject(new Error(err?.message || "Deriv public WebSocket closed"));
     };
 
@@ -505,6 +604,28 @@ async function publicOptionsRpc<T = any>(
       onSendFailure(err);
     }
   });
+}
+
+async function publicOptionsRpc<T = any>(
+  payload: Record<string, any>,
+  timeoutMs = 15000,
+  priority = false
+): Promise<T> {
+  // The chart the user is looking at must not wait behind the scanner's ~30 chart frames:
+  // that queue is what made a pair switch take a minute and sometimes time out to an empty
+  // chart. A single priority frame is negligible load on the same socket.
+  if (!priority) await acquirePublicSlot();
+  try {
+    return await publicOptionsRpcOnce<T>(payload, timeoutMs);
+  } catch (err) {
+    // A dropped socket is not an answer. Rebuild it and replay the request exactly once —
+    // chart and contract-list queries are read-only, so replaying cannot duplicate anything.
+    if (!isTransientSocketError(err)) throw err;
+    await new Promise((r) => setTimeout(r, 150));
+    return publicOptionsRpcOnce<T>(payload, timeoutMs);
+  } finally {
+    if (!priority) releasePublicSlot();
+  }
 }
 
 // ============================================================================
@@ -770,7 +891,8 @@ export async function fetchDerivCandles(
   _appId: string | undefined,
   symbol: string,
   granularitySec = 60,
-  count = 150
+  count = 150,
+  opts: { priority?: boolean } = {}
 ): Promise<DerivCandle[]> {
   const safeCount = Math.min(Math.max(count, 20), 5000);
   let all: DerivCandle[] = [];
@@ -790,7 +912,11 @@ export async function fetchDerivCandles(
     };
     if (end === "latest") payload.adjust_start_time = 1;
 
-    const res = await publicOptionsRpc<any>(payload, safeCount > 1000 ? 25000 : 12000);
+    const res = await publicOptionsRpc<any>(
+      payload,
+      safeCount > 1000 ? 25000 : 12000,
+      Boolean(opts.priority)
+    );
     const rawCandles = res?.candles;
     if (!Array.isArray(rawCandles) || rawCandles.length === 0) break;
 
@@ -1138,12 +1264,12 @@ async function getAuthPoolEntry(
   }
 }
 
-async function authOptionsRpc<T = any>(
+async function authOptionsRpcOnce<T>(
   appId: string | undefined,
   apiToken: string,
   payload: Record<string, any>,
-  accountTypeHint?: "demo" | "real",
-  timeoutMs = 15000
+  accountTypeHint: "demo" | "real" | undefined,
+  timeoutMs: number
 ): Promise<{ data: T; account: DerivAccountInfo | null; isPat: boolean }> {
   const entry = await getAuthPoolEntry(appId, apiToken, accountTypeHint);
   if (!entry.ws || entry.ws.readyState !== WebSocket.OPEN) {
@@ -1173,6 +1299,96 @@ async function authOptionsRpc<T = any>(
   });
 
   return { data, account: entry.account, isPat: entry.isPat };
+}
+
+/** True when the failure is the pooled OTP session dying, not Deriv rejecting the request. */
+export function isDerivSocketClosedError(err: unknown): boolean {
+  const msg = String((err as any)?.message || err || "").toLowerCase();
+  if (
+    msg.includes("auth websocket closed") ||
+    msg.includes("authenticated websocket is not open") ||
+    msg.includes("authenticated request timed out")
+  ) {
+    return true;
+  }
+  // Deriv retires the single-use OTP URL quickly and answers a stale session with an auth
+  // error instead of a socket close. Treating those as an order rejection used to park the
+  // symbol (and could look like "OTP invalid" in the log); they are session failures that a
+  // fresh /otp round-trip fixes.
+  const otpFailure =
+    (msg.includes("otp") && (msg.includes("invalid") || msg.includes("expired") || msg.includes("failed"))) ||
+    msg.includes("authorizationrequired") ||
+    msg.includes("authorization failed") ||
+    msg.includes("invalidtoken") ||
+    msg.includes("invalid token") ||
+    msg.includes("token expired");
+  return otpFailure;
+}
+
+async function authOptionsRpc<T = any>(
+  appId: string | undefined,
+  apiToken: string,
+  payload: Record<string, any>,
+  accountTypeHint?: "demo" | "real",
+  timeoutMs = 15000,
+  opts: { retryOnSocketClose?: boolean } = {}
+): Promise<{ data: T; account: DerivAccountInfo | null; isPat: boolean }> {
+  const retry = opts.retryOnSocketClose !== false;
+  try {
+    return await authOptionsRpcOnce<T>(appId, apiToken, payload, accountTypeHint, timeoutMs);
+  } catch (err) {
+    if (!retry || !isDerivSocketClosedError(err)) throw err;
+    // A dead OTP session must not look like a rejected trade. Drop the pool and replay once on
+    // a fresh /otp socket; these reads are idempotent.
+    const safeAppId = sanitizeAppId(appId);
+    cleanupAuthPool(
+      `${safeAppId}:${accountTypeHint || "default"}:${apiToken.trim().slice(-10)}`,
+      String((err as any)?.message || err)
+    );
+    await new Promise((r) => setTimeout(r, 250));
+    return authOptionsRpcOnce<T>(appId, apiToken, payload, accountTypeHint, timeoutMs);
+  }
+}
+
+/**
+ * Last-resort reconciliation used when a purchase frame was sent but the socket died before the
+ * confirmation arrived. Looks for a contract of the same symbol bought seconds ago so the caller
+ * adopts it instead of firing a second order.
+ */
+async function findRecentOpenContract(
+  appId: string | undefined,
+  token: string,
+  hint: "demo" | "real" | undefined,
+  symbol: string,
+  amount: number
+): Promise<any | null> {
+  try {
+    const res = await authOptionsRpc<any>(appId, token, { portfolio: 1 }, hint, 10000);
+    const list: any[] = res.data?.portfolio?.contracts || [];
+    const nowSec = Math.floor(Date.now() / 1000);
+    const match = list.find((c) => {
+      const sym = String(c.underlying_symbol || c.symbol || c.underlying || "");
+      const bought = Number(c.purchase_time || c.date_start || 0);
+      const price = Number(c.buy_price || 0);
+      return (
+        sym === symbol &&
+        bought > 0 &&
+        nowSec - bought <= 180 &&
+        (amount <= 0 || Math.abs(price - amount) <= Math.max(0.5, amount * 0.5))
+      );
+    });
+    if (!match) return null;
+    return {
+      contract_id: Number(match.contract_id),
+      transaction_id: Number(match.transaction_id ?? 0),
+      buy_price: Number(match.buy_price ?? amount),
+      payout: Number(match.payout ?? 0),
+      start_time: Number(match.purchase_time ?? match.date_start ?? nowSec),
+      longcode: match.longcode,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function buyDerivContract(
@@ -1220,6 +1436,7 @@ export async function buyDerivContract(
   let proposal: any = null;
   let b: any = null;
   let lastError: Error | null = null;
+  let buySent = false;
 
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
@@ -1251,6 +1468,7 @@ export async function buyDerivContract(
           `LOW_PAYOUT: ${params.symbol} payout ${actualPayoutPct.toFixed(1)}% is below ${params.minPayoutPct}% minimum`
         );
       }
+      buySent = true;
       const buyRes = await authOptionsRpc<any>(
         appId,
         token,
@@ -1259,7 +1477,9 @@ export async function buyDerivContract(
           price: askPrice * 1.05,
         },
         params.accountTypeHint,
-        15000
+        15000,
+        // Buying is NOT idempotent: never replay a purchase after the frame left the socket.
+        { retryOnSocketClose: false }
       );
       b = buyRes.data?.buy;
       break;
@@ -1292,15 +1512,32 @@ export async function buyDerivContract(
         }
       }
 
-      // A shut market is a normal market state, not a broken connection. This used to tear down
-      // the authorised socket and retry, so a closed forex market churned the single-use OTP
-      // endpoint on every scan and could only ever fail again.
-      if (msg.includes("closed") || msg.includes("not open")) {
+      // A dead OTP session is a transport problem, NOT a closed market. Conflating the two made
+      // the bot park a healthy symbol for two hours every time Deriv recycled the socket.
+      if (isDerivSocketClosedError(lastError)) {
+        cleanupAuthPool(poolKey, lastError.message);
+        if (buySent) {
+          // The purchase frame may have been executed before the socket died. Adopt the contract
+          // instead of re-buying it.
+          const adopted = await findRecentOpenContract(appId, token, params.accountTypeHint, params.symbol, amount);
+          if (adopted) {
+            b = adopted;
+            break;
+          }
+          throw new Error(
+            `DERIV_SOCKET_CLOSED: ${params.symbol} — ${lastError.message}; order state unknown, not retried`
+          );
+        }
+        if (attempt < 2) continue;
+        throw new Error(`DERIV_SOCKET_CLOSED: ${params.symbol} — ${lastError.message}`);
+      }
+
+      // Only Deriv's own "market closed" answer parks the symbol.
+      if (/market.*closed|closed.*market/i.test(msg)) {
         throw new Error(`MARKET_CLOSED: ${params.symbol} — ${lastError.message}`);
       }
 
-      // Genuine transport/session failures: drop the pooled session and try once more.
-      if (msg.includes("timed out") || msg.includes("timeout")) {
+      if (msg.includes("timed out")) {
         cleanupAuthPool(poolKey, lastError.message);
         if (attempt < 2) continue;
       }

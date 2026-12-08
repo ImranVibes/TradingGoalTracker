@@ -16,6 +16,12 @@ import {
   ArrowUpRight,
   Award,
   Bookmark,
+  ChevronDown,
+  Gauge,
+  Target,
+  TrendingUp,
+  WifiOff,
+  Zap,
   Check,
   CheckCircle2,
   Clock,
@@ -172,6 +178,20 @@ export default function BinaryTradingPage() {
   const [bulkAdding, setBulkAdding] = useState(false);
   const [chartResetTrigger, setChartResetTrigger] = useState(0);
   const [refreshingChart, setRefreshingChart] = useState(false);
+  const [derivHealth, setDerivHealth] = useState<{
+    connected: boolean;
+    latencyMs: number;
+    pendingRequests: number;
+    reconnects: number;
+    lastError: string;
+    connectedForSec: number;
+  } | null>(null);
+  const [riskHalt, setRiskHalt] = useState<{ reason: string; until: number; kind: string } | null>(null);
+  const [whyNotTrading, setWhyNotTrading] = useState<string[]>([]);
+  const [marketSupport, setMarketSupport] = useState<
+    Record<string, { supported: boolean | null; minMinutes: number; maxMinutes: number; error: string | null }>
+  >({});
+  const [showAllMarkets, setShowAllMarkets] = useState(false);
 
   const filteredExplorerSymbols = useMemo(() => {
     const q = marketSearch.trim().toLowerCase();
@@ -190,6 +210,15 @@ export default function BinaryTradingPage() {
     // Stable alphabetical order so adding/removing a market NEVER jumps your scroll position
     return [...list].sort((a, b) => a.label.localeCompare(b.label));
   }, [symbols, marketSearch, marketCategory, config?.symbolConfigs]);
+
+  // Deriv's per-market minimum contract duration decides whether the chart on screen can be
+  // traded on its own timeframe (forex Rise/Fall starts at 15m).
+  const TF_MINUTES: Record<string, number> = { "1m": 1, "2m": 2, "3m": 3, "5m": 5, "15m": 15, "1h": 60 };
+  const activeSupport = config ? marketSupport[config.activeSymbol] : undefined;
+  const activeTfMinutes = config ? TF_MINUTES[config.activeTimeframe] ?? 1 : 1;
+  const activeMinExpiry = activeSupport?.supported ? activeSupport.minMinutes || 0 : 0;
+  const activeChartTradable = activeMinExpiry === 0 || activeTfMinutes >= activeMinExpiry;
+
   const [execModeIn, setExecModeIn] = useState<BinaryExecutionMode>("OR_MODE");
   const [stakeModeIn, setStakeModeIn] = useState<"FIXED" | "RISK_PCT">("FIXED");
   const [stakeUsdIn, setStakeUsdIn] = useState(1.0);
@@ -254,6 +283,19 @@ export default function BinaryTradingPage() {
           setCandles(data.candles || []);
           setActivityLog(data.activityLog || []);
           setSymbols(data.symbols || []);
+          setDerivHealth(data.derivHealth || null);
+          setRiskHalt(data.riskHalt || null);
+          setWhyNotTrading(Array.isArray(data.whyNotTrading) ? data.whyNotTrading : []);
+          if (Array.isArray(data.marketSupport)) {
+            setMarketSupport(
+              Object.fromEntries(
+                data.marketSupport.map((m: { symbol: string; supported: boolean | null; minMinutes: number; maxMinutes: number; error: string | null }) => [
+                  m.symbol,
+                  m,
+                ])
+              )
+            );
+          }
 
           if (loading) {
             const c: BinaryConfigView = data.config;
@@ -400,8 +442,12 @@ export default function BinaryTradingPage() {
   };
 
   const handleFocusChart = async (sym: string, tf: BinaryTimeframe) => {
-    if (config && config.activeSymbol !== sym) {
+    if (config && (config.activeSymbol !== sym || config.activeTimeframe !== tf)) {
+      // Clear the previous series immediately. Keeping the old bars under a new pair/timeframe
+      // label for the few seconds the new candle fetch takes reads as "the chart is showing the
+      // wrong interval", which is exactly what made pair switches look broken.
       setCandles([]);
+      setChartResetTrigger((n) => n + 1);
     }
     setConfig((prev) => (prev ? { ...prev, activeSymbol: sym, activeTimeframe: tf } : prev));
     void fetch("/api/binary/config", {
@@ -887,10 +933,29 @@ export default function BinaryTradingPage() {
                   >
                     {aiStateLabel}
                   </span>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-[#07090E] border border-cyan-500/20 text-[#00F0FF] flex items-center gap-1">
-                    <Wifi className="w-3 h-3" />
-                    {wsLatencyMs > 0 ? `${wsLatencyMs}ms` : "WS READY"}
+                  <span
+                    title={
+                      derivHealth
+                        ? `Deriv socket up ${derivHealth.connectedForSec}s · ${derivHealth.reconnects} connects · ${derivHealth.pendingRequests} pending`
+                        : undefined
+                    }
+                    className={`flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] ${
+                      !derivHealth || derivHealth.connected
+                        ? "border-emerald-500/25 bg-emerald-500/10 text-[#10B981]"
+                        : "border-rose-500/30 bg-rose-500/10 text-rose-300"
+                    }`}
+                  >
+                    {!derivHealth || derivHealth.connected ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
+                    {!derivHealth || derivHealth.connected
+                      ? `WS ${derivHealth?.latencyMs || wsLatencyMs || 0}ms`
+                      : "WS RECONNECTING"}
                   </span>
+                  {riskHalt && (
+                    <span className="flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 font-mono text-[10px] text-amber-300">
+                      <Clock className="w-3 h-3" />
+                      RISK PAUSE
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs text-slate-400 mt-0.5">
                   Deriv WebSocket Binary Engine • 6 Short-Expiry Strategies • Market Regime Detection
@@ -956,6 +1021,35 @@ export default function BinaryTradingPage() {
               </button>
             </div>
           </header>
+
+          {config && (riskHalt || !config.autoTradeEnabled) && (
+            <div
+              className={`flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border px-3 py-2 text-[11px] ${
+                riskHalt
+                  ? "border-amber-500/25 bg-amber-500/[0.06] text-amber-200"
+                  : "border-white/10 bg-white/[0.02] text-slate-400"
+              }`}
+            >
+              <span className="flex items-center gap-1.5 font-bold uppercase tracking-[0.12em]">
+                <AlertTriangle className="h-3.5 w-3.5" />
+                {riskHalt ? "Risk pause active" : "Bot disengaged"}
+              </span>
+              <span className="text-[11px]">
+                {riskHalt
+                  ? `${riskHalt.reason} · new entries resume ${new Date(riskHalt.until).toLocaleString()}`
+                  : "No new trades will open until the AI bot is engaged."}
+              </span>
+              {!riskHalt && (
+                <button
+                  type="button"
+                  onClick={() => void handleToggleBot()}
+                  className="ml-auto rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-bold text-[#10B981] hover:bg-emerald-500/20"
+                >
+                  Engage
+                </button>
+              )}
+            </div>
+          )}
 
           {/* 4 KPI CARDS */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
@@ -1064,12 +1158,12 @@ export default function BinaryTradingPage() {
           <div className="flex items-center gap-2 overflow-x-auto pb-1">
             {(
               [
-                { id: "radar", label: "AI Radar & Charts", icon: Radar },
-                { id: "matrix", label: "Market Matrix & Grades", icon: Cpu },
-                { id: "analytics", label: "Strategy Analytics", icon: Award },
+                { id: "radar", label: "Live Desk", icon: Radar },
+                { id: "matrix", label: "Market Matrix", icon: Cpu },
+                { id: "analytics", label: "Analytics", icon: Award },
                 { id: "backtest", label: "Backtest Lab", icon: FlaskConical },
-                { id: "settings", label: "Settings & Risk Control", icon: Settings },
-                { id: "history", label: `Trade History (${closedTrades.length})`, icon: History },
+                { id: "settings", label: "Risk & Settings", icon: Settings },
+                { id: "history", label: `History (${closedTrades.length})`, icon: History },
               ] as const
             ).map((t) => {
               const Icon = t.icon;
@@ -1090,789 +1184,567 @@ export default function BinaryTradingPage() {
             })}
           </div>
 
-          {/* TAB 1: AI RADAR & CHARTS */}
-          {activeTab === "radar" && (
-            <div className="space-y-5">
-              <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-                {/* Left: Chart + Open Contracts */}
-                <div className="xl:col-span-8 space-y-4">
-                  <div className="bg-[#0D111A] border border-[rgba(56,189,248,0.14)] rounded-2xl p-4 space-y-3">
-                    {/* Quick Market Chips (single-line scrollable so 100 markets never push the chart down) */}
-                    <div className="flex items-center gap-1.5 pb-2 border-b border-white/5 overflow-x-auto">
-                      {(config?.symbolConfigs || []).map((sc) => {
-                        const isFocused = sc.symbol === config?.activeSymbol;
-                        return (
-                          <div
-                            key={sc.symbol}
-                            className={`shrink-0 inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-lg text-[11px] font-mono font-bold border transition-all ${
-                              isFocused
-                                ? "bg-[#00F0FF]/15 border-[#00F0FF]/45 text-[#00F0FF]"
-                                : "bg-[#07090E] border-white/10 text-slate-300 hover:border-cyan-500/30"
-                            }`}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => handleFocusChart(sc.symbol, config?.activeTimeframe || "1m")}
-                            >
-                              {sc.symbol}
-                            </button>
-                            {(config?.symbolConfigs.length || 0) > 1 && (
-                              <button
-                                type="button"
-                                onClick={() => handleQuickRemoveMarket(sc.symbol)}
-                                className="text-slate-500 hover:text-[#EF4444] px-0.5"
-                                title={`Remove ${sc.symbol}`}
-                              >
-                                ×
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })}
+          {!config && (
+            // The desk used to render as an empty page while the first status call was in flight.
+            <div className="rounded-2xl border border-[rgba(56,189,248,0.14)] bg-[#0D111A] p-6">
+              <div className="flex items-center gap-2 text-[12px] font-mono text-cyan-300">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Connecting to the binary engine — loading markets, chart and account state…
+              </div>
+              <div className="mt-4 grid animate-pulse grid-cols-1 gap-3 lg:grid-cols-3">
+                <div className="h-48 rounded-xl bg-white/[0.03]" />
+                <div className="h-48 rounded-xl bg-white/[0.03]" />
+                <div className="h-48 rounded-xl bg-white/[0.03]" />
+              </div>
+            </div>
+          )}
 
+                    {/* TAB 1: AI RADAR & LIVE DESK */}
+          {activeTab === "radar" && config && (
+            <div className="space-y-4">
+              {(whyNotTrading.length > 0 || riskHalt) && (
+                <div className="rounded-2xl border border-amber-500/30 bg-amber-500/[0.07] px-4 py-3">
+                  <div className="flex items-start gap-3">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[11px] font-bold uppercase tracking-[0.16em] text-amber-300">
+                        Bot is not opening new trades
+                      </div>
+                      <ul className="mt-1.5 grid gap-1 sm:grid-cols-2">
+                        {whyNotTrading.slice(0, 4).map((reason) => (
+                          <li key={reason} className="flex items-start gap-1.5 text-[12px] text-slate-300">
+                            <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-amber-400" />
+                            <span>{reason}</span>
+                          </li>
+                        ))}
+                      </ul>
+                      {riskHalt && (
+                        <div className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] font-mono text-amber-200">
+                          <Clock className="h-3 w-3" />
+                          Auto-resumes {new Date(riskHalt.until).toLocaleString()}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+                <section className="overflow-hidden rounded-2xl border border-white/10 bg-[#0D111A] xl:col-span-8">
+                  <div className="flex flex-wrap items-center gap-2 border-b border-white/5 px-3 py-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setPickerOpen(true)}
+                      className="flex items-center gap-2 rounded-lg border border-cyan-500/30 bg-[#07090E] px-2.5 py-1.5 transition-colors hover:border-cyan-400/60"
+                    >
+                      <span className="font-mono text-[12px] font-bold text-white">{config.activeSymbol}</span>
+                      <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                    </button>
+                    <div className="flex items-center rounded-lg border border-white/10 bg-[#07090E] p-0.5">
+                      {(["1m", "2m", "3m", "5m", "15m", "1h"] as BinaryTimeframe[]).map((tf) => (
+                        <button
+                          key={tf}
+                          type="button"
+                          onClick={() => void handleFocusChart(config.activeSymbol, tf)}
+                          className={`rounded-md px-2 py-1 font-mono text-[11px] font-bold transition-colors ${
+                            config.activeTimeframe === tf
+                              ? "bg-cyan-500/20 text-[#00F0FF]"
+                              : "text-slate-500 hover:text-slate-200"
+                          }`}
+                        >
+                          {tf}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-baseline gap-2 pl-1">
+                      <span className="font-mono text-[15px] font-bold tabular-nums text-white">
+                        {latestPrice > 0 ? latestPrice.toFixed(latestPrice > 50 ? 3 : 5) : "--"}
+                      </span>
+                      {activeOpp && activeOpp.direction !== "NEUTRAL" && (
+                        <span
+                          className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                            activeOpp.direction === "CALL"
+                              ? "bg-emerald-500/15 text-[#10B981]"
+                              : "bg-rose-500/15 text-[#EF4444]"
+                          }`}
+                        >
+                          {activeOpp.direction} {activeOpp.confidence}%
+                        </span>
+                      )}
+                    </div>
+                    <div className="ml-auto flex items-center gap-1.5">
+                      {!activeChartTradable && (
+                        <span
+                          title={`Deriv only offers Rise/Fall from ${activeMinExpiry}m on ${config.activeSymbol}. A ${config.activeTimeframe} signal here would be filled with a longer contract, so this chart is view-only — switch to ${activeMinExpiry}m or longer.`}
+                          className="flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1 font-mono text-[10px] font-bold text-amber-300"
+                        >
+                          <AlertTriangle className="h-3 w-3" />
+                          VIEW-ONLY · MIN {activeMinExpiry}m
+                        </span>
+                      )}
+                      <span className="hidden rounded-lg border border-white/10 bg-[#07090E] px-2 py-1 font-mono text-[10px] text-slate-400 sm:inline">
+                        {candles.length.toLocaleString()} bars
+                      </span>
                       <button
                         type="button"
-                        onClick={() => setPickerOpen(true)}
-                        className="shrink-0 ml-auto px-2.5 py-1 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-[11px] font-semibold text-[#00F0FF] flex items-center gap-1"
+                        onClick={() => void handleRefreshChart()}
+                        disabled={refreshingChart}
+                        title="Reload this chart from Deriv"
+                        className="rounded-lg border border-white/10 bg-[#07090E] p-1.5 text-slate-400 transition-colors hover:border-cyan-500/40 hover:text-white disabled:opacity-40"
                       >
-                        <Sliders className="w-3 h-3" />
-                        Matrix ({config?.symbolConfigs.length ?? 0}/100)
-                      </button>
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-2.5 flex-wrap">
-                        <div className="flex items-center gap-1 bg-[#07090E] border border-white/10 rounded-xl p-1">
-                          {(["1m", "2m", "3m", "5m", "15m", "1h"] as const).map((tf) => (
-                            <button
-                              key={tf}
-                              onClick={() => handleFocusChart(config?.activeSymbol || "R_100", tf)}
-                              className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold ${
-                                config?.activeTimeframe === tf
-                                  ? "bg-[#00F0FF] text-slate-950"
-                                  : "text-slate-400 hover:text-white"
-                              }`}
-                            >
-                              {tf}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-3">
-                        {activeOpp && (
-                          <span className="px-2.5 py-1 rounded-lg text-[10px] font-mono font-bold bg-[#07090E] border border-cyan-500/20 text-cyan-300">
-                            REGIME: {activeOpp.regime.replace("_", " ")}
-                          </span>
-                        )}
-                        <span className="text-lg font-mono tabular-nums font-bold text-[#00F0FF]">
-                          {latestPrice > 0 ? latestPrice.toFixed(4) : "—"}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={handleRefreshChart}
-                          disabled={refreshingChart}
-                          title="Refresh chart candles & reset price scale"
-                          className="p-1.5 rounded-lg bg-[#07090E] border border-white/10 hover:border-cyan-500/40 text-slate-300 hover:text-[#00F0FF] transition-all disabled:opacity-50"
-                        >
-                          <RefreshCw className={`w-3.5 h-3.5 ${refreshingChart ? "animate-spin" : ""}`} />
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Clear Live Signal Banner */}
-                    {activeOpp && (
-                      <div
-                        className={`px-3.5 py-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${
-                          activeOpp.direction === "CALL"
-                            ? "bg-emerald-500/10 border-emerald-500/35"
-                            : activeOpp.direction === "PUT"
-                            ? "bg-rose-500/10 border-rose-500/35"
-                            : "bg-[#07090E] border-white/10"
-                        }`}
-                      >
-                        <div className="flex items-center gap-2.5">
-                          <span
-                            className={`px-2.5 py-0.5 rounded-md font-mono font-extrabold text-[11px] ${
-                              activeOpp.direction === "CALL"
-                                ? "bg-[#10B981] text-slate-950"
-                                : activeOpp.direction === "PUT"
-                                ? "bg-[#EF4444] text-white"
-                                : "bg-slate-800 text-slate-300"
-                            }`}
-                          >
-                            {activeOpp.direction === "CALL"
-                              ? "SIGNAL: CALL ↑"
-                              : activeOpp.direction === "PUT"
-                              ? "SIGNAL: PUT ↓"
-                              : "SCANNING"}
-                          </span>
-                          <span className="font-mono font-bold text-white">
-                            {activeOpp.confidence}% Conf
-                          </span>
-                          <span className="text-slate-300 truncate max-w-md">
-                            {activeOpp.reasons[0]}
-                          </span>
-                        </div>
-                        <span className="font-mono text-[11px] text-cyan-300">
-                          Expiry: {activeOpp.recommendedExpiryMinutes}m · {activeOpp.strategyUsed}
-                        </span>
-                      </div>
-                    )}
-
-                    <BinaryLiveChart
-                      candles={candles}
-                      symbol={config?.activeSymbol || "R_100"}
-                      timeframe={config?.activeTimeframe || "1m"}
-                      entrySpot={activeOpenOnChart?.entrySpot}
-                      direction={activeOpenOnChart?.direction}
-                      signalDirection={activeOpp?.direction}
-                      resetTrigger={chartResetTrigger}
-                    />
-                  </div>
-
-                  {/* Live Running Trades / Active Open Contracts (Always visible) */}
-                  <div className="bg-[#0D111A] border border-cyan-500/25 rounded-2xl p-4 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <div className="text-xs font-bold text-white flex items-center gap-2">
-                        <Clock
-                          className={`w-4 h-4 text-[#00F0FF] ${
-                            openContracts.length > 0 ? "animate-pulse" : ""
-                          }`}
-                        />
-                        LIVE RUNNING TRADES ({openContracts.length})
-                      </div>
-                      <span
-                        className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
-                          openContracts.length > 0
-                            ? "bg-emerald-500/15 border-emerald-500/35 text-[#10B981]"
-                            : "bg-slate-800/70 border-white/10 text-slate-400"
-                        }`}
-                      >
-                        {openContracts.length > 0 ? `${openContracts.length} ACTIVE` : "0 RUNNING"}
-                      </span>
-                    </div>
-
-                    {openContracts.length === 0 ? (
-                      <div className="py-4 text-center text-xs text-slate-500 border border-dashed border-white/10 rounded-xl bg-[#07090E]/60">
-                        No live running trades right now — active trades will appear here with real-time countdown &amp; ITM/OTM status.
-                      </div>
-                    ) : (
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                        {openContracts.map((c) => {
-                          const spot =
-                            c.symbol === config?.activeSymbol && latestPrice > 0
-                              ? latestPrice
-                              : c.currentSpot;
-                          const inMoney =
-                            (c.direction === "CALL" && spot > c.entrySpot) ||
-                            (c.direction === "PUT" && spot < c.entrySpot);
-                          return (
-                            <div
-                              key={c.id}
-                              className={`p-3 rounded-xl border ${
-                                inMoney
-                                  ? "bg-emerald-950/25 border-emerald-500/35"
-                                  : "bg-rose-950/25 border-rose-500/35"
-                              }`}
-                            >
-                              <div className="flex items-center justify-between mb-1.5">
-                                <div className="flex items-center gap-2 font-mono text-xs">
-                                  <span
-                                    className={`px-2 py-0.5 rounded font-bold ${
-                                      c.direction === "CALL"
-                                        ? "bg-emerald-500/20 text-[#10B981]"
-                                        : "bg-rose-500/20 text-[#EF4444]"
-                                    }`}
-                                  >
-                                    {c.direction}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setActiveTab("radar");
-                                      void handleFocusChart(c.symbol, (c.timeframe as BinaryTimeframe) || "1m");
-                                      window.scrollTo({ top: 0, behavior: "smooth" });
-                                    }}
-                                    className="font-bold text-white hover:text-[#00F0FF] underline underline-offset-2 decoration-cyan-500/40 cursor-pointer"
-                                    title={`Open ${c.symbol} chart`}
-                                  >
-                                    {c.symbol}
-                                  </button>
-                                  <span className="text-slate-400">{c.durationMinutes}m</span>
-                                </div>
-                                <span className="font-mono tabular-nums text-sm font-bold text-[#00F0FF]">
-                                  {formatCountdown(c.expiryTime, nowMs)}
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between text-[11px] font-mono text-slate-300">
-                                <span>Entry: {c.entrySpot.toFixed(4)}</span>
-                                <span>Spot: {spot.toFixed(4)}</span>
-                                <span className={inMoney ? "text-[#10B981] font-bold" : "text-[#EF4444] font-bold"}>
-                                  {inMoney ? "ITM" : "OTM"} (${c.stakeUsd.toFixed(2)})
-                                </span>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* Right: 1-Click Market Explorer & Manual Execution */}
-                <div className="xl:col-span-4 space-y-4">
-                  {/* 1-Click Live Market Explorer & Auto-Calibrator */}
-                  <div className="bg-[#0D111A] border border-[rgba(56,189,248,0.14)] rounded-2xl p-4 space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="text-xs font-bold uppercase tracking-wider text-[#00F0FF] flex items-center gap-1.5">
-                        <Sparkles className="w-4 h-4" />
-                        Market Explorer
-                      </h3>
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-[10px] font-mono text-slate-400">
-                          {config?.symbolConfigs.length ?? 0}/150
-                        </span>
-                        <button
-                          type="button"
-                          onClick={handleSyncAndCalibrateAll}
-                          disabled={bulkAdding}
-                          title={`Add all Rise/Fall Deriv markets & keep only ${calMinWinRateIn}%+ win-rate setups`}
-                          className="px-2 py-1 rounded-lg text-[10px] font-bold bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-[#10B981] disabled:opacity-40 transition-all flex items-center gap-1"
-                        >
-                          {bulkAdding ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <Sparkles className="w-3 h-3" />
-                          )}
-                          Scan All ({calMinWinRateIn}%+)
-                        </button>
-                        {(config?.symbolConfigs.length ?? 0) > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (!config) return;
-                              const kept =
-                                config.symbolConfigs.find((s) => s.symbol === config.activeSymbol) ||
-                                config.symbolConfigs[0];
-                              if (kept) {
-                                void patchConfig(
-                                  { symbolConfigs: [kept], activeSymbol: kept.symbol },
-                                  `Cleared extra markets (kept ${kept.symbol})`
-                                );
-                              }
-                            }}
-                            title="Keep only the current chart market"
-                            className="px-2 py-1 rounded-lg text-[10px] font-bold bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-rose-300 transition-all"
-                          >
-                            Clear
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => handleBulkAddMarkets(filteredExplorerSymbols)}
-                          disabled={bulkAdding || (config?.symbolConfigs.length ?? 0) >= 150}
-                          title="Add up to 20 filtered markets & auto-calibrate winning strategies"
-                          className="px-2 py-1 rounded-lg text-[10px] font-bold bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-[#00F0FF] disabled:opacity-40 transition-all flex items-center gap-1"
-                        >
-                          {bulkAdding ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <Plus className="w-3 h-3" />
-                          )}
-                          +20
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Trading Presets Bar (1-click Winning Preset & Custom Presets) */}
-                    <div className="bg-[#07090E] border border-emerald-500/25 rounded-xl p-2.5 space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1">
-                          <Bookmark className="w-3 h-3" />
-                          Trading Presets
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={presetBusy}
-                            onClick={() => void handleApplyPreset("winning_preset_80_100")}
-                            className="px-2 py-0.5 rounded bg-gradient-to-r from-emerald-500/25 to-cyan-500/20 border border-emerald-400/40 text-emerald-300 hover:text-white text-[10px] font-bold flex items-center gap-1 transition-all disabled:opacity-50"
-                            title="Load 14 live-verified 80-100% setups across Synthetics, OTC, Crypto & 15m Forex"
-                          >
-                            <Sparkles className="w-2.5 h-2.5" />
-                            Winning Preset (80–100%)
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setShowSavePresetBox((v) => !v)}
-                            className="px-2 py-0.5 rounded bg-white/5 border border-white/10 text-slate-300 hover:text-white text-[10px] font-semibold flex items-center gap-1"
-                          >
-                            <Save className="w-2.5 h-2.5" />
-                            Save
-                          </button>
-                        </div>
-                      </div>
-
-                      {presets.length > 0 && (
-                        <div className="flex items-center gap-1.5">
-                          <select
-                            value={selectedPresetId}
-                            onChange={(e) => setSelectedPresetId(e.target.value)}
-                            className="flex-1 bg-[#0D111A] border border-white/10 rounded-lg px-2 py-1 text-[11px] text-white outline-none"
-                          >
-                            {presets.map((p) => (
-                              <option key={p.id} value={p.id}>
-                                {p.name} ({p.symbolConfigs.length} pairs)
-                              </option>
-                            ))}
-                          </select>
-                          <button
-                            type="button"
-                            disabled={presetBusy}
-                            onClick={() => void handleApplyPreset(selectedPresetId)}
-                            className="px-2.5 py-1 rounded-lg bg-[#00F0FF]/15 border border-[#00F0FF]/35 text-[#00F0FF] hover:bg-[#00F0FF]/25 text-[10px] font-bold disabled:opacity-50"
-                          >
-                            Load
-                          </button>
-                          {selectedPresetId !== "winning_preset_80_100" && (
-                            <button
-                              type="button"
-                              disabled={presetBusy}
-                              onClick={() => void handleDeletePreset(selectedPresetId)}
-                              className="p-1 rounded-lg bg-rose-500/10 border border-rose-500/25 text-rose-400 hover:bg-rose-500/20 disabled:opacity-50"
-                              title="Delete selected custom preset"
-                            >
-                              <Trash2 className="w-3 h-3" />
-                            </button>
-                          )}
-                        </div>
-                      )}
-
-                      {showSavePresetBox && (
-                        <div className="flex items-center gap-1.5 pt-1">
-                          <input
-                            type="text"
-                            value={newPresetName}
-                            onChange={(e) => setNewPresetName(e.target.value)}
-                            placeholder="Preset name (e.g. London Forex 15m)"
-                            className="flex-1 bg-[#0D111A] border border-white/15 rounded-lg px-2.5 py-1 text-[11px] text-white placeholder-slate-500 outline-none focus:border-[#00F0FF]"
-                          />
-                          <button
-                            type="button"
-                            disabled={presetBusy || !newPresetName.trim()}
-                            onClick={() => void handleSavePreset()}
-                            className="px-2.5 py-1 rounded-lg bg-emerald-500 text-black text-[10px] font-bold hover:bg-emerald-400 disabled:opacity-50"
-                          >
-                            Save
-                          </button>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Scanner Filter Bar: Min Win % & Allowed Timeframes (persisted to Settings) */}
-                    <div className="bg-[#07090E] border border-white/10 rounded-xl p-2.5 space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                          Min Win % Filter
-                        </span>
-                        <div className="flex items-center gap-1">
-                          {[55, 60, 65, 70, 75].map((pct) => (
-                            <button
-                              key={pct}
-                              type="button"
-                              onClick={() => {
-                                setCalMinWinRateIn(pct);
-                                void patchConfig(
-                                  { calibrationMinWinRate: pct },
-                                  `Min Win Rate set to ${pct}%`
-                                );
-                              }}
-                              className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold transition-all ${
-                                calMinWinRateIn === pct
-                                  ? "bg-[#00F0FF]/20 text-[#00F0FF] border border-[#00F0FF]/40"
-                                  : "bg-[#0D111A] text-slate-400 border border-white/5 hover:text-white"
-                              }`}
-                            >
-                              {pct}%
-                            </button>
-                          ))}
-                          <NumericInput
-                            min={45}
-                            max={85}
-                            allowDecimal={false}
-                            value={calMinWinRateIn}
-                            onChangeValue={(v) => {
-                              const clamped = Math.min(Math.max(Math.round(v || 60), 45), 85);
-                              setCalMinWinRateIn(clamped);
-                              void patchConfig(
-                                { calibrationMinWinRate: clamped },
-                                `Min Win Rate set to ${clamped}%`
-                              );
-                            }}
-                            className="w-11 bg-[#0D111A] border border-white/15 rounded px-1.5 py-0.5 text-[10px] font-mono text-white text-center"
-                          />
-                        </div>
-                      </div>
-
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                          Trade Timeframes
-                        </span>
-                        <div className="flex flex-wrap items-center gap-1 justify-end">
-                          {(["1m", "2m", "3m", "5m", "15m", "1h"] as BinaryTimeframe[]).map((tf) => {
-                            const active = allowedTfsIn.includes(tf);
-                            return (
-                              <button
-                                key={tf}
-                                type="button"
-                                onClick={() => {
-                                  const next = active
-                                    ? allowedTfsIn.filter((t) => t !== tf)
-                                    : [...allowedTfsIn, tf];
-                                  if (next.length === 0) {
-                                    showToast("error", "Keep at least 1 trading timeframe");
-                                    return;
-                                  }
-                                  setAllowedTfsIn(next);
-                                  void patchConfig(
-                                    { allowedTimeframes: next },
-                                    `Trading Timeframes: ${next.join(", ")}`
-                                  );
-                                }}
-                                className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold transition-all ${
-                                  active
-                                    ? "bg-emerald-500/20 text-[#10B981] border border-emerald-500/40"
-                                    : "bg-[#0D111A] text-slate-500 border border-white/5 hover:text-white"
-                                }`}
-                              >
-                                {tf}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                          Trade Markets
-                        </span>
-                        <div className="flex flex-wrap items-center gap-1 justify-end">
-                          {(
-                            [
-                              { id: "ALL", label: "All" },
-                              { id: "FOREX", label: "Forex" },
-                              { id: "OTC", label: "OTC / Synth" },
-                              { id: "CRYPTO", label: "Crypto" },
-                              { id: "COMMODITIES", label: "Metals" },
-                            ] as const
-                          ).map((sc) => (
-                            <button
-                              key={sc.id}
-                              type="button"
-                              onClick={() => {
-                                setTradeScopeIn(sc.id);
-                                if (sc.id === "FOREX") setMarketCategory("Forex");
-                                else if (sc.id === "OTC") setMarketCategory("Synthetic");
-                                else if (sc.id === "CRYPTO") setMarketCategory("Crypto");
-                                else if (sc.id === "COMMODITIES") setMarketCategory("Commodities");
-                                else setMarketCategory("All");
-                                // Forex requires 15m+ minimum expiry on Deriv; auto-enable 15m if needed
-                                const nextTfs =
-                                  (sc.id === "FOREX" || sc.id === "COMMODITIES") &&
-                                  !allowedTfsIn.includes("15m") &&
-                                  !allowedTfsIn.includes("1h")
-                                    ? ([...allowedTfsIn, "15m"] as BinaryTimeframe[])
-                                    : allowedTfsIn;
-                                if (nextTfs !== allowedTfsIn) setAllowedTfsIn(nextTfs);
-                                void patchConfig(
-                                  { tradeMarketScope: sc.id, allowedTimeframes: nextTfs },
-                                  `Trading Scope: ${sc.label} markets${nextTfs !== allowedTfsIn ? " (15m auto-enabled)" : ""}`
-                                );
-                              }}
-                              className={`px-2 py-0.5 rounded text-[10px] font-bold transition-all ${
-                                tradeScopeIn === sc.id
-                                  ? "bg-[#00F0FF]/20 text-[#00F0FF] border border-[#00F0FF]/45"
-                                  : "bg-[#0D111A] text-slate-400 border border-white/5 hover:text-white"
-                              }`}
-                            >
-                              {sc.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Search & Category Filters */}
-                    <div className="space-y-2">
-                      <div className="relative">
-                        <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                        <input
-                          type="text"
-                          value={marketSearch}
-                          onChange={(e) => setMarketSearch(e.target.value)}
-                          placeholder="Search Deriv markets (R_100, EURUSD, Gold...)"
-                          className="w-full pl-8 pr-7 py-1.5 rounded-lg bg-[#07090E] border border-white/10 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-500/40"
-                        />
-                        {marketSearch && (
-                          <button
-                            type="button"
-                            onClick={() => setMarketSearch("")}
-                            className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-white"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        )}
-                      </div>
-                      <div className="flex flex-wrap gap-1">
-                        {(["All", "Active", "Synthetic", "Forex", "Commodities", "Crypto"] as const).map(
-                          (cat) => (
-                            <button
-                              key={cat}
-                              type="button"
-                              onClick={() => setMarketCategory(cat)}
-                              className={`px-2 py-0.5 rounded-md text-[10px] font-semibold transition-all ${
-                                marketCategory === cat
-                                  ? "bg-cyan-500/20 text-[#00F0FF] border border-cyan-500/40"
-                                  : "bg-[#07090E] text-slate-400 border border-white/5 hover:text-white"
-                              }`}
-                            >
-                              {cat === "Active"
-                                ? `Active (${config?.symbolConfigs.length ?? 0})`
-                                : cat}
-                            </button>
-                          )
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Scrollable Market List with 1-Click Add / Auto-Calibrate */}
-                    <div className="space-y-1.5 max-h-[270px] overflow-y-auto pr-1">
-                      {filteredExplorerSymbols.length === 0 ? (
-                        <div className="text-center py-6 text-xs text-slate-500">
-                          No markets match &ldquo;{marketSearch}&rdquo;
-                        </div>
-                      ) : (
-                        filteredExplorerSymbols.map((symObj) => {
-                          const activeCfg = config?.symbolConfigs.find(
-                            (s) => s.symbol === symObj.symbol
-                          );
-                          const isAdded = Boolean(activeCfg);
-                          const isFocused = config?.activeSymbol === symObj.symbol;
-                          const isCalibrating = calibratingSyms.includes(symObj.symbol);
-
-                          return (
-                            <div
-                              key={symObj.symbol}
-                              className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border transition-all ${
-                                isFocused
-                                  ? "bg-cyan-500/10 border-[#00F0FF]/45"
-                                  : isAdded
-                                  ? "bg-emerald-500/[0.04] border-emerald-500/20 hover:border-emerald-500/40"
-                                  : "bg-[#07090E] border-white/5 hover:border-cyan-500/25"
-                              }`}
-                            >
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  isAdded
-                                    ? handleFocusChart(
-                                        symObj.symbol,
-                                        config?.activeTimeframe || "1m"
-                                      )
-                                    : handleQuickAddMarket(symObj.symbol)
-                                }
-                                className="flex-1 min-w-0 text-left"
-                              >
-                                <div className="flex items-center gap-1.5">
-                                  <span className="font-mono text-xs font-bold text-white truncate">
-                                    {symObj.symbol}
-                                  </span>
-                                  <span className="text-[9px] px-1.5 py-0.2 rounded bg-slate-800/80 text-slate-400 font-mono">
-                                    {symObj.category}
-                                  </span>
-                                </div>
-                                <div className="text-[10px] text-slate-400 truncate">
-                                  {symObj.label}
-                                </div>
-                              </button>
-
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                {isCalibrating ? (
-                                  <span className="px-2 py-1 rounded-lg bg-cyan-500/15 border border-cyan-500/30 text-[10px] font-mono text-[#00F0FF] flex items-center gap-1">
-                                    <Loader2 className="w-3 h-3 animate-spin" />
-                                    Calibrating
-                                  </span>
-                                ) : isAdded ? (
-                                  <>
-                                    <span
-                                      title="Active & calibrated strategies"
-                                      className="px-2 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-mono font-bold text-[#10B981] flex items-center gap-1"
-                                    >
-                                      <Check className="w-3 h-3" />
-                                      {activeCfg?.enabledStrategies.length ?? 0} strats
-                                    </span>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleQuickRemoveMarket(symObj.symbol)}
-                                      title={`Remove ${symObj.symbol}`}
-                                      className="p-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/25 border border-rose-500/20 text-rose-400 transition-all"
-                                    >
-                                      <X className="w-3 h-3" />
-                                    </button>
-                                  </>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleQuickAddMarket(symObj.symbol)}
-                                    className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-[10px] font-bold text-[#00F0FF] transition-all flex items-center gap-1"
-                                  >
-                                    <Plus className="w-3 h-3" />
-                                    Add
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Quick Manual Binary Order */}
-                  <div className="bg-[#0D111A] border border-[rgba(56,189,248,0.14)] rounded-2xl p-4 space-y-3">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-bold text-slate-300">MANUAL BINARY ORDER</span>
-                      <span className="font-mono text-[#10B981]">
-                        ~{activeOpp?.payoutPct ?? 90}% PAYOUT
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <div>
-                        <label className="text-[10px] text-slate-400 block mb-1">Stake ($0.35+)</label>
-                        <NumericInput
-                          min={0.35}
-                          value={manualStake}
-                          onChangeValue={setManualStake}
-                          className="w-full bg-[#07090E] border border-white/15 rounded-xl px-3 py-2 text-xs font-mono font-bold text-white"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-[10px] text-slate-400 block mb-1">Duration (Min)</label>
-                        <select
-                          value={manualDurationMin}
-                          onChange={(e) => setManualDurationMin(Number(e.target.value))}
-                          className="w-full bg-[#07090E] border border-white/15 rounded-xl px-3 py-2 text-xs font-mono font-bold text-white"
-                        >
-                          <option value={1}>1 Min</option>
-                          <option value={2}>2 Min</option>
-                          <option value={3}>3 Min</option>
-                          <option value={5}>5 Min</option>
-                          <option value={15}>15 Min</option>
-                          <option value={60}>60 Min</option>
-                        </select>
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <button
-                        onClick={() => handleManualTrade("CALL")}
-                        disabled={placingSide !== null}
-                        className="py-3 rounded-xl bg-[#10B981] hover:brightness-110 text-slate-950 font-bold text-xs flex items-center justify-center gap-1 shadow-[0_0_20px_rgba(16,185,129,0.25)] disabled:opacity-50"
-                      >
-                        <ArrowUpRight className="w-4 h-4 stroke-[2.5]" />
-                        CALL / RISE
-                      </button>
-                      <button
-                        onClick={() => handleManualTrade("PUT")}
-                        disabled={placingSide !== null}
-                        className="py-3 rounded-xl bg-[#EF4444] hover:brightness-110 text-white font-bold text-xs flex items-center justify-center gap-1 shadow-[0_0_20px_rgba(239,68,68,0.25)] disabled:opacity-50"
-                      >
-                        <ArrowDownRight className="w-4 h-4 stroke-[2.5]" />
-                        PUT / FALL
+                        <RefreshCw className={`h-3.5 w-3.5 ${refreshingChart ? "animate-spin" : ""}`} />
                       </button>
                     </div>
                   </div>
-                </div>
-              </div>
 
-              {/* AI OPPORTUNITY MATRIX (Moved below Chart & Market Explorer) */}
-              <div className="bg-[#0D111A] border border-[rgba(56,189,248,0.14)] rounded-2xl p-4 space-y-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-[#00F0FF] flex items-center gap-1.5">
-                    <Radar className="w-4 h-4" />
-                    AI Opportunity Matrix
-                  </h3>
-                  <span className="text-[10px] font-mono text-slate-400">
-                    {radar.length} LIVE CHARTS
-                  </span>
-                </div>
+                  <BinaryLiveChart
+                    candles={candles}
+                    symbol={config.activeSymbol}
+                    timeframe={config.activeTimeframe}
+                    entrySpot={activeOpenOnChart?.entrySpot}
+                    direction={activeOpenOnChart?.direction}
+                    signalDirection={activeOpp?.direction || "NEUTRAL"}
+                    resetTrigger={chartResetTrigger}
+                  />
 
-                {radar.length === 0 ? (
-                  <div className="text-center py-4 text-xs text-slate-500">
-                    Scanning active markets for setups...
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 max-h-[280px] overflow-y-auto pr-1">
-                    {radar.map((opp) => (
-                      <div
-                        key={opp.key}
-                        onClick={() => handleFocusChart(opp.symbol, opp.timeframe)}
-                        className={`p-2.5 rounded-xl border cursor-pointer transition-all ${
-                          opp.symbol === config?.activeSymbol &&
-                          opp.timeframe === config?.activeTimeframe
-                            ? "bg-cyan-500/10 border-[#00F0FF]/45"
-                            : "bg-[#07090E] border-white/5 hover:border-cyan-500/25"
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="font-mono text-xs font-bold text-white truncate">
-                              {opp.symbol}
-                            </span>
-                            <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] font-mono text-slate-300">
-                              {opp.timeframe}
-                            </span>
-                          </div>
-                          <span
-                            className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold shrink-0 ${
-                              opp.direction === "CALL"
-                                ? "bg-emerald-500/20 text-[#10B981]"
-                                : opp.direction === "PUT"
-                                ? "bg-rose-500/20 text-[#EF4444]"
-                                : "bg-slate-800 text-slate-400"
-                            }`}
-                          >
-                            {opp.direction} {opp.confidence}%
-                          </span>
-                        </div>
-                        <div className="mt-1 text-[10px] font-mono text-slate-400 truncate">
-                          {opp.regime.replace("_", " ")}
-                        </div>
-                        <div className="mt-1.5 h-1 w-full bg-slate-800 rounded-full overflow-hidden">
-                          <div
-                            className={`h-full transition-all ${
-                              opp.direction === "CALL"
-                                ? "bg-[#10B981]"
-                                : opp.direction === "PUT"
-                                ? "bg-[#EF4444]"
-                                : "bg-cyan-500/40"
-                            }`}
-                            style={{ width: `${opp.confidence}%` }}
-                          />
-                        </div>
+                  <div className="grid grid-cols-2 divide-x divide-white/5 border-t border-white/5 sm:grid-cols-4">
+                    {[
+                      { label: "Signal", value: activeOpp ? (activeOpp.direction === "NEUTRAL" ? "WAIT" : activeOpp.direction) : "--" },
+                      { label: "Confidence", value: activeOpp ? `${activeOpp.confidence}%` : "--" },
+                      { label: "Expiry", value: activeOpp ? `${activeOpp.recommendedExpiryMinutes}m` : `${manualDurationMin}m` },
+                      { label: "Payout", value: activeOpp ? `${activeOpp.payoutPct.toFixed(0)}%` : "--" },
+                    ].map((cell) => (
+                      <div key={cell.label} className="px-3 py-2">
+                        <div className="text-[9px] font-bold uppercase tracking-[0.14em] text-slate-500">{cell.label}</div>
+                        <div className="mt-0.5 font-mono text-[13px] font-bold text-slate-100">{cell.value}</div>
                       </div>
                     ))}
                   </div>
-                )}
+
+                  <div className="flex flex-wrap items-end gap-2 border-t border-white/5 px-3 py-3">
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[9px] font-bold uppercase tracking-[0.14em] text-slate-500">Stake (USD)</span>
+                      <NumericInput
+                        min={0.35}
+                        value={manualStake}
+                        onChangeValue={setManualStake}
+                        className="w-24 rounded-lg border border-white/10 bg-[#07090E] px-2 py-1.5 font-mono text-xs text-white outline-none focus:border-cyan-500/50"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[9px] font-bold uppercase tracking-[0.14em] text-slate-500">Duration</span>
+                      <select
+                        value={manualDurationMin}
+                        onChange={(e) => setManualDurationMin(Number(e.target.value))}
+                        className="w-20 rounded-lg border border-white/10 bg-[#07090E] px-2 py-1.5 font-mono text-xs text-white outline-none focus:border-cyan-500/50"
+                      >
+                        {[1, 2, 3, 5, 15, 60].map((m) => (
+                          <option key={m} value={m}>
+                            {m}m
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <div className="ml-auto flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleManualTrade("CALL")}
+                        disabled={placingSide !== null}
+                        className="flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-[11px] font-bold uppercase tracking-wide text-black transition-colors hover:bg-emerald-400 disabled:opacity-50"
+                      >
+                        {placingSide === "CALL" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ArrowUpRight className="h-3.5 w-3.5" />}
+                        Buy Rise
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleManualTrade("PUT")}
+                        disabled={placingSide !== null}
+                        className="flex items-center gap-1.5 rounded-lg bg-rose-500 px-4 py-2 text-[11px] font-bold uppercase tracking-wide text-white transition-colors hover:bg-rose-400 disabled:opacity-50"
+                      >
+                        {placingSide === "PUT" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ArrowDownRight className="h-3.5 w-3.5" />}
+                        Buy Fall
+                      </button>
+                    </div>
+                  </div>
+                </section>
+
+                <div className="space-y-4 xl:col-span-4">
+                  <section className="rounded-2xl border border-white/10 bg-[#0D111A]">
+                    <div className="flex items-center justify-between border-b border-white/5 px-4 py-3">
+                      <h3 className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.14em] text-slate-300">
+                        <Activity className="h-3.5 w-3.5 text-[#00F0FF]" />
+                        Open Positions
+                      </h3>
+                      <span className="font-mono text-[10px] text-slate-500">
+                        {openContracts.length}/{config.maxConcurrentTrades}
+                      </span>
+                    </div>
+                    <div className="max-h-[260px] space-y-2 overflow-y-auto p-3">
+                      {openContracts.length === 0 ? (
+                        <div className="rounded-xl border border-dashed border-white/10 px-3 py-6 text-center">
+                          <p className="text-[12px] text-slate-400">No live contracts</p>
+                          <p className="mt-1 text-[11px] text-slate-600">
+                            The scanner opens one automatically when a setup clears {config.minConfidence}% confidence.
+                          </p>
+                        </div>
+                      ) : (
+                        openContracts.map((c) => (
+                          <div key={c.id} className="rounded-xl border border-white/5 bg-[#07090E] p-2.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-mono text-[12px] font-bold text-white">{c.symbol}</span>
+                                <span className="rounded bg-slate-800 px-1 py-0.5 font-mono text-[9px] text-slate-400">{c.timeframe}</span>
+                              </div>
+                              <span
+                                className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                                  c.direction === "CALL" ? "bg-emerald-500/15 text-[#10B981]" : "bg-rose-500/15 text-[#EF4444]"
+                                }`}
+                              >
+                                {c.direction}
+                              </span>
+                            </div>
+                            <div className="mt-1.5 flex items-center justify-between font-mono text-[10px] text-slate-400">
+                              <span>Stake ${c.stakeUsd.toFixed(2)}</span>
+                              <span className="text-amber-300">{formatCountdown(c.expiryTime, nowMs)}</span>
+                              <span className="text-slate-300">${c.potentialPayoutUsd.toFixed(2)}</span>
+                            </div>
+                            <div className="mt-1 h-0.5 w-full overflow-hidden rounded-full bg-slate-800">
+                              <div
+                                className="h-full bg-[#00F0FF] transition-all"
+                                style={{
+                                  width: `${
+                                    Math.min(
+                                      100,
+                                      Math.max(
+                                        0,
+                                        100 - ((c.expiryTime - nowMs) / (c.durationMinutes * 60_000)) * 100
+                                      )
+                                    )
+                                  }%`,
+                                }}
+                              />
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </section>
+
+                  <section className="rounded-2xl border border-white/10 bg-[#0D111A]">
+                    <div className="border-b border-white/5 px-4 py-3">
+                      <h3 className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.14em] text-slate-300">
+                        <Gauge className="h-3.5 w-3.5 text-[#00F0FF]" />
+                        Scanner Health
+                      </h3>
+                    </div>
+                    <div className="grid grid-cols-2 gap-px bg-white/5">
+                      <div className="bg-[#0D111A] px-4 py-2.5">
+                        <div className="text-[9px] font-bold uppercase tracking-[0.14em] text-slate-500">Markets</div>
+                        <div className="font-mono text-[13px] font-bold text-white">{config.symbolConfigs.length}</div>
+                      </div>
+                      <div className="bg-[#0D111A] px-4 py-2.5">
+                        <div className="text-[9px] font-bold uppercase tracking-[0.14em] text-slate-500">Charts</div>
+                        <div className="font-mono text-[13px] font-bold text-white">{radar.length}</div>
+                      </div>
+                      <div className="bg-[#0D111A] px-4 py-2.5">
+                        <div className="text-[9px] font-bold uppercase tracking-[0.14em] text-slate-500">Socket</div>
+                        <div className={`flex items-center gap-1.5 font-mono text-[12px] font-bold ${derivHealth?.connected ? "text-[#10B981]" : "text-[#EF4444]"}`}>
+                          {derivHealth?.connected ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
+                          {derivHealth?.connected ? `${derivHealth.latencyMs}ms` : "DOWN"}
+                        </div>
+                      </div>
+                      <div className="bg-[#0D111A] px-4 py-2.5">
+                        <div className="text-[9px] font-bold uppercase tracking-[0.14em] text-slate-500">Day P&amp;L</div>
+                        <div className={`font-mono text-[12px] font-bold ${(metrics?.todayNetPnl ?? 0) >= 0 ? "text-[#10B981]" : "text-[#EF4444]"}`}>
+                          {(metrics?.todayNetPnl ?? 0) >= 0 ? "+" : ""}
+                          {(metrics?.todayNetPnl ?? 0).toFixed(2)}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="space-y-2 border-t border-white/5 p-3">
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleBot()}
+                        className={`flex w-full items-center justify-center gap-2 rounded-lg px-3 py-2 text-[11px] font-bold uppercase tracking-wide transition-colors ${
+                          config.autoTradeEnabled
+                            ? "border border-rose-500/30 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20"
+                            : "bg-emerald-500 text-black hover:bg-emerald-400"
+                        }`}
+                      >
+                        {config.autoTradeEnabled ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                        {config.autoTradeEnabled ? "Pause Auto-Trading" : "Engage AI Bot"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSyncAndCalibrateAll}
+                        disabled={bulkAdding}
+                        className="flex w-full items-center justify-center gap-2 rounded-lg border border-white/10 bg-[#07090E] px-3 py-2 text-[11px] font-bold text-slate-300 transition-colors hover:border-cyan-500/40 hover:text-white disabled:opacity-40"
+                      >
+                        {bulkAdding ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                        Rescan All Markets
+                      </button>
+                    </div>
+                  </section>
+                </div>
               </div>
 
-              {/* LIVE AI DECISION STREAM ("Neural Thought Feed") */}
-              <div className="bg-[#0D111A] border border-[rgba(56,189,248,0.14)] rounded-2xl p-4 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-[#00F0FF] flex items-center gap-2">
-                    <Terminal className="w-4 h-4" />
-                    Neural Thought Feed (Live AI Decision Stream)
+              <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+                <section className="rounded-2xl border border-white/10 bg-[#0D111A] xl:col-span-7">
+                  <div className="flex flex-wrap items-center gap-2 border-b border-white/5 px-4 py-3">
+                    <h3 className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.14em] text-slate-300">
+                      <Radar className="h-3.5 w-3.5 text-[#00F0FF]" />
+                      Market Explorer
+                    </h3>
+                    <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                      {config.symbolConfigs.length}/150 tracked
+                    </span>
+                    <div className="ml-auto flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleSyncAndCalibrateAll()}
+                        disabled={bulkAdding}
+                        title={`Sync every Rise/Fall market and keep setups above ${calMinWinRateIn}% win-rate`}
+                        className="flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[10px] font-bold text-[#10B981] transition-colors hover:bg-emerald-500/20 disabled:opacity-40"
+                      >
+                        {bulkAdding ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
+                        Scan All
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleBulkAddMarkets(filteredExplorerSymbols)}
+                        disabled={bulkAdding || config.symbolConfigs.length >= 150}
+                        title="Add the next 20 filtered markets and calibrate them"
+                        className="flex items-center gap-1 rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2 py-1 text-[10px] font-bold text-[#00F0FF] transition-colors hover:bg-cyan-500/20 disabled:opacity-40"
+                      >
+                        <Plus className="h-3 w-3" />
+                        Add 20
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 border-b border-white/5 px-4 py-2.5">
+                    <div className="relative min-w-[160px] flex-1">
+                      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+                      <input
+                        value={marketSearch}
+                        onChange={(e) => setMarketSearch(e.target.value)}
+                        placeholder="Search market or name"
+                        className="w-full rounded-lg border border-white/10 bg-[#07090E] py-1.5 pl-8 pr-2 text-[12px] text-white placeholder-slate-500 outline-none focus:border-cyan-500/50"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {(["All", "Active", "Synthetic", "Forex", "Commodities", "Crypto"] as const).map((cat) => (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setMarketCategory(cat)}
+                          className={`rounded-md px-2 py-1 text-[10px] font-semibold transition-colors ${
+                            marketCategory === cat
+                              ? "border border-cyan-500/40 bg-cyan-500/20 text-[#00F0FF]"
+                              : "border border-white/5 bg-[#07090E] text-slate-400 hover:text-white"
+                          }`}
+                        >
+                          {cat}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="max-h-[360px] overflow-y-auto p-2">
+                    {filteredExplorerSymbols.length === 0 ? (
+                      <div className="py-8 text-center text-[12px] text-slate-500">No market matches that search</div>
+                    ) : (
+                      (showAllMarkets ? filteredExplorerSymbols : filteredExplorerSymbols.slice(0, 14)).map((symObj) => {
+                        const activeCfg = config.symbolConfigs.find((s) => s.symbol === symObj.symbol);
+                        const isFocused = config.activeSymbol === symObj.symbol;
+                        const isCalibrating = calibratingSyms.includes(symObj.symbol);
+                        return (
+                          <div
+                            key={symObj.symbol}
+                            className={`mb-1 flex items-center gap-2 rounded-xl border px-2.5 py-2 transition-colors ${
+                              isFocused
+                                ? "border-cyan-500/40 bg-cyan-500/10"
+                                : activeCfg
+                                ? "border-emerald-500/20 bg-emerald-500/[0.04] hover:border-emerald-500/40"
+                                : "border-white/5 bg-[#07090E] hover:border-cyan-500/25"
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                activeCfg
+                                  ? void handleFocusChart(symObj.symbol, config.activeTimeframe)
+                                  : void handleQuickAddMarket(symObj.symbol)
+                              }
+                              className="min-w-0 flex-1 text-left"
+                            >
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate font-mono text-[12px] font-bold text-white">{symObj.symbol}</span>
+                                <span className="rounded bg-slate-800/80 px-1 py-0.5 font-mono text-[9px] text-slate-400">{symObj.category}</span>
+                              </div>
+                              <div className="truncate text-[10px] text-slate-500">{symObj.label}</div>
+                            </button>
+
+                            <div className="flex shrink-0 items-center gap-1">
+                              {isCalibrating ? (
+                                <span className="flex items-center gap-1 rounded-lg border border-cyan-500/30 bg-cyan-500/15 px-1.5 py-1 font-mono text-[10px] text-[#00F0FF]">
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                  Calibrating
+                                </span>
+                              ) : activeCfg ? (
+                                <>
+                                  <span className="hidden rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-1 font-mono text-[10px] text-[#10B981] sm:inline">
+                                    {activeCfg.timeframes.join(" ")}
+                                  </span>
+                                  {(() => {
+                                    const m = marketSupport[symObj.symbol];
+                                    if (!m || !m.supported || !m.minMinutes) return null;
+                                    const tooShort = activeCfg.timeframes.some(
+                                      (tf) => (TF_MINUTES[tf] ?? 1) < m.minMinutes
+                                    );
+                                    return (
+                                      <span
+                                        title={
+                                          tooShort
+                                            ? `Deriv needs a ${m.minMinutes}m+ contract here — shorter timeframes in this market's list never trade`
+                                            : `Deriv minimum expiry ${m.minMinutes}m`
+                                        }
+                                        className={`hidden rounded-lg border px-1.5 py-1 font-mono text-[10px] lg:inline ${
+                                          tooShort
+                                            ? "border-amber-500/30 bg-amber-500/10 text-amber-300"
+                                            : "border-white/10 bg-[#0D111A] text-slate-400"
+                                        }`}
+                                      >
+                                        min {m.minMinutes}m
+                                      </span>
+                                    );
+                                  })()}
+                                  <span className="hidden rounded-lg border border-white/10 bg-[#0D111A] px-1.5 py-1 font-mono text-[10px] text-slate-400 lg:inline">
+                                    {activeCfg.enabledStrategies.length} strats
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleQuickRemoveMarket(symObj.symbol)}
+                                    title={`Remove ${symObj.symbol}`}
+                                    className="rounded-lg border border-rose-500/20 bg-rose-500/10 p-1 text-rose-400 transition-colors hover:bg-rose-500/25"
+                                  >
+                                    <X className="h-3 w-3" />
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleQuickAddMarket(symObj.symbol)}
+                                  className="flex items-center gap-1 rounded-lg border border-cyan-500/35 bg-cyan-500/15 px-2 py-1 text-[10px] font-bold text-[#00F0FF] transition-colors hover:bg-cyan-500/25"
+                                >
+                                  <Plus className="h-3 w-3" />
+                                  Add
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                  {filteredExplorerSymbols.length > 14 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllMarkets((v) => !v)}
+                      className="w-full border-t border-white/5 py-2 text-[11px] font-semibold text-slate-400 transition-colors hover:text-white"
+                    >
+                      {showAllMarkets ? "Show fewer markets" : `Show all ${filteredExplorerSymbols.length} markets`}
+                    </button>
+                  )}
+                </section>
+
+                <section className="rounded-2xl border border-white/10 bg-[#0D111A] xl:col-span-5">
+                  <div className="flex items-center justify-between border-b border-white/5 px-4 py-3">
+                    <h3 className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.14em] text-slate-300">
+                      <Zap className="h-3.5 w-3.5 text-[#00F0FF]" />
+                      AI Opportunity Matrix
+                    </h3>
+                    <span className="font-mono text-[10px] text-slate-500">{radar.length} charts</span>
+                  </div>
+                  <div className="max-h-[368px] overflow-y-auto">
+                    {radar.length === 0 ? (
+                      <div className="px-4 py-10 text-center text-[12px] text-slate-500">
+                        Waiting for the first scan to finish...
+                      </div>
+                    ) : (
+                      <table className="w-full text-left">
+                        <thead className="sticky top-0 bg-[#0D111A] text-[9px] uppercase tracking-[0.12em] text-slate-500">
+                          <tr>
+                            <th className="px-4 py-2 font-bold">Market</th>
+                            <th className="px-2 py-2 font-bold">TF</th>
+                            <th className="px-2 py-2 font-bold">Bias</th>
+                            <th className="px-2 py-2 font-bold">Conf</th>
+                            <th className="px-4 py-2 text-right font-bold">Payout</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {[...radar]
+                            .sort((a, b) => b.confidence - a.confidence)
+                            .slice(0, 24)
+                            .map((opp) => (
+                              <tr
+                                key={opp.key}
+                                onClick={() => void handleFocusChart(opp.symbol, opp.timeframe)}
+                                className={`cursor-pointer border-t border-white/5 transition-colors hover:bg-white/[0.03] ${
+                                  opp.symbol === config.activeSymbol && opp.timeframe === config.activeTimeframe
+                                    ? "bg-cyan-500/[0.07]"
+                                    : ""
+                                }`}
+                              >
+                                <td className="px-4 py-2 font-mono text-[11px] font-bold text-white">{opp.symbol}</td>
+                                <td className="px-2 py-2 font-mono text-[10px] text-slate-400">{opp.timeframe}</td>
+                                <td className="px-2 py-2">
+                                  <span
+                                    className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-bold ${
+                                      opp.direction === "CALL"
+                                        ? "bg-emerald-500/15 text-[#10B981]"
+                                        : opp.direction === "PUT"
+                                        ? "bg-rose-500/15 text-[#EF4444]"
+                                        : "bg-slate-800 text-slate-500"
+                                    }`}
+                                  >
+                                    {opp.direction === "NEUTRAL" ? "WAIT" : opp.direction}
+                                  </span>
+                                </td>
+                                <td className="px-2 py-2">
+                                  <div className="flex items-center gap-1.5">
+                                    <div className="h-1 w-10 overflow-hidden rounded-full bg-slate-800">
+                                      <div
+                                        className={`h-full ${opp.direction === "CALL" ? "bg-[#10B981]" : opp.direction === "PUT" ? "bg-[#EF4444]" : "bg-slate-600"}`}
+                                        style={{ width: `${opp.confidence}%` }}
+                                      />
+                                    </div>
+                                    <span className="font-mono text-[10px] text-slate-300">{opp.confidence}%</span>
+                                  </div>
+                                </td>
+                                <td className="px-4 py-2 text-right font-mono text-[10px] text-slate-400">
+                                  {opp.payoutPct.toFixed(0)}%
+                                </td>
+                              </tr>
+                            ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+                </section>
+              </div>
+
+              <section className="rounded-2xl border border-white/10 bg-[#0D111A]">
+                <div className="flex items-center justify-between border-b border-white/5 px-4 py-3">
+                  <h3 className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.14em] text-slate-300">
+                    <Terminal className="h-3.5 w-3.5 text-[#00F0FF]" />
+                    Decision Feed
+                    <span className="ml-1 rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[9px] font-normal text-slate-400">
+                      live
+                    </span>
                   </h3>
                   <button
+                    type="button"
                     onClick={() =>
                       fetch("/api/binary/trade", {
                         method: "POST",
@@ -1880,24 +1752,20 @@ export default function BinaryTradingPage() {
                         body: JSON.stringify({ action: "clear_logs" }),
                       }).then(() => fetchStatus(true))
                     }
-                    className="text-[11px] text-slate-400 hover:text-white"
+                    className="text-[11px] text-slate-500 transition-colors hover:text-white"
                   >
-                    Clear Feed
+                    Clear
                   </button>
                 </div>
-                <div className="bg-[#07090E] border border-white/5 rounded-xl p-3 max-h-52 overflow-y-auto space-y-1.5 font-mono text-[11px]">
+                <div className="max-h-56 space-y-1 overflow-y-auto px-4 py-3 font-mono text-[11px]">
                   {activityLog.length === 0 ? (
-                    <div className="text-slate-500">
-                      [{new Date().toLocaleTimeString()}] Neural engine standing by. Engage AI Bot or run a scan.
-                    </div>
+                    <div className="text-slate-500">Engine standing by. Engage the bot or rescan a market.</div>
                   ) : (
                     activityLog.map((entry) => (
-                      <div key={entry.id} className="flex items-start gap-2.5">
-                        <span className="text-slate-500 shrink-0">
-                          [{new Date(entry.timestamp).toLocaleTimeString()}]
-                        </span>
+                      <div key={entry.id} className="flex items-start gap-2">
+                        <span className="shrink-0 text-slate-600">{new Date(entry.timestamp).toLocaleTimeString()}</span>
                         <span
-                          className={`shrink-0 font-bold ${
+                          className={`w-11 shrink-0 font-bold ${
                             entry.level === "AI"
                               ? "text-[#00F0FF]"
                               : entry.level === "TRADE"
@@ -1906,17 +1774,17 @@ export default function BinaryTradingPage() {
                               ? "text-amber-400"
                               : entry.level === "ERROR"
                               ? "text-[#EF4444]"
-                              : "text-slate-400"
+                              : "text-slate-500"
                           }`}
                         >
-                          [{entry.level}]
+                          {entry.level}
                         </span>
-                        <span className="text-slate-200">{entry.message}</span>
+                        <span className="min-w-0 flex-1 break-words text-slate-300">{entry.message}</span>
                       </div>
                     ))
                   )}
                 </div>
-              </div>
+              </section>
             </div>
           )}
 
@@ -2551,13 +2419,16 @@ export default function BinaryTradingPage() {
                 </div>
               </div>
 
-              <div className="flex justify-end">
+              <div className="sticky bottom-0 -mx-5 -mb-5 flex flex-wrap items-center justify-between gap-3 rounded-b-2xl border-t border-white/10 bg-[#0D111A]/95 px-5 py-3 backdrop-blur">
+                <span className="text-[11px] text-slate-500">
+                  Applied to the next scan cycle. Risk pauses resume automatically at 00:00 UTC.
+                </span>
                 <button
                   type="submit"
                   disabled={savingSettings}
-                  className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-[#00F0FF] to-[#10B981] text-slate-950 text-xs font-bold hover:brightness-110 disabled:opacity-50"
+                  className="rounded-xl bg-gradient-to-r from-[#00F0FF] to-[#10B981] px-6 py-2.5 text-xs font-bold text-slate-950 hover:brightness-110 disabled:opacity-50"
                 >
-                  {savingSettings ? "Saving..." : "Save All Neural & Risk Settings"}
+                  {savingSettings ? "Saving..." : "Save Risk & Bot Settings"}
                 </button>
               </div>
             </form>

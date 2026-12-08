@@ -102,10 +102,13 @@ export function BinaryMarketMatrixStats({
         <div className="space-y-1">
           <h4 className="text-sm font-bold text-white flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-[#00F0FF]" />
-            Database Market × Strategy Calibration Matrix (5,000 Candles · 1m–5m)
+            Market × Strategy Calibration Matrix (5,000 candles · 1m–1h)
           </h4>
           <p className="text-xs text-slate-400">
-            Tests all 14 strategies on 5,000 candles across 1m, 2m, 3m, 4m &amp; 5m expiries, grades each strategy (S–F), saves to database, and auto-enables only winning strategies (skips weak charts).
+            Backtests all 14 strategies on 5,000 candles for every timeframe you allow (1m, 2m, 3m,
+            5m, 15m, 1h), grades each one S–F, saves the result, and keeps only the setups above your
+            minimum win rate. Timeframes shorter than Deriv&apos;s minimum expiry for a market are
+            marked view-only instead of being traded.
           </p>
         </div>
 

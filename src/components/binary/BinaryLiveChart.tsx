@@ -225,8 +225,11 @@ export function BinaryLiveChart({
       </div>
       <div ref={containerRef} className="w-full h-full" />
       {candles.length === 0 && (
-        <div className="absolute inset-0 flex items-center justify-center text-xs font-mono text-cyan-400/70">
-          Establishing Deriv WebSocket candle stream for {symbol}...
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 px-6 text-center text-xs font-mono text-cyan-400/70">
+          <span>Loading Deriv candles for {symbol} · {timeframe}…</span>
+          <span className="text-[10px] text-slate-500">
+            If this stays empty, Deriv is not serving this interval for this market — try another timeframe.
+          </span>
         </div>
       )}
     </div>
