@@ -54,6 +54,7 @@ CMD_PATH = os.path.join(COMMON_BRIDGE_DIR, "cmd.txt")
 CMD_TMP_PATH = os.path.join(COMMON_BRIDGE_DIR, "cmd.tmp")
 
 _cmd_lock = threading.Lock()
+_PREWARMED = False
 
 # A first MT5 launch recompiles the whole MQL5 library; allow for it before giving up.
 CONNECT_WAIT_SEC = float(os.environ.get("MT5_CONNECT_WAIT_SEC", "240"))
@@ -434,6 +435,15 @@ def ensure_bridge_ea_compiled(term_dir: str):
     os.makedirs(experts_dir, exist_ok=True)
     dst_mq5 = os.path.join(experts_dir, "BridgeEA.mq5")
     dst_ex5 = os.path.join(experts_dir, "BridgeEA.ex5")
+
+    # Recompiling an attached EA tears it down mid-run: every reconnect used to rebuild it, so
+    # the terminal kept saying "expert loaded successfully" while the EA's timer never ran.
+    # The Wine drive is persistent now, so compile once per shipped source instead.
+    try:
+        if os.path.isfile(dst_ex5) and os.path.getmtime(dst_ex5) >= os.path.getmtime("/app/BridgeEA.mq5"):
+            return
+    except OSError:
+        pass
 
     shutil.copyfile("/app/BridgeEA.mq5", dst_mq5)
     shutil.chown(dst_mq5, user="abc", group="abc")
@@ -861,7 +871,12 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
     ensure_bridge_ea_compiled(term_dir)
     # Pre-warm the MQL5 library. A terminal that finds it stale recompiles 131 files on start
     # (~60s on Wine) and cancels the EA that is still initialising, so the login never lands.
-    prewarm_mql5_library(term_dir)
+    # Once per container: the compile stamp survives in the Wine volume, and repeating it on
+    # every reconnect just stalls the terminal for a minute.
+    global _PREWARMED
+    if not _PREWARMED:
+        prewarm_mql5_library(term_dir)
+        _PREWARMED = True
 
     ini_path = "/config/.wine/drive_c/mt5_autologin.ini"
     with open(ini_path, "w", encoding="utf-8") as f:
