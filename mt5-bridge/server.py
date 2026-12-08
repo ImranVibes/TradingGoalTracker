@@ -748,9 +748,9 @@ def _startup_restore() -> None:
         # session now, while the API is still starting, so the first /connect is a plain login.
         _ensure_terminal_installed()
         try:
-            terms = discover_terminals()
-            if terms:
-                _launch_terminal_with_config(terms[0])
+            # Never fall back to terms[0]: that is the stock MetaQuotes terminal, which knows
+            # none of Exness's servers and cannot log the account in.
+            _start_terminal_with_saved_login()
         except Exception as exc:  # noqa: BLE001
             print(f"[mt5-bridge] terminal autostart skipped: {exc}", flush=True)
         time.sleep(25.0)
