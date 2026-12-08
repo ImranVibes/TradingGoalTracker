@@ -21,7 +21,7 @@ const STYLES = `
   animation: bxrGlow 3.4s ease-in-out forwards;
 }
 .bxr-robot {
-  position: absolute; left: 50%; bottom: 4vh; width: min(430px, 84vw); height: min(430px, 84vh);
+  position: absolute; left: 50%; bottom: 8vh; width: min(460px, 86vw); height: min(460px, 60vh);
   transform: translate(-50%, 78vh);
   animation: bxrRise 3.6s cubic-bezier(.22,.9,.28,1) forwards;
   will-change: transform, opacity;
@@ -30,10 +30,10 @@ const STYLES = `
 @keyframes bxrRise {
   0%   { transform: translate(-50%, 78vh) scale(.9); opacity: 0; }
   14%  { opacity: 1; }
-  44%  { transform: translate(-50%, 6vh) scale(1); opacity: 1; }
-  60%  { transform: translate(-50%, 6vh) scale(1); opacity: 1; }
-  80%  { transform: translate(-50%, 2vh) scale(1.03); opacity: .45; }
-  100% { transform: translate(-50%, 0) scale(1.05); opacity: 0; }
+  44%  { transform: translate(-50%, 0) scale(1); opacity: 1; }
+  60%  { transform: translate(-50%, 0) scale(1); opacity: 1; }
+  80%  { transform: translate(-50%, -2vh) scale(1.03); opacity: .45; }
+  100% { transform: translate(-50%, -5vh) scale(1.05); opacity: 0; }
 }
 @keyframes bxrGlow { 0% { opacity: 0; } 45% { opacity: 1; } 100% { opacity: .25; } }
 @media (prefers-reduced-motion: reduce) {
@@ -85,8 +85,11 @@ export function Robot3D() {
             alt: "3D trading robot",
             autoplay: true,
             "animation-name": "Idle",
-            "camera-orbit": "0deg 78deg 2.4m",
-            "field-of-view": "28deg",
+            "camera-orbit": "0deg 80deg 7m",
+            "camera-target": "auto",
+            "field-of-view": "40deg",
+            "min-camera-orbit": "auto 70deg 4m",
+            "max-camera-orbit": "auto 95deg 12m",
             "shadow-intensity": "1",
             "shadow-softness": "0.8",
             exposure: "1.1",

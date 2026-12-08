@@ -34,6 +34,8 @@ function applySecurityHeaders(res: NextResponse): NextResponse {
   res.headers.set("X-Frame-Options", "DENY");
   res.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
   res.headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  // Account data and admin responses must never sit in a shared cache.
+  res.headers.set("Cache-Control", "private, no-store");
   return res;
 }
 
