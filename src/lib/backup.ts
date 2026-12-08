@@ -37,7 +37,21 @@ export interface BackupResult {
  * and demo account — and the referral/audit metadata.
  */
 export async function buildBackupPayload(): Promise<{ filename: string; content: string }> {
-  const [users, settings] = await Promise.all([listUsers(), getAllSettingValues()]);
+  const [users, settingsRaw] = await Promise.all([listUsers(), getAllSettingValues()]);
+  // Candle caches and scanner snapshots are rebuildable from Deriv and made the daily
+  // file ~12 MB. Keep the durable state (accounts, trades, config) and drop those.
+  const settings: Record<string, any> = {};
+  for (const [key, value] of Object.entries(settingsRaw)) {
+    if (key.startsWith("binary_engine_state_v2") && value && typeof value === "object") {
+      settings[key] = {
+        ...(value as Record<string, any>),
+        lastCandlesByKey: {},
+        radarOpportunities: [],
+      };
+    } else {
+      settings[key] = value;
+    }
+  }
   const snapshot = {
     app: "TradingSetup / binary.vibetools.digital",
     version: 1,
