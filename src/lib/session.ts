@@ -75,6 +75,22 @@ export async function requireBotAccess(req: NextRequest): Promise<Gate> {
   return { ok: true, user };
 }
 
+/**
+ * Shares the session between the journal host and the binary subdomain while keeping
+ * it off unrelated domains. Localhost and bare IPs stay host-only.
+ */
+export function sessionCookieDomain(hostHeader: string | null): string | undefined {
+  const configured = (process.env.APP_COOKIE_DOMAIN || "").trim();
+  if (configured) return configured;
+  const hostname = (hostHeader || "").split(":")[0].toLowerCase();
+  if (!hostname || hostname === "localhost" || /^\d+\.\d+\.\d+\.\d+$/.test(hostname)) {
+    return undefined;
+  }
+  const parts = hostname.split(".");
+  if (parts.length < 3) return undefined;
+  return `.${parts.slice(-2).join(".")}`;
+}
+
 export async function issueSessionCookie(
   res: NextResponse,
   user: AppUser,
@@ -97,6 +113,7 @@ export async function issueSessionCookie(
     sameSite: "lax",
     secure: isHttps,
     path: "/",
+    domain: sessionCookieDomain(req.headers.get("host")),
     maxAge: SESSION_MAX_AGE_SECONDS,
   });
 }
