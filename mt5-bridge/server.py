@@ -236,6 +236,32 @@ def staged_installers() -> list:
     return out
 
 
+_BROKER_INSTALL_LOCK = threading.Lock()
+_BROKER_INSTALLING = {"server": ""}
+
+
+def _install_broker_in_background(server_name: str) -> None:
+    """Add the broker terminal without blocking the caller: setup takes minutes."""
+    srv = (server_name or "").strip()
+    if not srv:
+        return
+    with _BROKER_INSTALL_LOCK:
+        if _BROKER_INSTALLING["server"] == srv:
+            return
+        _BROKER_INSTALLING["server"] = srv
+
+    def run():
+        try:
+            print(f"[mt5-bridge] installing terminal for {srv} in the background", flush=True)
+            install_for_broker(srv)
+            print(f"[mt5-bridge] install for {srv} done: {discover_terminals()[:2]}", flush=True)
+        finally:
+            with _BROKER_INSTALL_LOCK:
+                _BROKER_INSTALLING["server"] = ""
+
+    threading.Thread(target=run, daemon=True).start()
+
+
 def _wait_for_wine_prefix(timeout_sec: float = 900.0) -> bool:
     """Block until s6 has created the Wine drive, then hand it to the MT5 user.
 
@@ -344,11 +370,15 @@ def find_terminal_dir(server_name: str) -> str:
     if named:
         return named
 
-    for path in terminals:
-        if os.path.isfile(os.path.join(os.path.dirname(path), "MQL5", "Experts", "BridgeEA.ex5")):
-            return os.path.dirname(path)
-
-    return os.path.dirname(terminals[0])
+    # Nothing on disk can serve this broker -- typically the stock MetaQuotes terminal the
+    # image installs, which carries no broker servers. Install the broker's own terminal in
+    # the background and let the caller retry instead of failing a login against the wrong
+    # terminal (which is what produced "MT5 terminal not connected" after every deploy).
+    _install_broker_in_background(server_name)
+    raise HTTPException(
+        status_code=503,
+        detail=f"Installing the {server_name} terminal; MT5 will be ready in a few minutes",
+    )
 
 
 def prewarm_mql5_library(term_dir: str):
@@ -746,6 +776,9 @@ def _ensure_terminal_installed() -> None:
 
 def _connect(req: ConnectReq, authorization: Optional[str]):
     check_auth(authorization)
+    # Remember the account before anything can fail: a restart then knows which broker
+    # terminal to install even if this very attempt is refused.
+    _remember_session(req.login, req.password, req.server, req.symbol)
     os.makedirs(bridge_dir(), exist_ok=True)
     subprocess.run(["chown", "-R", "abc:abc", "/config/.wine/drive_c/users/abc/AppData/Roaming/MetaQuotes"], check=False)
 
