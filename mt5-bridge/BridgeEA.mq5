@@ -27,10 +27,13 @@ string ResolveGoldSymbol(string preferred = "")
    if(g_goldSymbol != "" && SymbolSelect(g_goldSymbol, true))
       return g_goldSymbol;
 
+   // SymbolSelect(.., true) asks the terminal to synchronise the symbol and can block for minutes
+   // right after a restart ("initializing ... failed with code 0 (symbol synchronization timeout)").
+   // Existence is instant and is all the EA needs: CopyRates pulls history for a symbol on its own.
    string candidates[] = {"XAUUSD", "XAUUSDm", "XAUUSDc", "XAUUSDm.", "XAUUSD.r", "XAUUSD.raw", "XAUUSD+", "XAUUSDpro", "GOLD", "XAU/USD"};
    for(int i = 0; i < ArraySize(candidates); i++)
    {
-      if(SymbolSelect(candidates[i], true))
+      if(SymbolInfoInteger(candidates[i], SYMBOL_EXIST))
       {
          g_goldSymbol = candidates[i];
          return g_goldSymbol;
@@ -226,8 +229,8 @@ void HandleCandles(string id, string sym, string tf, int count)
    else if(tf == "4h") period = PERIOD_H4;
    else if(tf == "1d") period = PERIOD_D1;
 
-   // Make sure the terminal has history for this symbol before reading.
-   if(SymbolSelect(rsym, true) == false)
+   // Never force a symbol synchronisation here: it blocks the timer and MT5 then kills the EA.
+   if(!SymbolInfoInteger(rsym, SYMBOL_EXIST))
    {
       WriteTextFileAtomic("bridge\\res_" + id + ".json", "bridge\\res_" + id + ".tmp",
                           "{\"success\":false,\"error\":\"symbol select failed\"}");

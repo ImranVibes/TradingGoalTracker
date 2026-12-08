@@ -934,7 +934,9 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
     # terminal from THIS install counts as already starting; anything else is replaced.
     running = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout.upper()
     ours = os.path.basename(term_dir).upper()
-    already_running = bool(ours) and ours in running
+    # A live terminal that is not writing snapshots is wedged (symbol sync, EA removed, ...), so
+    # it is replaced. Only a terminal that is actually reporting counts as "already starting".
+    already_running = bool(ours) and ours in running and read_snapshot(max_age_sec=30.0) is not None
     if not already_running:
         subprocess.run(["pkill", "-TERM", "-u", "abc", "-f", "terminal64.exe"], check=False)
         time.sleep(3)
