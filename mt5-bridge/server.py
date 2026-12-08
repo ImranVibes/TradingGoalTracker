@@ -929,10 +929,15 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
 
     # The app retries while MT5 boots, so a terminal that is already starting the right account
     # must not be killed: a relaunch throws away a minute of progress and the account never lands.
-    already_running = bool(
-        subprocess.run(["pgrep", "-u", "abc", "-f", "terminal64.exe"], capture_output=True).stdout.strip()
-    )
+    # The image starts the stock MetaQuotes terminal on boot, and that process matches a plain
+    # "is any terminal running" check while carrying none of the broker's servers. Only a
+    # terminal from THIS install counts as already starting; anything else is replaced.
+    running = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout.upper()
+    ours = os.path.basename(term_dir).upper()
+    already_running = bool(ours) and ours in running
     if not already_running:
+        subprocess.run(["pkill", "-TERM", "-u", "abc", "-f", "terminal64.exe"], check=False)
+        time.sleep(3)
         win_term = os.path.join(term_dir, "terminal64.exe").replace("/config/.wine/drive_c", "C:").replace("/", "\\")
         subprocess.Popen(
             [
@@ -1043,8 +1048,11 @@ def _start_terminal_with_saved_login() -> None:
     term_dir = find_broker_terminal(server) or ""
     if not term_dir or not os.path.isfile(os.path.join(term_dir, "terminal64.exe")):
         return
-    if subprocess.run(["pgrep", "-u", "abc", "-f", "terminal64.exe"], capture_output=True).stdout.strip():
+    running = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout.upper()
+    if os.path.basename(term_dir).upper() in running:
         return
+    subprocess.run(["pkill", "-TERM", "-u", "abc", "-f", "terminal64.exe"], check=False)
+    time.sleep(2)
     ini_path = "/config/.wine/drive_c/mt5_autologin.ini"
     try:
         with open(ini_path, "w", encoding="utf-8") as f:
