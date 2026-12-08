@@ -11,6 +11,7 @@ import {
 import { DEFAULT_DERIV_APP_ID, verifyDerivCredentials } from "@/lib/derivClient";
 import { sendBinaryTelegramMessage } from "@/lib/binaryTelegram";
 import type { BinaryStrategyId, BinaryTimeframe } from "@/lib/binaryStrategy";
+import { withBinaryTenant } from "@/lib/binaryAuth";
 
 export const dynamic = "force-dynamic";
 
@@ -52,6 +53,7 @@ const ConfigUpdateSchema = z.object({
   martingaleMultiplier: z.number().min(1.1).max(5).optional(),
   martingaleMaxSteps: z.number().int().min(1).max(5).optional(),
   martingaleScope: z.enum(["GLOBAL", "PER_SYMBOL"]).optional(),
+  martingaleMinConfidence: z.number().min(50).max(98).optional(),
   maxSingleStakeUsd: z.number().min(0.35).max(50000).optional(),
 
   dailyStopLossType: z.enum(["USD", "PCT"]).optional(),
@@ -80,6 +82,7 @@ const ConfigUpdateSchema = z.object({
 });
 
 export async function POST(req: NextRequest) {
+  return withBinaryTenant(req, async () => {
   try {
     startBinaryBackgroundWorker();
     const raw = await req.json();
@@ -259,6 +262,7 @@ export async function POST(req: NextRequest) {
       martingaleMultiplier: data.martingaleMultiplier ?? current.martingaleMultiplier,
       martingaleMaxSteps: data.martingaleMaxSteps ?? current.martingaleMaxSteps,
       martingaleScope: data.martingaleScope ?? current.martingaleScope,
+      martingaleMinConfidence: data.martingaleMinConfidence ?? current.martingaleMinConfidence,
       maxSingleStakeUsd: data.maxSingleStakeUsd ?? current.maxSingleStakeUsd,
       dailyStopLossType: data.dailyStopLossType ?? current.dailyStopLossType,
       dailyStopLossValue: data.dailyStopLossValue ?? current.dailyStopLossValue,
@@ -298,4 +302,5 @@ export async function POST(req: NextRequest) {
       { status: 500 }
     );
   }
+  });
 }

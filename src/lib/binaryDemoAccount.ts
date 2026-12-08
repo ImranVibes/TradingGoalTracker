@@ -1,4 +1,5 @@
 import { getSettingValue, setSettingValue } from "./db";
+import { tenantKey } from "./tenant";
 import type { LocalBinaryDemoState } from "./binaryDemoMath";
 
 export * from "./binaryDemoMath";
@@ -19,10 +20,11 @@ function createInitialLocalBinaryState(startingBalance = 100): LocalBinaryDemoSt
 }
 
 export async function getLocalBinaryDemoAccount(): Promise<LocalBinaryDemoState> {
-  const saved = await getSettingValue<LocalBinaryDemoState>(LOCAL_BINARY_DEMO_KEY);
+  const key = tenantKey(LOCAL_BINARY_DEMO_KEY);
+  const saved = await getSettingValue<LocalBinaryDemoState>(key);
   if (!saved || typeof saved.balance !== "number") {
     const initial = createInitialLocalBinaryState(100);
-    await setSettingValue(LOCAL_BINARY_DEMO_KEY, initial);
+    await setSettingValue(key, initial);
     return initial;
   }
   return {
@@ -41,7 +43,7 @@ export async function saveLocalBinaryDemoAccount(state: LocalBinaryDemoState): P
   if (state.closedTrades.length > 250) {
     state.closedTrades = state.closedTrades.slice(0, 250);
   }
-  await setSettingValue(LOCAL_BINARY_DEMO_KEY, state);
+  await setSettingValue(tenantKey(LOCAL_BINARY_DEMO_KEY), state);
 }
 
 export async function resetLocalBinaryDemoAccount(startingBalance = 100): Promise<LocalBinaryDemoState> {

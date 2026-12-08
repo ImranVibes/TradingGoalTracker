@@ -27,10 +27,12 @@ import {
   getDerivRiseFallSupport,
   getDerivSocketHealth,
 } from "@/lib/derivClient";
+import { withBinaryTenant } from "@/lib/binaryAuth";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
+  return withBinaryTenant(req, async () => {
   try {
     startBinaryBackgroundWorker();
     const symbolParam = req.nextUrl.searchParams.get("symbol") || undefined;
@@ -162,4 +164,5 @@ export async function GET(req: NextRequest) {
       { status: 500 }
     );
   }
+  });
 }

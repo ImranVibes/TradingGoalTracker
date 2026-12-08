@@ -1,16 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
-import { extractClientIp, verifyAppPassword } from "@/lib/auth";
+import { extractClientIp } from "@/lib/auth";
 import {
   getAuthAttemptState,
   recordFailedAuthAttempt,
   resetAuthAttempts,
   MAX_AUTH_ATTEMPTS,
 } from "@/lib/db";
-import {
-  SESSION_COOKIE_NAME,
-  SESSION_MAX_AGE_SECONDS,
-  signSessionToken,
-} from "@/lib/auth-edge";
+import { authenticateUser, toPublicUser } from "@/lib/users";
+import { issueSessionCookie } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
@@ -38,23 +35,25 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json().catch(() => ({}));
-    const password = String(body.password ?? body.pin ?? "").trim();
+    const password = String(body.password ?? body.pin ?? "");
+    // Backwards compatible: the old login screen only sent a PIN for the owner.
+    const identifier = String(body.username ?? body.identifier ?? body.email ?? "admin").trim() || "admin";
 
-    if (!password) {
+    if (!password.trim()) {
       return NextResponse.json(
         {
           success: false,
           remainingAttempts: attemptState.remainingAttempts,
           maxAttempts: MAX_AUTH_ATTEMPTS,
-          error: "Please enter your access PIN / password.",
+          error: "Please enter your password.",
         },
         { status: 400 }
       );
     }
 
-    const isValid = await verifyAppPassword(password);
+    const result = await authenticateUser(identifier, password);
 
-    if (!isValid) {
+    if (!result.ok || !result.user) {
       const updated = await recordFailedAuthAttempt(ip);
       if (updated.isLocked) {
         const mins = Math.ceil(updated.retryAfterSeconds / 60);
@@ -77,47 +76,26 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         {
           success: false,
-          locked: false,
-          remainingAttempts: updated.remainingAttempts,
+          locked: Boolean(result.locked),
+          remainingAttempts: result.remainingAttempts ?? updated.remainingAttempts,
           maxAttempts: MAX_AUTH_ATTEMPTS,
-          retryAfterSeconds: 0,
-          error: `Incorrect PIN. ${updated.remainingAttempts} ${
-            updated.remainingAttempts === 1 ? "attempt" : "attempts"
-          } remaining.`,
+          retryAfterSeconds: result.retryAfterSeconds ?? 0,
+          error: result.error || "Incorrect username or password.",
         },
-        { status: 401 }
+        { status: result.locked ? 429 : 401 }
       );
     }
 
-    // Success: reset brute-force counter & issue HttpOnly signed session cookie
     await resetAuthAttempts(ip);
-
-    const now = Date.now();
-    const token = await signSessionToken({
-      sub: "owner",
-      iat: now,
-      exp: now + SESSION_MAX_AGE_SECONDS * 1000,
-    });
-
-    const isHttps =
-      req.headers.get("x-forwarded-proto") === "https" ||
-      req.url.startsWith("https://");
 
     const res = NextResponse.json({
       success: true,
-      message: "Unlocked successfully.",
+      message: "Signed in successfully.",
+      user: toPublicUser(result.user),
+      redirect: result.user.role === "ADMIN" ? "/" : "/binary-trading",
     });
 
-    res.cookies.set({
-      name: SESSION_COOKIE_NAME,
-      value: token,
-      httpOnly: true,
-      sameSite: "lax",
-      secure: isHttps,
-      path: "/",
-      maxAge: SESSION_MAX_AGE_SECONDS,
-    });
-
+    await issueSessionCookie(res, result.user, req);
     return res;
   } catch (error: any) {
     console.error("[API auth/login POST] Error:", error);

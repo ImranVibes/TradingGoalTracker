@@ -4,5 +4,7 @@ export async function register() {
     startGoldBackgroundWorker();
     const { startBinaryBackgroundWorker } = await import("./lib/binaryEngineRunner");
     startBinaryBackgroundWorker();
+    const { startBackupScheduler } = await import("./lib/backup");
+    startBackupScheduler();
   }
 }

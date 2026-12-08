@@ -15,6 +15,7 @@ import {
   saveLocalBinaryDemoAccount,
 } from "@/lib/binaryDemoAccount";
 import type { BinaryTimeframe } from "@/lib/binaryStrategy";
+import { withBinaryTenant } from "@/lib/binaryAuth";
 
 export const dynamic = "force-dynamic";
 
@@ -31,6 +32,7 @@ const TradeActionSchema = z.object({
 });
 
 export async function POST(req: NextRequest) {
+  return withBinaryTenant(req, async () => {
   try {
     startBinaryBackgroundWorker();
     const raw = await req.json();
@@ -125,4 +127,5 @@ export async function POST(req: NextRequest) {
       { status: 500 }
     );
   }
+  });
 }

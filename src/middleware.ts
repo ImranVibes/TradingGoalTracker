@@ -9,14 +9,21 @@ const PUBLIC_PATHS = [
   "/api/health",
 ];
 
-function isPublicPath(pathname: string): boolean {
-  if (
+const BINARY_HOST = (process.env.BINARY_APP_HOST || "binary.vibetools.digital").toLowerCase();
+const MAIN_HOST = (process.env.MAIN_APP_HOST || "trading.vibetools.digital").toLowerCase();
+const BINARY_ORIGIN = process.env.BINARY_APP_ORIGIN || `https://${BINARY_HOST}`;
+const MAIN_ORIGIN = process.env.MAIN_APP_ORIGIN || `https://${MAIN_HOST}`;
+
+function isStaticPath(pathname: string): boolean {
+  return (
     pathname.startsWith("/_next") ||
     pathname === "/favicon.ico" ||
-    pathname === "/robots.txt"
-  ) {
-    return true;
-  }
+    pathname === "/robots.txt" ||
+    pathname === "/manifest.webmanifest"
+  );
+}
+
+function isPublicPath(pathname: string): boolean {
   return PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(`${p}/`));
 }
 
@@ -28,24 +35,55 @@ function applySecurityHeaders(res: NextResponse): NextResponse {
   return res;
 }
 
+/** Paths the binary subdomain is allowed to serve. Everything else lives on the journal. */
+function isBinarySurface(pathname: string): boolean {
+  if (isStaticPath(pathname)) return true;
+  if (pathname === "/" || pathname === "/binary-trading" || pathname.startsWith("/binary-trading/")) {
+    return true;
+  }
+  if (pathname.startsWith("/api/binary/")) return true;
+  if (pathname === "/api/profile" || pathname.startsWith("/api/profile/")) return true;
+  if (pathname === "/api/admin" || pathname.startsWith("/api/admin/")) return true;
+  if (pathname === "/profile" || pathname.startsWith("/profile/")) return true;
+  if (pathname === "/admin" || pathname.startsWith("/admin/")) return true;
+  return isPublicPath(pathname);
+}
+
 export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
+  const hostname = (req.headers.get("host") || "").split(":")[0].toLowerCase();
 
-  if (
-    pathname.startsWith("/_next") ||
-    pathname === "/favicon.ico" ||
-    pathname === "/robots.txt"
-  ) {
+  if (isStaticPath(pathname)) {
     return NextResponse.next();
   }
 
-  const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
-  const { valid } = await verifySessionToken(token);
+  const onBinaryHost = hostname === BINARY_HOST || hostname.startsWith("binary.");
 
-  // If already logged in and visiting /login, send straight to Dashboard
+  // binary.vibetools.digital/ serves the trading desk directly.
+  if (onBinaryHost && pathname === "/") {
+    const url = req.nextUrl.clone();
+    url.pathname = "/binary-trading";
+    return applySecurityHeaders(NextResponse.rewrite(url));
+  }
+
+  // The platform is split: keep journal pages off the binary domain.
+  if (onBinaryHost && !isBinarySurface(pathname)) {
+    const destination = new URL(pathname + req.nextUrl.search, MAIN_ORIGIN);
+    return applySecurityHeaders(NextResponse.redirect(destination));
+  }
+
+  // ...and keep the binary desk on its own origin.
+  if (!onBinaryHost && hostname === MAIN_HOST && pathname.startsWith("/binary-trading")) {
+    return applySecurityHeaders(NextResponse.redirect(new URL("/", BINARY_ORIGIN)));
+  }
+
+  const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
+  const { valid, payload } = await verifySessionToken(token);
+  const isAdmin = !payload?.role || payload.role === "ADMIN";
+
   if (pathname === "/login" && valid) {
     const url = req.nextUrl.clone();
-    url.pathname = "/";
+    url.pathname = isAdmin ? "/" : "/binary-trading";
     url.search = "";
     return applySecurityHeaders(NextResponse.redirect(url));
   }
@@ -66,10 +104,43 @@ export async function middleware(req: NextRequest) {
 
     const loginUrl = req.nextUrl.clone();
     loginUrl.pathname = "/login";
-    if (pathname !== "/") {
+    if (pathname !== "/" && pathname !== "/binary-trading") {
       loginUrl.searchParams.set("next", pathname);
+    } else {
+      loginUrl.search = "";
     }
     return applySecurityHeaders(NextResponse.redirect(loginUrl));
+  }
+
+  // Regular users only get the binary desk, their profile and their binary APIs.
+  if (!isAdmin) {
+    const allowedForUser =
+      isBinarySurface(pathname) ||
+      pathname.startsWith("/api/auth/") ||
+      pathname === "/api/health";
+    if (!allowedForUser) {
+      if (pathname.startsWith("/api/")) {
+        return applySecurityHeaders(
+          NextResponse.json(
+            { success: false, error: "Administrator access required" },
+            { status: 403 }
+          )
+        );
+      }
+      const url = req.nextUrl.clone();
+      url.pathname = "/binary-trading";
+      url.search = "";
+      return applySecurityHeaders(NextResponse.redirect(url));
+    }
+  }
+
+  if (pathname === "/admin" || pathname.startsWith("/admin/")) {
+    if (!isAdmin) {
+      const url = req.nextUrl.clone();
+      url.pathname = "/binary-trading";
+      url.search = "";
+      return applySecurityHeaders(NextResponse.redirect(url));
+    }
   }
 
   return applySecurityHeaders(NextResponse.next());

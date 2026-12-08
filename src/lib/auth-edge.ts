@@ -40,7 +40,15 @@ async function importHmacKey(): Promise<CryptoKey> {
   );
 }
 
-export async function signSessionToken(payload: { sub: string; iat: number; exp: number }): Promise<string> {
+export interface SessionTokenPayload {
+  sub: string;
+  role?: "ADMIN" | "USER" | string;
+  sv?: number;
+  iat: number;
+  exp: number;
+}
+
+export async function signSessionToken(payload: SessionTokenPayload): Promise<string> {
   const enc = new TextEncoder();
   const payloadB64 = toBase64Url(enc.encode(JSON.stringify(payload)));
   const key = await importHmacKey();
@@ -51,7 +59,7 @@ export async function signSessionToken(payload: { sub: string; iat: number; exp:
 
 export async function verifySessionToken(
   token: string | undefined | null
-): Promise<{ valid: boolean; payload?: { sub: string; iat: number; exp: number } }> {
+): Promise<{ valid: boolean; payload?: SessionTokenPayload }> {
   if (!token || !token.includes(".")) return { valid: false };
   try {
     const [payloadB64, sigB64] = token.split(".");

@@ -7,6 +7,7 @@ import { BinaryMarketPickerModal } from "@/components/binary/BinaryMarketPickerM
 import { BinaryStrategyAnalytics } from "@/components/binary/BinaryStrategyAnalytics";
 import { BinaryBacktestLab } from "@/components/binary/BinaryBacktestLab";
 import { BinaryMarketMatrixStats } from "@/components/binary/BinaryMarketMatrixStats";
+import { BinaryAccountMenu } from "@/components/binary/BinaryAccountMenu";
 import { NumericInput } from "@/components/binary/NumericInput";
 import {
   Activity,
@@ -97,6 +98,7 @@ interface BinaryConfigView {
   martingaleMultiplier: number;
   martingaleMaxSteps: number;
   martingaleScope: "GLOBAL" | "PER_SYMBOL";
+  martingaleMinConfidence: number;
   maxSingleStakeUsd: number;
   dailyStopLossType: "USD" | "PCT";
   dailyStopLossValue: number;
@@ -231,6 +233,7 @@ export default function BinaryTradingPage() {
   const [martMultIn, setMartMultIn] = useState(2.1);
   const [martStepsIn, setMartStepsIn] = useState(3);
   const [martScopeIn, setMartScopeIn] = useState<"GLOBAL" | "PER_SYMBOL">("GLOBAL");
+  const [martMinConfIn, setMartMinConfIn] = useState(86);
   const [maxSingleStakeIn, setMaxSingleStakeIn] = useState(25);
   const [slTypeIn, setSlTypeIn] = useState<"USD" | "PCT">("USD");
   const [slValIn, setSlValIn] = useState(50);
@@ -316,6 +319,7 @@ export default function BinaryTradingPage() {
             setMartMultIn(c.martingaleMultiplier);
             setMartStepsIn(c.martingaleMaxSteps);
             setMartScopeIn(c.martingaleScope);
+            setMartMinConfIn(c.martingaleMinConfidence ?? 86);
             setMaxSingleStakeIn(c.maxSingleStakeUsd);
             setSlTypeIn(c.dailyStopLossType);
             setSlValIn(c.dailyStopLossValue);
@@ -746,6 +750,7 @@ export default function BinaryTradingPage() {
         martingaleMultiplier: Number(martMultIn) || 2.1,
         martingaleMaxSteps: Number(martStepsIn) || 3,
         martingaleScope: martScopeIn,
+        martingaleMinConfidence: Math.min(Math.max(Number(martMinConfIn) || 86, 50), 98),
         maxSingleStakeUsd: Number(maxSingleStakeIn) || 25,
         dailyStopLossType: slTypeIn,
         dailyStopLossValue: Number(slValIn) || 50,
@@ -902,14 +907,7 @@ export default function BinaryTradingPage() {
             <div className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-transparent via-[#00F0FF] to-transparent animate-pulse" />
           )}
           <div className="flex items-center gap-3.5">
-            <Link
-              href="/"
-              className="px-3 py-2 rounded-xl bg-[#07090E] border border-cyan-500/25 hover:border-[#00F0FF] text-slate-300 hover:text-[#00F0FF] text-xs font-mono font-semibold flex items-center gap-1.5 transition-all shrink-0"
-              title="Back to Trading Journal"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              Back
-            </Link>
+            <BinaryAccountMenu />
             <div className="relative w-11 h-11 rounded-2xl bg-[#07090E] border border-[#00F0FF]/45 flex items-center justify-center shadow-[0_0_25px_rgba(0,240,255,0.25)] shrink-0">
               <Cpu className={`w-5 h-5 text-[#00F0FF] ${config?.autoTradeEnabled ? "animate-pulse" : ""}`} />
               {config?.autoTradeEnabled && (
@@ -2201,7 +2199,7 @@ export default function BinaryTradingPage() {
                       </button>
                     </div>
                     {martEnabledIn && (
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
                         <div>
                           <label className="text-[10px] text-slate-400 block mb-1">Multiplier</label>
                           <NumericInput
@@ -2243,7 +2241,24 @@ export default function BinaryTradingPage() {
                             className="w-full bg-[#07090E] border border-white/15 rounded-lg px-2 py-1.5 font-mono text-white"
                           />
                         </div>
+                        <div>
+                          <label className="text-[10px] text-slate-400 block mb-1">Step Conf. %</label>
+                          <NumericInput
+                            min={50}
+                            max={98}
+                            value={martMinConfIn}
+                            onChangeValue={setMartMinConfIn}
+                            className="w-full bg-[#07090E] border border-white/15 rounded-lg px-2 py-1.5 font-mono text-amber-300"
+                          />
+                        </div>
                       </div>
+                    )}
+                    {martEnabledIn && (
+                      <p className="text-[10px] text-slate-500 leading-snug">
+                        Base entries use Min Conf {config?.minConfidence ?? 68}%. Recovery steps need at least
+                        &nbsp;{Math.max(config?.minConfidence ?? 68, martMinConfIn)}% — a bigger stake only goes in on a
+                        stronger setup.
+                      </p>
                     )}
                   </div>
 

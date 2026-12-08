@@ -8,6 +8,7 @@ import {
 import { getBinaryBotConfig, saveBinaryBotConfig } from "@/lib/binaryEngineRunner";
 import { fetchDerivActiveSymbols, isStructurallyNonBinarySymbol } from "@/lib/derivClient";
 import { ALL_BINARY_STRATEGIES, type BinaryTimeframe } from "@/lib/binaryStrategy";
+import { withBinaryTenant } from "@/lib/binaryAuth";
 
 export const dynamic = "force-dynamic";
 
@@ -20,7 +21,8 @@ const MatrixActionSchema = z.object({
   autoApply: z.boolean().default(true),
 });
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  return withBinaryTenant(req, async () => {
   try {
     const matrix = await getBinaryMarketMatrix();
     return NextResponse.json({ success: true, matrix });
@@ -30,9 +32,11 @@ export async function GET() {
       { status: 500 }
     );
   }
+  });
 }
 
 export async function POST(req: NextRequest) {
+  return withBinaryTenant(req, async () => {
   try {
     const raw = await req.json();
     const parsed = MatrixActionSchema.safeParse(raw);
@@ -128,4 +132,5 @@ export async function POST(req: NextRequest) {
       { status: 500 }
     );
   }
+  });
 }

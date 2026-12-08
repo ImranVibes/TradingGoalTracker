@@ -37,6 +37,38 @@ export async function sendBinaryTelegramMessage(
   }
 }
 
+export async function sendTelegramDocument(
+  botToken: string,
+  chatId: string,
+  filename: string,
+  content: string,
+  caption: string
+): Promise<{ ok: boolean; error?: string }> {
+  const token = (botToken || "").trim();
+  const chat = (chatId || "").trim();
+  if (!token || !chat) {
+    return { ok: false, error: "Telegram bot token or chat ID missing" };
+  }
+  try {
+    const form = new FormData();
+    form.append("chat_id", chat);
+    form.append("caption", caption.slice(0, 1024));
+    form.append("parse_mode", "HTML");
+    form.append("document", new Blob([content], { type: "application/json" }), filename);
+    const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/sendDocument`, {
+      method: "POST",
+      body: form,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      return { ok: false, error: data.description || `HTTP ${res.status}` };
+    }
+    return { ok: true };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || "Telegram upload error" };
+  }
+}
+
 export async function notifyBinaryError(
   botToken: string,
   chatId: string,

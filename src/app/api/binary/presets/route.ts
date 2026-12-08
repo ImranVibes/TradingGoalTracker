@@ -7,6 +7,7 @@ import {
   listBinaryPresets,
   saveCustomBinaryPreset,
 } from "@/lib/binaryPresets";
+import { withBinaryTenant } from "@/lib/binaryAuth";
 
 export const dynamic = "force-dynamic";
 
@@ -26,7 +27,8 @@ const PresetActionSchema = z.discriminatedUnion("action", [
   }),
 ]);
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  return withBinaryTenant(req, async () => {
   try {
     const presets = await listBinaryPresets();
     return NextResponse.json({ success: true, presets });
@@ -36,9 +38,11 @@ export async function GET() {
       { status: 500 }
     );
   }
+  });
 }
 
 export async function POST(req: NextRequest) {
+  return withBinaryTenant(req, async () => {
   try {
     const body = await req.json();
     const parsed = PresetActionSchema.safeParse(body);
@@ -93,4 +97,5 @@ export async function POST(req: NextRequest) {
       { status: 500 }
     );
   }
+  });
 }

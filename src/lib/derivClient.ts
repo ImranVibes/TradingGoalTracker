@@ -161,7 +161,10 @@ export function getCachedDerivRiseFallSupport(symbol: string): DerivRiseFallSupp
   if (!cached) return null;
   // Only cache CONFIRMED answers for long; failures expire fast so we retry rather than
   // pin a symbol as "not offered" because one network call hiccuped.
-  const ttl = cached.supported ? 30 * 60_000 : cached.error ? 30_000 : 5 * 60_000;
+  // A rate-limited lookup gets a longer breather: retrying it after 30s only re-hit the same
+  // limit and logged the same warning on every scan. Other failures still expire fast.
+  const rateLimited = !!cached.error && /rate limit/i.test(cached.error);
+  const ttl = cached.supported ? 30 * 60_000 : rateLimited ? 120_000 : cached.error ? 30_000 : 5 * 60_000;
   if (Date.now() - cached.cachedAt < ttl) {
     return {
       supported: cached.supported,

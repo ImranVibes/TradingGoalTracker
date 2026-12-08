@@ -1,20 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
 import { extractClientIp } from "@/lib/auth";
 import { getAuthAttemptState, MAX_AUTH_ATTEMPTS } from "@/lib/db";
-import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/auth-edge";
+import { getSessionUser } from "@/lib/session";
+import { toPublicUser } from "@/lib/users";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
   try {
-    const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
-    const { valid } = await verifySessionToken(token);
+    const user = await getSessionUser(req);
     const ip = extractClientIp(req);
     const state = await getAuthAttemptState(ip);
 
     return NextResponse.json({
       success: true,
-      authenticated: valid,
+      authenticated: Boolean(user),
+      user: user ? toPublicUser(user) : null,
       locked: state.isLocked,
       remainingAttempts: state.remainingAttempts,
       maxAttempts: MAX_AUTH_ATTEMPTS,

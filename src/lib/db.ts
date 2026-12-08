@@ -2092,6 +2092,19 @@ export async function getSettingValue<T = any>(key: string): Promise<T | null> {
   }
 }
 
+export async function getAllSettingValues(): Promise<Record<string, any>> {
+  const { isPostgres } = await checkConnection();
+  if (isPostgres) {
+    const p = getPool();
+    const res = await p.query("SELECT key, value FROM tracker_settings");
+    const out: Record<string, any> = {};
+    for (const row of res.rows) out[row.key] = row.value;
+    return out;
+  }
+  const store = loadLocalStore();
+  return { ...(store.settings || {}) };
+}
+
 export async function setSettingValue(key: string, value: any): Promise<void> {
   const { isPostgres } = await checkConnection();
   if (isPostgres) {

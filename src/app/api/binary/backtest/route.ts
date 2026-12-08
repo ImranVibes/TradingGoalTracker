@@ -10,6 +10,7 @@ import {
   timeframeToGranularitySec,
 } from "@/lib/binaryStrategy";
 import { runBinaryBacktest } from "@/lib/binaryBacktester";
+import { withBinaryTenant } from "@/lib/binaryAuth";
 
 export const dynamic = "force-dynamic";
 
@@ -33,6 +34,7 @@ const BacktestRequestSchema = z.object({
 });
 
 export async function POST(req: NextRequest) {
+  return withBinaryTenant(req, async () => {
   try {
     const raw = await req.json();
     const parsed = BacktestRequestSchema.safeParse(raw);
@@ -116,4 +118,5 @@ export async function POST(req: NextRequest) {
       { status: 500 }
     );
   }
+  });
 }

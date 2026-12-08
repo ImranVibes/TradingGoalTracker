@@ -1,4 +1,6 @@
 import { getSettingValue, setSettingValue } from "./db";
+import { DEFAULT_TENANT, currentBinaryTenant, runWithBinaryTenant, tenantKey } from "./tenant";
+import { listActiveBotTenants } from "./users";
 import {
   buyDerivContract,
   DEFAULT_DERIV_APP_ID,
@@ -95,6 +97,8 @@ export interface BinaryBotConfig {
   martingaleMultiplier: number;
   martingaleMaxSteps: number;
   martingaleScope: "GLOBAL" | "PER_SYMBOL";
+  /** Recovery (ladder) entries must clear this confidence, not just minConfidence. */
+  martingaleMinConfidence: number;
   maxSingleStakeUsd: number;
 
   // Hard Circuit Breakers & Trailing Profit Lock
@@ -174,6 +178,8 @@ export interface BinaryEngineState {
   lossStreakGlobal: number;
   lossStreakBySymbol: Record<string, number>;
   symbolPausedUntil?: Record<string, number>;
+  /** Minimum Rise/Fall expiry Deriv demands per market, learned from real order rejections. */
+  minExpiryBySymbol?: Record<string, number>;
   strategyPausedUntilByKey?: Record<string, number>;
   peakTodayNetPnl?: number;
   peakTodayDate?: string;
@@ -255,6 +261,7 @@ export const DEFAULT_BINARY_CONFIG: BinaryBotConfig = {
   martingaleMultiplier: 2.1,
   martingaleMaxSteps: 3,
   martingaleScope: "GLOBAL",
+  martingaleMinConfidence: 86,
   maxSingleStakeUsd: 25,
 
   dailyStopLossType: "USD",
@@ -284,6 +291,7 @@ export const DEFAULT_BINARY_CONFIG: BinaryBotConfig = {
 };
 
 const g = globalThis as unknown as {
+  __binaryCycleInFlightByTenant?: Record<string, Promise<any>>;
   __binaryCycleInFlight?: Promise<any> | null;
   __binaryBgWorkerStarted?: boolean;
   __lastAutoCalibrateAt?: number;
@@ -319,7 +327,7 @@ export function maskApiToken(token: string): string {
 }
 
 export async function getBinaryBotConfig(): Promise<BinaryBotConfig> {
-  const saved = await getSettingValue<Partial<BinaryBotConfig>>(BINARY_CONFIG_KEY);
+  const saved = await getSettingValue<Partial<BinaryBotConfig>>(tenantKey(BINARY_CONFIG_KEY));
   const merged: BinaryBotConfig = {
     ...DEFAULT_BINARY_CONFIG,
     ...(saved || {}),
@@ -339,6 +347,10 @@ export async function getBinaryBotConfig(): Promise<BinaryBotConfig> {
         : DEFAULT_BINARY_CONFIG.allowedTimeframes,
     tradeMarketScope: saved?.tradeMarketScope || "ALL",
     autoSessionScope: Boolean(saved?.autoSessionScope),
+    martingaleMinConfidence: Math.min(
+      Math.max(Number(saved?.martingaleMinConfidence ?? 86) || 86, 50),
+      98
+    ),
   };
   return merged;
 }
@@ -357,6 +369,10 @@ export async function saveBinaryBotConfig(patch: Partial<BinaryBotConfig>): Prom
     cooldownSeconds: Math.min(Math.max(Math.round(Number(patch.cooldownSeconds ?? current.cooldownSeconds) || 45), 5), 600),
     martingaleMultiplier: Math.min(Math.max(Number(patch.martingaleMultiplier ?? current.martingaleMultiplier) || 2.1, 1.1), 5),
     martingaleMaxSteps: Math.min(Math.max(Math.round(Number(patch.martingaleMaxSteps ?? current.martingaleMaxSteps) || 3), 1), 5),
+    martingaleMinConfidence: Math.min(
+      Math.max(Number(patch.martingaleMinConfidence ?? current.martingaleMinConfidence) || 86, 50),
+      98
+    ),
     maxSingleStakeUsd: Math.max(0.35, Number(patch.maxSingleStakeUsd ?? current.maxSingleStakeUsd) || 25),
     dailyStopLossValue: Math.max(1, Number(patch.dailyStopLossValue ?? current.dailyStopLossValue) || 50),
     dailyTakeProfitValue: Math.max(1, Number(patch.dailyTakeProfitValue ?? current.dailyTakeProfitValue) || 100),
@@ -379,7 +395,7 @@ export async function saveBinaryBotConfig(patch: Partial<BinaryBotConfig>): Prom
     symbolConfigs: (patch.symbolConfigs ?? current.symbolConfigs).slice(0, 150),
   };
 
-  await setSettingValue(BINARY_CONFIG_KEY, merged);
+  await setSettingValue(tenantKey(BINARY_CONFIG_KEY), merged);
   // Re-engaging the bot is an explicit override of any risk pause.
   if (patch.autoTradeEnabled === true) {
     const st = await getBinaryEngineState();
@@ -392,7 +408,7 @@ export async function saveBinaryBotConfig(patch: Partial<BinaryBotConfig>): Prom
 }
 
 export async function getBinaryEngineState(): Promise<BinaryEngineState> {
-  const saved = await getSettingValue<Partial<BinaryEngineState>>(BINARY_STATE_KEY);
+  const saved = await getSettingValue<Partial<BinaryEngineState>>(tenantKey(BINARY_STATE_KEY));
   return {
     aiState: saved?.aiState || "STANDBY",
     wsLatencyMs: saved?.wsLatencyMs || 0,
@@ -404,6 +420,7 @@ export async function getBinaryEngineState(): Promise<BinaryEngineState> {
     lossStreakGlobal: saved?.lossStreakGlobal || 0,
     lossStreakBySymbol: saved?.lossStreakBySymbol || {},
     symbolPausedUntil: saved?.symbolPausedUntil || {},
+    minExpiryBySymbol: saved?.minExpiryBySymbol || {},
     strategyPausedUntilByKey: saved?.strategyPausedUntilByKey || {},
     peakTodayNetPnl: saved?.peakTodayNetPnl || 0,
     peakTodayDate: saved?.peakTodayDate || "",
@@ -439,7 +456,7 @@ export async function saveBinaryEngineState(
   let outgoing: BinaryEngineState = state;
   if (!opts.replace) {
     try {
-      const stored = await getSettingValue<Partial<BinaryEngineState>>(BINARY_STATE_KEY);
+      const stored = await getSettingValue<Partial<BinaryEngineState>>(tenantKey(BINARY_STATE_KEY));
       if (stored) {
         const unionById = <T extends { id: string }>(next: T[], prev: T[] | undefined, limit: number): T[] => {
           const seen = new Map<string, T>();
@@ -474,6 +491,7 @@ export async function saveBinaryEngineState(
           ),
           lastTradeTimeBySymbol: mergeMax(stored.lastTradeTimeBySymbol, state.lastTradeTimeBySymbol),
           symbolPausedUntil: mergeMax(stored.symbolPausedUntil, state.symbolPausedUntil),
+          minExpiryBySymbol: mergeMax(stored.minExpiryBySymbol, state.minExpiryBySymbol),
         } as BinaryEngineState;
 
         // Open contracts are a live set: keep the caller's removals, but re-add anything another
@@ -498,7 +516,7 @@ export async function saveBinaryEngineState(
     }
   }
 
-  await setSettingValue(BINARY_STATE_KEY, outgoing);
+  await setSettingValue(tenantKey(BINARY_STATE_KEY), outgoing);
 }
 
 function appendLog(
@@ -512,6 +530,31 @@ function appendLog(
     level,
     message,
   });
+}
+
+/**
+ * The fast expiry pass and the engine cycle can settle the same contract within seconds of each
+ * other while each holds its own snapshot of the open list. The closed-trade merge already
+ * de-duplicates by id, so this only has to keep the activity log from printing the settlement twice.
+ */
+function appendSettledLogOnce(
+  state: BinaryEngineState,
+  profile: string,
+  contractId: string | number,
+  direction: string,
+  symbol: string,
+  result: string,
+  netPnlUsd: number
+) {
+  const marker = `Settled #${contractId} `;
+  if ((state.activityLog || []).some((l) => l.message.includes(marker))) return;
+  appendLog(
+    state,
+    "TRADE",
+    `[${profile}] ${marker}${direction} ${symbol}: ${result} (${
+      netPnlUsd >= 0 ? "+" : ""
+    }$${netPnlUsd.toFixed(2)})`
+  );
 }
 
 function getActiveDerivToken(config: BinaryBotConfig): string {
@@ -649,6 +692,13 @@ export async function executeBinaryTradeNow(params: {
         "WARN",
         `${params.symbol}: ${params.timeframe} signal skipped — Deriv's minimum Rise/Fall expiry is ${support.minMinutes}m. Add ${support.minMinutes}m or longer to its timeframes.`
       );
+      // Remember the floor: without this the scanner re-analysed this symbol's too-short charts
+      // on every cycle whose contract-list lookup had expired or been rate-limited.
+      state.minExpiryBySymbol = state.minExpiryBySymbol || {};
+      state.minExpiryBySymbol[params.symbol] = Math.max(
+        state.minExpiryBySymbol[params.symbol] || 0,
+        support.minMinutes
+      );
       await saveBinaryEngineState(state);
       return {
         ok: false,
@@ -765,6 +815,15 @@ export async function executeBinaryTradeNow(params: {
         state.symbolPausedUntil[params.symbol] = Date.now() + 6 * 60 * 60_000;
         state.lastTradeTimeBySymbol[params.symbol] = Date.now() + 6 * 60 * 60_000;
         appendLog(state, "WARN", `Skipped ${params.symbol}: ${errMsg}`);
+        await saveBinaryEngineState(state);
+        return { ok: false, error: errMsg };
+      }
+      if (lower.includes("low_payout")) {
+        // The market's live payout is under the floor. Deriv's margin on a pair does not move
+        // second to second, so park it briefly instead of retrying the same dead quote every scan.
+        state.symbolPausedUntil = state.symbolPausedUntil || {};
+        state.symbolPausedUntil[params.symbol] = Date.now() + 10 * 60_000;
+        appendLog(state, "INFO", `Skipped ${params.symbol}: ${errMsg} — parked 10m`);
         await saveBinaryEngineState(state);
         return { ok: false, error: errMsg };
       }
@@ -1178,10 +1237,14 @@ export async function settleExpiredContractsIfNeeded(): Promise<void> {
           });
           recordOutcomeStreaks(state, oc.symbol, result, config.martingaleMaxSteps);
           applyAdaptiveLossCoolOff(state, closedTarget, oc.symbol, oc.strategy, result);
-          appendLog(
+          appendSettledLogOnce(
             state,
-            "TRADE",
-            `[${profile}] Settled #${oc.contractId} ${oc.direction} ${oc.symbol}: ${result} (${netPnlUsd >= 0 ? "+" : ""}$${netPnlUsd.toFixed(2)})`
+            profile,
+            oc.contractId,
+            oc.direction,
+            oc.symbol,
+            result,
+            netPnlUsd
           );
           changed = true;
         } else {
@@ -1223,10 +1286,14 @@ export async function settleExpiredContractsIfNeeded(): Promise<void> {
           });
           recordOutcomeStreaks(state, oc.symbol, result, config.martingaleMaxSteps);
           applyAdaptiveLossCoolOff(state, closedTarget, oc.symbol, oc.strategy, result);
-          appendLog(
+          appendSettledLogOnce(
             state,
-            "TRADE",
-            `[${profile}] Settled #${oc.contractId} ${oc.direction} ${oc.symbol}: ${result} (${netPnlUsd >= 0 ? "+" : ""}$${netPnlUsd.toFixed(2)})`
+            profile,
+            oc.contractId,
+            oc.direction,
+            oc.symbol,
+            result,
+            netPnlUsd
           );
           changed = true;
         } else {
@@ -1290,9 +1357,10 @@ export async function settleExpiredContractsIfNeeded(): Promise<void> {
 }
 
 export async function waitForBinaryCycleIdle(): Promise<void> {
-  if (g.__binaryCycleInFlight) {
+  const flight = g.__binaryCycleInFlightByTenant?.[currentBinaryTenant()];
+  if (flight) {
     try {
-      await g.__binaryCycleInFlight;
+      await flight;
     } catch {}
   }
 }
@@ -1305,8 +1373,11 @@ export async function runBinaryEngineCycle(
   candles: DerivCandle[];
   radar: RadarOpportunity[];
 }> {
-  if (g.__binaryCycleInFlight) {
-    return g.__binaryCycleInFlight;
+  const tenant = currentBinaryTenant();
+  const flights = (g.__binaryCycleInFlightByTenant ||= {});
+  const existing = flights[tenant] as Promise<any> | undefined;
+  if (existing) {
+    return existing;
   }
 
   const task = (async () => {
@@ -1352,7 +1423,10 @@ export async function runBinaryEngineCycle(
       // Deriv's minimum contract duration decides which of these charts are actually tradable
       // (forex CALL/PUT starts at 15m). Scanning 1m forex produced signals that could only be
       // filled as a 15m contract, i.e. a different trade than the one that was analysed.
-      const minExpiryMinutes = cachedSupport?.supported ? cachedSupport.minMinutes : 0;
+      const minExpiryMinutes = Math.max(
+        cachedSupport?.supported ? cachedSupport.minMinutes : 0,
+        state.minExpiryBySymbol?.[sc.symbol] || 0
+      );
       for (const tf of chartTfs) {
         if (!allowedTfSet.has(tf) && !(isViewedSym && tf === activeTf)) continue;
         if (!isTimeframeTradableAtMinimum(tf, minExpiryMinutes) && !(isViewedSym && tf === activeTf)) {
@@ -1546,10 +1620,14 @@ export async function runBinaryEngineCycle(
             };
             closedTarget.unshift(closed);
             recordOutcomeStreaks(state, oc.symbol, result, config.martingaleMaxSteps);
-            appendLog(
+            appendSettledLogOnce(
               state,
-              "TRADE",
-              `[${profile}] Settled #${oc.contractId} ${oc.direction} ${oc.symbol}: ${result} (${closed.netPnlUsd >= 0 ? "+" : ""}$${closed.netPnlUsd.toFixed(2)})`
+              profile,
+              oc.contractId,
+              oc.direction,
+              oc.symbol,
+              result,
+              closed.netPnlUsd
             );
             try {
               const info = await verifyDerivCredentials(config.derivAppId, token, hint);
@@ -1842,6 +1920,19 @@ export async function runBinaryEngineCycle(
           } catch {}
         }
 
+        // A recovery step is paid for with a bigger stake, so it must earn its way in on a
+        // stronger setup than a normal entry: minConfidence for the base trade, this higher
+        // bar for every martingale step.
+        const ladderConfidence = Math.max(
+          config.minConfidence,
+          config.martingaleMinConfidence ?? 86
+        );
+        const hasLadderStreak = config.martingaleEnabled
+          ? config.martingaleScope === "PER_SYMBOL"
+            ? Object.values(state.lossStreakBySymbol || {}).some((v) => (v || 0) > 0)
+            : (state.lossStreakGlobal || 0) > 0
+          : false;
+
         const bestOpp = radar.find((o) => {
           if (o.direction === "NEUTRAL") return false;
           if (!matchesTradeMarketScope(o.symbol, effectiveScope)) return false;
@@ -1854,7 +1945,12 @@ export async function runBinaryEngineCycle(
           ) {
             return false;
           }
-          if (o.confidence < config.minConfidence) return false;
+          const ladderStep =
+            config.martingaleEnabled &&
+            (config.martingaleScope === "PER_SYMBOL"
+              ? state.lossStreakBySymbol[o.symbol] || 0
+              : state.lossStreakGlobal || 0) > 0;
+          if (o.confidence < (ladderStep ? ladderConfidence : config.minConfidence)) return false;
           if (openList.filter((c) => c.symbol === o.symbol).length >= config.maxTradesPerSymbol) return false;
           if ((Date.now() - (state.lastTradeTimeBySymbol[o.symbol] || 0)) / 1000 < config.cooldownSeconds) return false;
           // Blocking rules: high impact ±15m, medium impact ±10m, low impact never (by default).
@@ -1896,12 +1992,19 @@ export async function runBinaryEngineCycle(
           });
 
           const sigKey = `${bestOpp.symbol}:${bestOpp.timeframe}:${bestOpp.direction}:${bestOpp.strategyUsed}`;
+          const isLadderEntry =
+            config.martingaleEnabled &&
+            (config.martingaleScope === "PER_SYMBOL"
+              ? state.lossStreakBySymbol[bestOpp.symbol] || 0
+              : state.lossStreakGlobal || 0) > 0;
           if (tradeRes.ok) {
             state.noTradeReason = null;
             appendLog(
               state,
               "AI",
-              `${bestOpp.symbol} (${bestOpp.timeframe}) -> ${bestOpp.strategyUsed} -> Conf ${bestOpp.confidence}% -> ${bestOpp.direction} filled`
+              `${bestOpp.symbol} (${bestOpp.timeframe}) -> ${bestOpp.strategyUsed} -> Conf ${bestOpp.confidence}% -> ${bestOpp.direction} filled${
+                isLadderEntry ? ` [martingale step, >=${ladderConfidence}% required]` : ""
+              }`
             );
             state.lastSignalLogKey = sigKey;
             state.lastSignalLogAt = Date.now();
@@ -1926,7 +2029,8 @@ export async function runBinaryEngineCycle(
         } else {
           // Explain why the bot is idle — "no trades" with no reason is what looks like a bug.
           const nonNeutral = radar.filter((o) => o.direction !== "NEUTRAL");
-          const aboveConf = nonNeutral.filter((o) => o.confidence >= config.minConfidence);
+          const activeMinConf = hasLadderStreak ? ladderConfidence : config.minConfidence;
+          const aboveConf = nonNeutral.filter((o) => o.confidence >= activeMinConf);
           const durationNote =
             durationBlockedCharts > 0
               ? ` · ${durationBlockedCharts} chart(s) skipped: ${durationBlockedSymbols
@@ -1939,7 +2043,9 @@ export async function runBinaryEngineCycle(
               : nonNeutral.length === 0
               ? `No directional setup on ${chartTargets.length} charts`
               : aboveConf.length === 0
-              ? `Best setup ${Math.max(0, ...nonNeutral.map((o) => o.confidence))}% is below your ${config.minConfidence}% threshold`
+              ? `Best setup ${Math.max(0, ...nonNeutral.map((o) => o.confidence))}% is below your ${activeMinConf}% threshold${
+                  hasLadderStreak ? " (raised for martingale recovery)" : ""
+                }`
               : "Qualifying setups were blocked by cooldown, news or a paused market") + durationNote;
 
           if (Date.now() - (g.__lastScannerHeartbeatAt || 0) >= 5 * 60_000) {
@@ -1963,10 +2069,10 @@ export async function runBinaryEngineCycle(
       radar,
     };
   })().finally(() => {
-    g.__binaryCycleInFlight = null;
+    if (flights[tenant] === task) delete flights[tenant];
   });
 
-  g.__binaryCycleInFlight = task;
+  flights[tenant] = task;
   return task;
 }
 
@@ -2010,14 +2116,13 @@ export function startBinaryBackgroundWorker(): void {
   if (g.__binaryBgWorkerStarted) return;
   g.__binaryBgWorkerStarted = true;
   // Clear any transient/false-positive symbol pauses from previous boot
-  void getBinaryEngineState()
-    .then(async (st) => {
-      if (st.symbolPausedUntil && Object.keys(st.symbolPausedUntil).length > 0) {
-        st.symbolPausedUntil = {};
-        await saveBinaryEngineState(st);
-      }
-    })
-    .catch(() => {});
+  void runWithBinaryTenant(DEFAULT_TENANT, async () => {
+    const st = await getBinaryEngineState();
+    if (st.symbolPausedUntil && Object.keys(st.symbolPausedUntil).length > 0) {
+      st.symbolPausedUntil = {};
+      await saveBinaryEngineState(st);
+    }
+  }).catch(() => {});
   g.__binaryBgWorkerStats = {
     running: true,
     startedAt: Date.now(),
@@ -2026,7 +2131,8 @@ export function startBinaryBackgroundWorker(): void {
     lastError: null,
   };
 
-  const tick = async () => {
+  const tickTenant = async (tenant: string) =>
+    runWithBinaryTenant(tenant, async () => {
     try {
       const config = await getBinaryBotConfig();
       const state = await getBinaryEngineState();
@@ -2046,6 +2152,7 @@ export function startBinaryBackgroundWorker(): void {
       const now = Date.now();
       if (!g.__lastAutoCalibrateAt) g.__lastAutoCalibrateAt = now;
       if (
+        tenant === DEFAULT_TENANT &&
         !g.__autoCalibrateInFlight &&
         now - g.__lastAutoCalibrateAt >= 15 * 60_000 &&
         config.symbolConfigs.length > 0
@@ -2083,10 +2190,20 @@ export function startBinaryBackgroundWorker(): void {
         })();
       }
 
+    } catch (err: any) {
+      if (g.__binaryBgWorkerStats) {
+        g.__binaryBgWorkerStats.lastError = err?.message || "Worker cycle error";
+      }
+    }
+  });
+
+  const tick = async () => {
+    try {
+      const tenants = await listActiveBotTenants();
+      await Promise.allSettled(tenants.map((tenant) => tickTenant(tenant)));
       if (g.__binaryBgWorkerStats) {
         g.__binaryBgWorkerStats.lastRunAt = Date.now();
         g.__binaryBgWorkerStats.cyclesCount += 1;
-        g.__binaryBgWorkerStats.lastError = null;
       }
     } catch (err: any) {
       if (g.__binaryBgWorkerStats) {
