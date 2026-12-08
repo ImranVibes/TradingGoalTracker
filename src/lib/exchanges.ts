@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { Trade, Cashflow } from "./types";
+import type { Trade, Cashflow } from "./types";
 
 export interface LiveOpenPosition {
   symbol: string;

@@ -12,7 +12,17 @@ export type GoldStrategyId =
   | "STRUCTURE_BOS"
   | "SUPERTREND_FLIP"
   | "RSI_DIVERGENCE"
-  | "VOLATILITY_SQUEEZE";
+  | "VOLATILITY_SQUEEZE"
+  | "NY_OPENING_RANGE"
+  | "KELTNER_BREAKOUT"
+  | "ICHIMOKU_TREND"
+  | "TRIPLE_SCREEN"
+  | "RANGE_RETEST"
+  | "VWAP_REVERSION"
+  | "PIVOT_LEVEL_FADE"
+  | "VOLUME_CLIMAX"
+  | "ADX_DI_CROSS"
+  | "ENGULFING_LEVEL";
 
 export const ALL_GOLD_STRATEGIES: {
   id: GoldStrategyId;
@@ -104,6 +114,16 @@ export const ALL_GOLD_STRATEGIES: {
     category: "Breakout",
     desc: "Bollinger bandwidth squeeze then a closed-candle band break with range/volume expansion - filters dead chop (non-repaint)",
   },
+  { id: "NY_OPENING_RANGE", name: "NY Opening Range Breakout", category: "Breakout", desc: "13:00-13:30 UTC opening range, traded only after the range closes (non-repaint)" },
+  { id: "KELTNER_BREAKOUT", name: "Keltner Channel Breakout", category: "Breakout", desc: "EMA20 +/- 2xATR channel break with EMA200 regime filter (non-repaint)" },
+  { id: "ICHIMOKU_TREND", name: "Ichimoku Cloud + TK Cross", category: "Trend", desc: "Price outside the projected cloud with a fresh Tenkan/Kijun cross (non-repaint)" },
+  { id: "TRIPLE_SCREEN", name: "Triple Screen Pullback", category: "Trend", desc: "EMA200 bias, RSI pullback reset, then a trigger close beyond the prior bar (non-repaint)" },
+  { id: "RANGE_RETEST", name: "Break & Retest PDH/PDL", category: "Breakout", desc: "Prior-day high/low broken then defended on the retest (non-repaint)" },
+  { id: "VWAP_REVERSION", name: "VWAP Deviation Reversion", category: "Liquidity", desc: "2.2+ ATR VWAP stretch faded only in a low-ADX range regime (non-repaint)" },
+  { id: "PIVOT_LEVEL_FADE", name: "Floor Pivot S1/R1 Fade", category: "Liquidity", desc: "Classic floor pivot S1/R1 rejection from the previous UTC day (non-repaint)" },
+  { id: "VOLUME_CLIMAX", name: "Volume Climax Exhaustion", category: "Orderflow", desc: "2.3x+ volume climax with a rejection wick and close back through the range (non-repaint)" },
+  { id: "ADX_DI_CROSS", name: "ADX +DI/-DI Expansion", category: "Trend", desc: "Directional index cross while ADX expands above 20, aligned with EMA200 (non-repaint)" },
+  { id: "ENGULFING_LEVEL", name: "Engulfing at Key Level", category: "Liquidity", desc: "Engulfing bar at a round number or prior-day extreme with orderflow confirmation (non-repaint)" },
 ];
 
 export type GoldTimeframe = "1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d";

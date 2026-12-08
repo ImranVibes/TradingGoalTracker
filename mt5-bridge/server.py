@@ -465,56 +465,7 @@ class CloseReq(BaseModel):
     pct: int = 100
 
 
-@app.post("/diag/install")
-def diag_install(payload: dict):
-    """Run a staged installer and return its output. Authenticated like every other route."""
-    which = str(payload.get("installer") or "exness").lower()
-    exe = "/opt/exness5setup.exe" if "ex" in which else "/opt/fpmarkets5setup.exe"
-    if not os.path.isfile(exe):
-        return {"ok": False, "error": "installer not staged", "exe": exe}
-    proc = subprocess.run(
-        [
-            "su", "-s", "/bin/bash", "abc", "-c",
-            'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" '
-            f'timeout 600 wine "{exe}" /auto 2>&1',
-        ],
-        capture_output=True,
-        text=True,
-        timeout=700,
-    )
-    subprocess.run(["chown", "-R", "abc:abc", "/config/.wine/drive_c/Program Files"], check=False)
-    return {
-        "ok": True,
-        "exe": exe,
-        "exit": proc.returncode,
-        "tail": ((proc.stdout or "") + (proc.stderr or ""))[-1500:],
-        "terminals": discover_terminals()[:5],
-    }
 
-
-@app.get("/diag/ls")
-def diag_ls(path: str = "/config/.wine/drive_c/Program Files"):
-    """Directory listing for diagnosing installs. Authenticated like every other route."""
-    base = os.path.abspath(path)
-    if not base.startswith("/config/.wine") and not base.startswith("/app"):
-        raise HTTPException(status_code=400, detail="path not allowed")
-    out = subprocess.run(["ls", "-la", base], capture_output=True, text=True, timeout=20)
-    ini = subprocess.run(["ls", "-la", "/config/.wine/drive_c/Program Files"], capture_output=True, text=True, timeout=20)
-    return {"path": base, "listing": out.stdout[-2000:], "err": out.stderr[-300:], "program_files": ini.stdout[-1200:]}
-
-
-@app.get("/diag/terminal")
-def diag_terminal():
-    """What autostart would pick, and what is on disk. Authenticated like every other route."""
-    out = subprocess.run(["bash", "/app/start-bridge.sh", "--resolve-only"], capture_output=True, text=True, timeout=30)
-    return {
-        "preferred": preferred_terminal_dir(),
-        "all": discover_terminals()[:6],
-        "resolve_stdout": (out.stdout or "")[-600:],
-        "resolve_stderr": (out.stderr or "")[-400:],
-        "ini_exists": os.path.isfile("/config/.wine/drive_c/mt5_autologin.ini"),
-        "running": subprocess.run(["pgrep", "-a", "-u", "abc", "-f", "terminal64.exe"], capture_output=True, text=True).stdout[:400],
-    }
 
 
 @app.get("/health")
@@ -1034,9 +985,11 @@ def candles(
             "action": "candles",
             "symbol": symbol or STATE["symbol"] or "",
             "timeframe": timeframe,
-            "count": max(1, min(5000, int(count))),
+            # The strategy lab needs multi-year 5m/15m history for a real sample,
+            # so the ceiling is raised; the EA returns whatever the terminal holds.
+            "count": max(1, min(50000, int(count))),
         },
-        timeout_sec=25.0,
+        timeout_sec=90.0,
     )
     if not res.get("success"):
         raise HTTPException(status_code=400, detail=f"MT5 candles failed: {res.get('error')}")

@@ -1,7 +1,7 @@
 import { Pool } from "pg";
 import fs from "fs";
 import path from "path";
-import {
+import type {
   Trade,
   Cashflow,
   Goal,

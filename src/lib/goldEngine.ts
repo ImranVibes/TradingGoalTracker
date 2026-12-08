@@ -1,5 +1,5 @@
 import { getSettingValue, setSettingValue } from "./db";
-import { GoldCandle } from "./ctrader";
+import type { GoldCandle } from "./ctrader";
 import type { GoldStrategyId, GoldTimeframe } from "./goldConstants";
 import {
   getEffectiveStrategiesForTimeframe,
@@ -12,6 +12,7 @@ import { computePreviousDayVolumeProfile, detectVolumeProfileSetup } from "./gol
 import { computeBollingerSeries, computeRsiSeries } from "./goldIndicators";
 import type { StoppedOutContext } from "./goldSmartAlgo";
 import type { TradeForensicEntryEnv } from "./goldDemoAccount";
+import { evaluateExtraStrategies } from "./goldStrategiesExtra";
 export type { GoldStrategyId };
 
 export type BotExecutionMode = "OFF" | "SEMI_AUTO" | "FULL_AUTO";
@@ -620,6 +621,7 @@ export function analyzeGoldSignals(params: {
   currentPrice?: number;
 }): {
   signals: GoldSignal[];
+  candidates: GoldSignal[];
   conflictSummary: string | null;
   readiness?: TradeReadinessReport;
   overview: MtfOverview;
@@ -637,6 +639,7 @@ export function analyzeGoldSignals(params: {
     const p = params.currentPrice || candles[candles.length - 1]?.close || 2650;
     return {
       signals: [],
+      candidates: [],
       conflictSummary: null,
       overview: {
         daily: d1Dir,
@@ -823,11 +826,12 @@ export function analyzeGoldSignals(params: {
     isTrendStrategy: boolean,
     isMeanRevert: boolean,
     isLiquidityOrOrderflow = false,
-    slMultOverride?: number
+    slMultOverride?: number,
+    allowChop = false
   ) => {
     if (!effectiveStrategies.includes(strategy)) return;
 
-    if (filterChop) {
+    if (filterChop && !allowChop) {
       const candleDate = new Date(cLast.time * 1000);
       const candleDow = candleDate.getUTCDay();
       const candleHr = candleDate.getUTCHours();
@@ -1717,6 +1721,38 @@ export function analyzeGoldSignals(params: {
     }
   }
 
+  // 15-24. Extra strategy pack (opening-range, Keltner, Ichimoku, triple screen,
+  // PDH/PDL retest, VWAP and pivot fades, volume climax, DI cross, engulfing).
+  // The evaluator only ever reads closed candles, so nothing here can repaint.
+  for (const extra of evaluateExtraStrategies({
+    candles: confirmedCandles,
+    atr,
+    adx,
+    ema200,
+    rsi,
+    volRatio,
+    buyPressure,
+    sellPressure,
+    vwap,
+    bbUpper: bb.upper,
+    bbLower: bb.lower,
+    pdh,
+    pdl,
+  })) {
+    addCandidate(
+      extra.id,
+      extra.label,
+      extra.side,
+      extra.confidence,
+      extra.reason,
+      extra.isTrend,
+      extra.isMeanRevert,
+      false,
+      extra.slMult,
+      extra.allowChop
+    );
+  }
+
   // 8. 24/7 Live Monitor Pulse (emits MONITOR_ONLY signal when no high-accuracy strategy fired so Signal Feed stays alive 24/7)
   if (rawCandidates.length === 0) {
     const pulseSide: "BUY" | "SELL" =
@@ -2090,6 +2126,9 @@ export function analyzeGoldSignals(params: {
 
   return {
     signals: finalSignals.sort((a, b) => b.confidence - a.confidence),
+    // Every candidate before confluence/conflict filtering. The strategy lab uses this
+    // to score each rule on its own; live execution never reads it.
+    candidates: rawCandidates,
     conflictSummary,
     readiness: {
       buyPassed,

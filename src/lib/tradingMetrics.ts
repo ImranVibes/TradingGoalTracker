@@ -1,4 +1,4 @@
-import { Trade } from "./types";
+import type { Trade } from "./types";
 
 // -----------------------------------------------------------------------------
 // MISTAKE & HABIT TAGS
