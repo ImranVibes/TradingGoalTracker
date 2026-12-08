@@ -27,11 +27,13 @@ COMMON_FILES_DIRS = [
 
 
 def all_common_files_dirs() -> list:
-    """Every FILE_COMMON root on disk, including portable roots beside each terminal install."""
+    """Every folder the EA may write to, including its always-writable per-instance MQL5/Files."""
     roots = list(COMMON_FILES_DIRS)
     for path in discover_terminals():
         # Portable installs keep Common/Files inside the install directory itself.
         roots.append(os.path.join(os.path.dirname(path), "Common", "Files"))
+        roots.append(os.path.join(os.path.dirname(path), "MQL5", "Files"))
+    roots.extend(glob.glob("/config/.wine/drive_c/users/*/AppData/Roaming/MetaQuotes/Terminal/*/MQL5/Files"))
     out = []
     for root in roots:
         if root not in out:
@@ -116,6 +118,13 @@ def send_ea_cmd(params: dict, timeout_sec: float = 12.0) -> dict:
     active = bridge_dir()
     os.makedirs(active, exist_ok=True)
     cmd_id = uuid.uuid4().hex[:12]
+    # The EA may read from FILE_COMMON or from its own MQL5/Files copy; drop the command in every
+    # bridge folder that exists so either transport picks it up.
+    targets = [active]
+    for base in all_common_files_dirs():
+        candidate = os.path.join(base, "bridge")
+        if os.path.isdir(candidate) and candidate not in targets:
+            targets.append(candidate)
     res_path = os.path.join(active, f"res_{cmd_id}.json")
     lines = [f"id={cmd_id}"]
     for k, v in params.items():
@@ -125,27 +134,30 @@ def send_ea_cmd(params: dict, timeout_sec: float = 12.0) -> dict:
     body = "\n".join(lines) + "\n"
 
     with _cmd_lock:
-        tmp_path = os.path.join(active, "cmd.tmp")
-        cmd_path = os.path.join(active, "cmd.txt")
-        # Clean stale cmd if any
-        if os.path.exists(cmd_path):
+        for target in targets:
+            cmd_path = os.path.join(target, "cmd.txt")
+            tmp_path = os.path.join(target, "cmd.tmp")
             try:
-                os.remove(cmd_path)
-            except Exception:
-                pass
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            f.write(body)
-        os.replace(tmp_path, cmd_path)
+                if os.path.exists(cmd_path):
+                    os.remove(cmd_path)
+                with open(tmp_path, "w", encoding="utf-8") as f:
+                    f.write(body)
+                os.replace(tmp_path, cmd_path)
+            except OSError:
+                continue
 
         deadline = time.time() + timeout_sec
         while time.time() < deadline:
-            if os.path.isfile(res_path):
+            for target in targets:
+                res_path = os.path.join(target, f"res_{cmd_id}.json")
+                if not os.path.isfile(res_path):
+                    continue
                 try:
                     with open(res_path, "r", encoding="utf-8", errors="ignore") as f:
                         data = json.load(f)
                     try:
                         os.remove(res_path)
-                    except Exception:
+                    except OSError:
                         pass
                     return data
                 except Exception:

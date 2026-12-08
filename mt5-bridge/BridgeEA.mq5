@@ -66,16 +66,25 @@ ENUM_ORDER_TYPE_FILLING PickFillingMode(string sym)
    return ORDER_FILLING_RETURN;
 }
 
-void WriteTextFileAtomic(string finalName, string tmpName, string content)
+void WriteOneFile(string finalName, string tmpName, string content, int flags)
 {
-   int h = FileOpen(tmpName, FILE_WRITE | FILE_TXT | FILE_COMMON | FILE_ANSI);
+   int h = FileOpen(tmpName, FILE_WRITE | FILE_TXT | FILE_ANSI | flags);
    if(h != INVALID_HANDLE)
    {
       FileWriteString(h, content);
       FileClose(h);
-      FileMove(tmpName, FILE_COMMON, finalName, FILE_REWRITE | FILE_COMMON);
+      FileMove(tmpName, flags, finalName, FILE_REWRITE | flags);
    }
 }
+
+// Two copies on purpose: FILE_COMMON is shared with the bridge but some terminal builds refuse
+// writes there, while the per-instance MQL5/Files folder is always writable. The bridge reads both.
+void WriteTextFileAtomic(string finalName, string tmpName, string content)
+{
+   WriteOneFile(finalName, tmpName, content, FILE_COMMON);
+   WriteOneFile(finalName, tmpName, content, 0);
+}
+
 
 void WriteSnapshot()
 {
@@ -411,10 +420,15 @@ void HandleHistory(string id, int days)
 
 void ProcessCommand()
 {
+   int flags = FILE_COMMON;
    if(!FileIsExist("bridge\\cmd.txt", FILE_COMMON))
-      return;
+   {
+      if(!FileIsExist("bridge\\cmd.txt", 0))
+         return;
+      flags = 0;
+   }
 
-   int h = FileOpen("bridge\\cmd.txt", FILE_READ | FILE_TXT | FILE_COMMON | FILE_ANSI);
+   int h = FileOpen("bridge\\cmd.txt", FILE_READ | FILE_TXT | FILE_ANSI | flags);
    if(h == INVALID_HANDLE)
       return;
 
@@ -449,6 +463,7 @@ void ProcessCommand()
    }
    FileClose(h);
    FileDelete("bridge\\cmd.txt", FILE_COMMON);
+   FileDelete("bridge\\cmd.txt", 0);
 
    if(id == "") return;
    if(action == "order") HandleOrder(id, sym, side, lots, sl, tp, magic, comment);
