@@ -450,8 +450,19 @@ def ensure_bridge_ea_compiled(term_dir: str):
     # Recompiling an attached EA tears it down mid-run: every reconnect used to rebuild it, so
     # the terminal kept saying "expert loaded successfully" while the EA's timer never ran.
     # The Wine drive is persistent now, so compile once per shipped source instead.
+    appdata_experts = [
+        p for p in glob.glob("/config/.wine/drive_c/users/*/AppData/Roaming/MetaQuotes/Terminal/*/MQL5/Experts")
+        if os.path.isdir(p)
+    ]
     try:
-        if os.path.isfile(dst_ex5) and os.path.getmtime(dst_ex5) >= os.path.getmtime("/app/BridgeEA.mq5"):
+        current = os.path.getmtime(dst_ex5) >= os.path.getmtime("/app/BridgeEA.mq5")
+        # A non-portable terminal loads experts from its AppData MQL5 tree, so those copies have to
+        # be current too: leaving an older binary there made the terminal run the previous EA.
+        if current and all(
+            os.path.isfile(os.path.join(p, "BridgeEA.ex5"))
+            and os.path.getmtime(os.path.join(p, "BridgeEA.ex5")) >= os.path.getmtime("/app/BridgeEA.mq5")
+            for p in appdata_experts
+        ):
             return
     except OSError:
         pass
@@ -502,6 +513,13 @@ def ensure_bridge_ea_compiled(term_dir: str):
                 except OSError:
                     pass
         shutil.copyfile(c_ex5, dst_ex5)
+        for experts in appdata_experts:
+            try:
+                shutil.copyfile("/app/BridgeEA.mq5", os.path.join(experts, "BridgeEA.mq5"))
+                shutil.copyfile(c_ex5, os.path.join(experts, "BridgeEA.ex5"))
+            except OSError:
+                pass
+        shutil.chown(dst_ex5, user="abc", group="abc")
         subprocess.run(["chown", "-R", "abc:abc", term_dir], check=False)
         subprocess.run(["chown", "-R", "abc:abc", "/config/.wine/drive_c/Program Files"], check=False)
         return
