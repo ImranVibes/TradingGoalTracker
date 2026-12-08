@@ -767,6 +767,45 @@ def _launch_terminal_with_config(term_dir: str) -> None:
     )
 
 
+def _start_watchdog() -> None:
+    # Nothing in the app should ever have to notice that MT5 dropped. Every 30s the bridge checks
+    # the snapshot and, when the terminal is silent, relaunches it from the saved login itself.
+    def loop():
+        last_launch = 0.0
+        silent_since = 0.0
+        while True:
+            time.sleep(30.0)
+            try:
+                if _CONNECT_LOCK.locked() or _BROKER_INSTALLING.get("server"):
+                    continue
+                snap = read_snapshot(max_age_sec=90.0)
+                if snap and snap.get("connected"):
+                    silent_since = 0.0
+                    continue
+                now = time.time()
+                if silent_since == 0.0:
+                    silent_since = now
+                    continue
+                if now - last_launch < 120.0:
+                    continue
+                running = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout
+                alive = "terminal64.exe" in running
+                # A terminal that is still starting gets four quiet minutes before it is replaced.
+                if alive and now - silent_since < 240.0:
+                    continue
+                print("[mt5-bridge] watchdog: no MT5 snapshot, restoring the terminal", flush=True)
+                last_launch = now
+                silent_since = 0.0
+                try:
+                    _start_terminal_with_saved_login()
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[mt5-bridge] watchdog restart failed: {exc}", flush=True)
+            except Exception as exc:  # noqa: BLE001 - the watchdog must outlive any error
+                print(f"[mt5-bridge] watchdog error: {exc}", flush=True)
+
+    threading.Thread(target=loop, daemon=True).start()
+
+
 @app.on_event("startup")
 def _startup_restore() -> None:
     def runner():
@@ -792,6 +831,7 @@ def _startup_restore() -> None:
         _restore_session()
 
     threading.Thread(target=runner, daemon=True).start()
+    _start_watchdog()
 
 
 def _ensure_terminal_installed() -> None:

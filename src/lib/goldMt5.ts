@@ -99,7 +99,7 @@ function getBridgeHeaders(cfg?: StoredGoldMt5Config | null): Record<string, stri
   return headers;
 }
 
-async function mt5Fetch<T = any>(
+async function mt5FetchOnce<T = any>(
   cfg: StoredGoldMt5Config | null,
   method: "GET" | "POST",
   path: string,
@@ -159,6 +159,33 @@ async function mt5Fetch<T = any>(
   return data as T;
 }
 
+// Anything that only reads state is safe to repeat, so the bot retries a restarting bridge or a
+// terminal that is still warming up instead of surfacing the blip. Order writes never retry:
+// a repeated submit is a second position.
+const RETRYABLE_MT5 = new Set([502, 503, 504]);
+
+async function mt5Fetch<T = any>(
+  cfg: StoredGoldMt5Config | null,
+  method: "GET" | "POST",
+  path: string,
+  body?: Record<string, any>,
+  timeoutMs = 15000,
+  retries = 0
+): Promise<T> {
+  let attempt = 0;
+  for (;;) {
+    try {
+      return await mt5FetchOnce<T>(cfg, method, path, body, timeoutMs);
+    } catch (err: any) {
+      const status = Number(err?.status || 0);
+      const network = !status;
+      if (attempt >= retries || (!network && !RETRYABLE_MT5.has(status))) throw err;
+      const wait = Math.min(Number(err?.retryAfterMs || 0) || 1200 * (attempt + 1), 5000);
+      attempt += 1;
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+  }
+}
 export async function connectMt5Account(cfg: StoredGoldMt5Config, plainPassword?: string) {
   const password = plainPassword ?? decryptSecret(cfg.encryptedPassword);
   return mt5Fetch<{
@@ -219,7 +246,7 @@ export async function ensureMt5Connected(cfg: StoredGoldMt5Config): Promise<bool
 export async function getMt5GoldSnapshot(cfg: StoredGoldMt5Config): Promise<Mt5GoldSnapshot> {
   const qs = cfg.symbol ? `?symbol=${encodeURIComponent(cfg.symbol)}` : "";
   try {
-    return await mt5Fetch<Mt5GoldSnapshot>(cfg, "GET", `/snapshot${qs}`);
+    return await mt5Fetch<Mt5GoldSnapshot>(cfg, "GET", `/snapshot${qs}`, undefined, 15000, 2);
   } catch (err: any) {
     // Only nudge a terminal that is not even running; otherwise let it finish its own startup.
     if (String(err?.message || "").includes("not connected") || String(err?.message || "").includes("503")) {
@@ -244,7 +271,7 @@ export async function getMt5GoldCandles(
   const qs = `?timeframe=${encodeURIComponent(timeframe)}&count=${count}` +
     (cfg.symbol ? `&symbol=${encodeURIComponent(cfg.symbol)}` : "");
   try {
-    const res = await mt5Fetch<{ candles: GoldCandle[] }>(cfg, "GET", `/candles${qs}`);
+    const res = await mt5Fetch<{ candles: GoldCandle[] }>(cfg, "GET", `/candles${qs}`, undefined, 20000, 2);
     return (res.candles || []).filter((c) => Number.isFinite(c.close) && c.close > 0);
   } catch (err: any) {
     const msg = String(err?.message || "");
@@ -257,7 +284,7 @@ export async function getMt5GoldCandles(
 
 export async function getMt5GoldTrades(cfg: StoredGoldMt5Config, days = 14) {
   try {
-    const res = await mt5Fetch<{ trades: any[] }>(cfg, "GET", `/history?days=${days}`);
+    const res = await mt5Fetch<{ trades: any[] }>(cfg, "GET", `/history?days=${days}`, undefined, 15000, 2);
     return res.trades || [];
   } catch (err: any) {
     if (String(err?.message || "").includes("not connected") || String(err?.message || "").includes("503")) {
