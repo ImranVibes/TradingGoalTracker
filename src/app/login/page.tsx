@@ -11,6 +11,7 @@ import {
   ArrowRight,
   User,
 } from "lucide-react";
+import { Robot3D } from "@/components/binary/Robot3D";
 
 function formatCountdown(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
@@ -19,104 +20,15 @@ function formatCountdown(seconds: number): string {
   return `${mins}m ${secs.toString().padStart(2, "0")}s`;
 }
 
-const ROBOT_STYLES = `
-.bx-scene { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
-.bx-glow {
-  position: absolute; left: 50%; top: 58%; width: min(620px, 92vw); height: min(620px, 92vw);
-  transform: translate(-50%, -50%); border-radius: 9999px;
-  background: radial-gradient(circle, rgba(14,165,233,0.16) 0%, rgba(14,165,233,0.05) 42%, transparent 68%);
-  animation: bxGlow 3.4s ease-in-out forwards;
-}
-.bx-robot {
-  position: absolute; left: 50%; bottom: 0; width: min(260px, 62vw);
-  transform: translate(-50%, 70vh);
-  animation: bxRise 3.4s cubic-bezier(.22,.9,.28,1) forwards;
-  filter: drop-shadow(0 24px 44px rgba(14,165,233,.35));
-}
-.bx-robot-inner { animation: bxFloat 2.4s ease-in-out infinite; }
-.bx-eye { animation: bxBlink 3.2s ease-in-out infinite; transform-origin: center; }
-.bx-core { animation: bxPulse 1.6s ease-in-out infinite; }
-.bx-card { animation: bxCardIn .7s cubic-bezier(.2,.9,.3,1) 2.5s both; }
-.bx-brand { animation: bxFade .6s ease-out 2.7s both; }
-@keyframes bxRise {
-  0%   { transform: translate(-50%, 70vh) scale(.92); opacity: 0; }
-  12%  { opacity: 1; }
-  42%  { transform: translate(-50%, 6vh) scale(1); opacity: 1; }
-  58%  { transform: translate(-50%, 6vh) scale(1); opacity: 1; }
-  78%  { transform: translate(-50%, 2vh) scale(1.02); opacity: .55; }
-  100% { transform: translate(-50%, 0) scale(1.04); opacity: 0; }
-}
-@keyframes bxFloat { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-10px); } }
-@keyframes bxGlow { 0% { opacity: 0; } 45% { opacity: 1; } 100% { opacity: .25; } }
+const CARD_STYLES = `
+.bx-card { animation: bxCardIn .7s cubic-bezier(.2,.9,.3,1) 2.6s both; }
+.bx-brand { animation: bxFade .6s ease-out 2.8s both; }
 @keyframes bxCardIn { from { opacity: 0; transform: translateY(26px) scale(.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
 @keyframes bxFade { from { opacity: 0; } to { opacity: 1; } }
-@keyframes bxBlink { 0%, 44%, 50%, 100% { transform: scaleY(1); } 47% { transform: scaleY(.12); } }
-@keyframes bxPulse { 0%,100% { opacity: .75; } 50% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) {
-  .bx-robot, .bx-glow { animation-duration: .01s; }
   .bx-card, .bx-brand { animation-delay: 0s; }
 }
 `;
-
-function RobotScene() {
-  return (
-    <div className="bx-scene" aria-hidden="true">
-      <div className="bx-glow" />
-      <div className="bx-robot">
-        <div className="bx-robot-inner">
-          <svg viewBox="0 0 220 280" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <defs>
-              <linearGradient id="bxMetal" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stopColor="#e2e8f0" />
-                <stop offset="45%" stopColor="#94a3b8" />
-                <stop offset="100%" stopColor="#475569" />
-              </linearGradient>
-              <linearGradient id="bxDark" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#1e293b" />
-                <stop offset="100%" stopColor="#0b1220" />
-              </linearGradient>
-              <linearGradient id="bxEye" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#7dd3fc" />
-                <stop offset="100%" stopColor="#0284c7" />
-              </linearGradient>
-              <radialGradient id="bxCore" cx="50%" cy="50%" r="50%">
-                <stop offset="0%" stopColor="#bae6fd" />
-                <stop offset="60%" stopColor="#38bdf8" />
-                <stop offset="100%" stopColor="#0369a1" />
-              </radialGradient>
-            </defs>
-            {/* antenna */}
-            <line x1="110" y1="18" x2="110" y2="42" stroke="#64748b" strokeWidth="4" strokeLinecap="round" />
-            <circle cx="110" cy="15" r="8" fill="url(#bxEye)" className="bx-core" />
-            {/* head */}
-            <rect x="55" y="40" width="110" height="86" rx="26" fill="url(#bxMetal)" />
-            <rect x="63" y="48" width="94" height="70" rx="20" fill="url(#bxDark)" />
-            <rect x="78" y="66" width="26" height="20" rx="8" fill="url(#bxEye)" className="bx-eye" />
-            <rect x="116" y="66" width="26" height="20" rx="8" fill="url(#bxEye)" className="bx-eye" />
-            <rect x="92" y="98" width="36" height="8" rx="4" fill="#1e40af" />
-            {/* ears */}
-            <rect x="42" y="66" width="12" height="30" rx="6" fill="#64748b" />
-            <rect x="166" y="66" width="12" height="30" rx="6" fill="#64748b" />
-            {/* neck */}
-            <rect x="98" y="126" width="24" height="14" rx="6" fill="#475569" />
-            {/* torso */}
-            <rect x="60" y="140" width="100" height="86" rx="24" fill="url(#bxMetal)" />
-            <rect x="70" y="150" width="80" height="64" rx="18" fill="url(#bxDark)" />
-            <circle cx="110" cy="176" r="18" fill="url(#bxCore)" className="bx-core" />
-            <circle cx="110" cy="176" r="8" fill="#0ea5e9" />
-            <rect x="84" y="200" width="52" height="6" rx="3" fill="#1e3a8a" />
-            {/* arms */}
-            <rect x="30" y="148" width="22" height="70" rx="11" fill="url(#bxMetal)" transform="rotate(-8 41 183)" />
-            <rect x="168" y="148" width="22" height="70" rx="11" fill="url(#bxMetal)" transform="rotate(8 179 183)" />
-            {/* hover base */}
-            <ellipse cx="110" cy="246" rx="52" ry="12" fill="#0ea5e9" opacity=".18" />
-            <rect x="86" y="230" width="48" height="12" rx="6" fill="#334155" />
-          </svg>
-        </div>
-      </div>
-    </div>
-  );
-}
 
 function LoginFormContent() {
   const router = useRouter();
@@ -144,7 +56,8 @@ function LoginFormContent() {
       .then((r) => r.json())
       .then((data) => {
         if (data.authenticated) {
-          router.replace(safeNext || data.user?.role === "ADMIN" ? safeNext || "/" : "/binary-trading");
+          const home = data.user?.role === "ADMIN" ? "/" : "/binary-trading";
+          router.replace(safeNext || home);
           return;
         }
         if (typeof data.remainingAttempts === "number") setRemainingAttempts(data.remainingAttempts);
@@ -176,7 +89,7 @@ function LoginFormContent() {
   useEffect(() => {
     const t = setTimeout(() => {
       if (!isLocked) inputRef.current?.focus();
-    }, 2600);
+    }, 2700);
     return () => clearTimeout(t);
   }, [isLocked]);
 
@@ -190,7 +103,7 @@ function LoginFormContent() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          username: username.trim() || "admin",
+          username: username.trim(),
           password: password.trim(),
         }),
       });
@@ -218,8 +131,8 @@ function LoginFormContent() {
 
   return (
     <div className="min-h-screen bg-[#070b14] flex items-center justify-center p-4 relative overflow-hidden">
-      <style>{ROBOT_STYLES}</style>
-      <RobotScene />
+      <style>{CARD_STYLES}</style>
+      <Robot3D />
 
       <div className="bx-card w-full max-w-sm rounded-2xl border border-slate-800 bg-[#0f172a]/95 backdrop-blur-xl p-6 sm:p-7 shadow-2xl relative z-10 space-y-6">
         <div className="bx-brand text-center space-y-2">
@@ -269,7 +182,7 @@ function LoginFormContent() {
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   disabled={submitting}
-                  placeholder="admin"
+                  placeholder="you@example.com"
                   className="w-full rounded-xl bg-[#090d16] border border-slate-700/90 pl-10 pr-3 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
                 />
               </div>

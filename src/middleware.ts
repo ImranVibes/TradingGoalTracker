@@ -19,7 +19,9 @@ function isStaticPath(pathname: string): boolean {
     pathname.startsWith("/_next") ||
     pathname === "/favicon.ico" ||
     pathname === "/robots.txt" ||
-    pathname === "/manifest.webmanifest"
+    pathname === "/manifest.webmanifest" ||
+    pathname.startsWith("/models/") ||
+    pathname.startsWith("/vendor/")
   );
 }
 
@@ -58,13 +60,6 @@ export async function middleware(req: NextRequest) {
   }
 
   const onBinaryHost = hostname === BINARY_HOST || hostname.startsWith("binary.");
-
-  // binary.vibetools.digital/ serves the trading desk directly.
-  if (onBinaryHost && pathname === "/") {
-    const url = req.nextUrl.clone();
-    url.pathname = "/binary-trading";
-    return applySecurityHeaders(NextResponse.rewrite(url));
-  }
 
   // The platform is split: keep journal pages off the binary domain.
   if (onBinaryHost && !isBinarySurface(pathname)) {
@@ -141,6 +136,13 @@ export async function middleware(req: NextRequest) {
       url.search = "";
       return applySecurityHeaders(NextResponse.redirect(url));
     }
+  }
+
+  // Only authenticated sessions get the desk at the bare binary URL.
+  if (onBinaryHost && pathname === "/") {
+    const url = req.nextUrl.clone();
+    url.pathname = "/binary-trading";
+    return applySecurityHeaders(NextResponse.rewrite(url));
   }
 
   return applySecurityHeaders(NextResponse.next());

@@ -364,6 +364,27 @@ export default function ProfilePage() {
           </form>
         </div>
 
+        {user.role === "ADMIN" && (
+          <div className="rounded-2xl border border-sky-500/30 bg-sky-500/5 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-bold text-white flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-sky-400" />
+                Admin Panel
+              </h2>
+              <p className="text-[11px] text-slate-400 mt-1">
+                Manage user accounts, bot access and referrals. It opens as a separate page; your
+                trading desk stays the same as every other member.
+              </p>
+            </div>
+            <Link
+              href="/admin"
+              className="shrink-0 px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-xs font-bold text-white text-center"
+            >
+              Open admin panel
+            </Link>
+          </div>
+        )}
+
         <div className="rounded-2xl border border-slate-800 bg-[#0f172a] p-5">
           <h2 className="text-sm font-bold text-white flex items-center gap-2 mb-3">
             <Users className="w-4 h-4 text-cyan-400" />
