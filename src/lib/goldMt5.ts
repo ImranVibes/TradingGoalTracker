@@ -137,8 +137,24 @@ async function mt5Fetch<T = any>(
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const msg = data?.detail || data?.error || `MT5 bridge HTTP ${res.status}`;
-    throw new Error(String(msg));
+    // A proxy in front of the bridge answers in HTML, so an unparsed body used to surface as a
+    // bare "HTTP 502" with no clue. Name the status and keep whatever the bridge did say.
+    const detail = data?.detail || data?.error || "";
+    const status = res.status;
+    const meaning =
+      status === 503
+        ? "MT5 is still starting; retry shortly"
+        : status === 502 || status === 504
+          ? "the bridge container is restarting or unreachable"
+          : status === 401 || status === 403
+            ? "the bridge token was rejected"
+            : "the bridge rejected the request";
+    const msg = detail ? `${detail}` : `MT5 bridge HTTP ${status} (${meaning})`;
+    const err = new Error(msg) as Error & { status?: number; retryAfterMs?: number };
+    err.status = status;
+    const retryAfter = Number(res.headers.get("retry-after") || 0);
+    if (retryAfter > 0) err.retryAfterMs = retryAfter * 1000;
+    throw err;
   }
   return data as T;
 }
