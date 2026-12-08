@@ -16,9 +16,9 @@ from pydantic import BaseModel
 app = FastAPI(title="MT5 Headless Bridge", version="3.0.0")
 
 BRIDGE_TOKEN = os.environ.get("MT5_BRIDGE_TOKEN", "").strip()
-# MT5's FILE_COMMON folder moves with the terminal's data root. Launched with /portable it lives
-# beside the terminal exe (drive_c/Common/Files); launched normally in the user profile. The EA
-# always writes where its own terminal resolves FILE_COMMON, so every candidate must be read.
+# MT5's FILE_COMMON folder moves with the terminal's data root: beside the terminal exe in
+# portable mode, in the user profile otherwise. The EA always writes where its own terminal
+# resolves FILE_COMMON, so every candidate is read and written.
 COMMON_FILES_DIRS = [
     "/config/.wine/drive_c/Common/Files",
     "/config/.wine/drive_c/users/abc/AppData/Roaming/MetaQuotes/Terminal/Common/Files",
@@ -30,7 +30,7 @@ def all_common_files_dirs() -> list:
     """Every FILE_COMMON root on disk, including portable roots beside each terminal install."""
     roots = list(COMMON_FILES_DIRS)
     for path in discover_terminals():
-        # /portable keeps Common/Files inside the install directory itself.
+        # Portable installs keep Common/Files inside the install directory itself.
         roots.append(os.path.join(os.path.dirname(path), "Common", "Files"))
     out = []
     for root in roots:
@@ -57,7 +57,10 @@ _cmd_lock = threading.Lock()
 _PREWARMED = False
 
 # A first MT5 launch recompiles the whole MQL5 library; allow for it before giving up.
-CONNECT_WAIT_SEC = float(os.environ.get("MT5_CONNECT_WAIT_SEC", "240"))
+# The proxy in front of the bridge gives up at ~100s, so a connect that cannot finish inside that
+# window would be reported as a gateway error even though MT5 was starting fine. Wait less than
+# the proxy and answer 503 with Retry-After instead: the app then retries while MT5 keeps booting.
+CONNECT_WAIT_SEC = float(os.environ.get("MT5_CONNECT_WAIT_SEC", "75"))
 
 STATE = {
     "login": None,
@@ -69,7 +72,9 @@ STATE = {
 # Last successful login, so a restart resumes trading instead of sitting disconnected until the
 # app happens to call /connect again (which it only does when it thinks the bridge is idle).
 # The file lives in the persistent /config volume, next to the terminal's own credentials.
-LAST_CREDS_PATH = "/config/.bridge_session.json"
+# Inside the persistent Wine volume: /config itself is a fresh container layer every deploy, so
+# the saved login used to be lost on each redeploy and MT5 never came back on its own.
+LAST_CREDS_PATH = "/config/.wine/.bridge_session.json"
 STARTUP_SESSION_RESTORE_SEC = float(os.environ.get("MT5_RESTORE_SEC", "300"))
 
 
@@ -725,7 +730,7 @@ def _launch_terminal_with_config(term_dir: str) -> None:
         [
             "su", "-s", "/bin/bash", "abc", "-c",
             f'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" '
-            f'wine "{win_term}" /portable "/config:C:\\\\mt5_autologin.ini"',
+            f'wine "{win_term}" "/config:C:\\\\mt5_autologin.ini"',
         ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -922,23 +927,24 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
     prev_snap = read_snapshot(max_age_sec=86400.0)
     prev_ts = int(prev_snap.get("ts") or 0) if prev_snap else 0
 
-    # Kill every terminal, not just the one we are about to start: an unrelated terminal left over
-    # from a previous broker holds the Wine session and would keep running against the old account.
-    subprocess.run(["pkill", "-TERM", "-u", "abc", "-f", "terminal64.exe"], check=False)
-    time.sleep(2.5)
-    subprocess.run(["pkill", "-9", "-u", "abc", "-f", "terminal64.exe"], check=False)
-    time.sleep(1.5)
-
-    win_term = os.path.join(term_dir, "terminal64.exe").replace("/config/.wine/drive_c", "C:").replace("/", "\\")
-    subprocess.Popen(
-        [
-            "su", "-s", "/bin/bash", "abc", "-c",
-            f'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" '
-            f'wine "{win_term}" /portable "/config:C:\\\\mt5_autologin.ini"'
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+    # The app retries while MT5 boots, so a terminal that is already starting the right account
+    # must not be killed: a relaunch throws away a minute of progress and the account never lands.
+    already_running = bool(
+        subprocess.run(["pgrep", "-u", "abc", "-f", "terminal64.exe"], capture_output=True).stdout.strip()
     )
+    if not already_running:
+        win_term = os.path.join(term_dir, "terminal64.exe").replace("/config/.wine/drive_c", "C:").replace("/", "\\")
+        subprocess.Popen(
+            [
+                "su", "-s", "/bin/bash", "abc", "-c",
+                f'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" '
+                f'wine "{win_term}" "/config:C:\\\\mt5_autologin.ini"'
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    else:
+        print("[mt5-bridge] terminal already starting; waiting for its login instead of relaunching", flush=True)
 
     # A terminal's first launch recompiles its MQL5 library, which can take minutes on Wine;
     # the EA is killed by MT5 if it is still initializing when that finishes ("execution canceled").
@@ -1057,7 +1063,7 @@ def _start_terminal_with_saved_login() -> None:
         [
             "su", "-s", "/bin/bash", "abc", "-c",
             f'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" '
-            f'wine "{win_term}" /portable "/config:C:\\\\mt5_autologin.ini"',
+            f'wine "{win_term}" "/config:C:\\\\mt5_autologin.ini"',
         ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
