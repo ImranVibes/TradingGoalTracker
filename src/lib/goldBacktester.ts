@@ -308,7 +308,7 @@ function buildForensics(trades: BacktestTradeRecord[]): ForensicSummary {
  * At bar `i`, only `candles[0..i-1]` are visible; entry fills at `candles[i].open` + spread + slippage.
  * If both SL and TP fall inside bar `i`, assumes SL hit first (conservative).
  */
-export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): BacktestResult {
+function createGoldBacktestRunner(candles: GoldCandle[], params: BacktestParams) {
   const n = candles.length;
   const trainEnd = Math.floor(n * 0.6);
   const valEnd = Math.floor(n * 0.8);
@@ -382,7 +382,7 @@ export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): 
     return null;
   }
 
-  for (let i = startIdx; i < n; i++) {
+  const step = (i: number) => {
     const bar = candles[i];
     const split: "TRAIN" | "VALIDATION" | "OUT_OF_SAMPLE" =
       i < trainEnd ? "TRAIN" : i < valEnd ? "VALIDATION" : "OUT_OF_SAMPLE";
@@ -617,46 +617,85 @@ export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): 
     if (i % Math.max(1, Math.floor(n / 120)) === 0 || i === n - 1) {
       equityCurve.push({ time: bar.time, equity });
     }
-  }
-
-  const overall = computeMetrics(trades, params.startingBalance);
-  const train = computeMetrics(trades.filter((t) => t.split === "TRAIN"), params.startingBalance);
-  const validation = computeMetrics(trades.filter((t) => t.split === "VALIDATION"), params.startingBalance);
-  const outOfSample = computeMetrics(trades.filter((t) => t.split === "OUT_OF_SAMPLE"), params.startingBalance);
-
-  // Recency-weighted score: 65% recent OOS window + 35% full history + OOS profit factor bonus
-  const decayingRecently =
-    overall.totalTrades >= 5 &&
-    overall.netProfit > 0 &&
-    (outOfSample.netProfit <= 0 || outOfSample.profitFactor < 1.0);
-  const oosWeight = outOfSample.totalTrades > 0 ? outOfSample.netProfit : overall.netProfit * 0.5;
-  const pfBonus = outOfSample.totalTrades > 0 ? (Math.min(3, outOfSample.profitFactor) - 1) * 400 : 0;
-  const recencyScore = Number((oosWeight * 0.65 + overall.netProfit * 0.35 + pfBonus - (decayingRecently ? 800 : 0)).toFixed(2));
-  const verdict: BacktestResult["verdict"] =
-    overall.totalTrades < 3
-      ? "WEAK"
-      : decayingRecently
-      ? "DECAYING"
-      : outOfSample.netProfit > 0 && overall.netProfit > 0 && outOfSample.profitFactor >= 1.15
-      ? "STRONG"
-      : outOfSample.netProfit > 0 || overall.netProfit > 0
-      ? "GOOD"
-      : "WEAK";
-
-  return {
-    candleCount: n,
-    fromDate: n > 0 ? new Date(candles[0].time * 1000).toISOString().slice(0, 10) : "",
-    toDate: n > 0 ? new Date(candles[n - 1].time * 1000).toISOString().slice(0, 10) : "",
-    overall,
-    train,
-    validation,
-    outOfSample,
-    forensics: buildForensics(trades),
-    equityCurve,
-    recentTrades: trades.slice(-40).reverse(),
-    blockedReentries: blockedReentries.slice(-20),
-    recencyScore,
-    decayingRecently,
-    verdict,
   };
+
+  const finalize = (): BacktestResult => {
+    const overall = computeMetrics(trades, params.startingBalance);
+    const train = computeMetrics(trades.filter((t) => t.split === "TRAIN"), params.startingBalance);
+    const validation = computeMetrics(trades.filter((t) => t.split === "VALIDATION"), params.startingBalance);
+    const outOfSample = computeMetrics(trades.filter((t) => t.split === "OUT_OF_SAMPLE"), params.startingBalance);
+
+    // Recency-weighted score: 65% recent OOS window + 35% full history + OOS profit factor bonus
+    const decayingRecently =
+      overall.totalTrades >= 5 &&
+      overall.netProfit > 0 &&
+      (outOfSample.netProfit <= 0 || outOfSample.profitFactor < 1.0);
+    const oosWeight = outOfSample.totalTrades > 0 ? outOfSample.netProfit : overall.netProfit * 0.5;
+    const pfBonus = outOfSample.totalTrades > 0 ? (Math.min(3, outOfSample.profitFactor) - 1) * 400 : 0;
+    const recencyScore = Number((oosWeight * 0.65 + overall.netProfit * 0.35 + pfBonus - (decayingRecently ? 800 : 0)).toFixed(2));
+    const verdict: BacktestResult["verdict"] =
+      overall.totalTrades < 3
+        ? "WEAK"
+        : decayingRecently
+        ? "DECAYING"
+        : outOfSample.netProfit > 0 && overall.netProfit > 0 && outOfSample.profitFactor >= 1.15
+        ? "STRONG"
+        : outOfSample.netProfit > 0 || overall.netProfit > 0
+        ? "GOOD"
+        : "WEAK";
+
+    return {
+      candleCount: n,
+      fromDate: n > 0 ? new Date(candles[0].time * 1000).toISOString().slice(0, 10) : "",
+      toDate: n > 0 ? new Date(candles[n - 1].time * 1000).toISOString().slice(0, 10) : "",
+      overall,
+      train,
+      validation,
+      outOfSample,
+      forensics: buildForensics(trades),
+      equityCurve,
+      recentTrades: trades.slice(-40).reverse(),
+      blockedReentries: blockedReentries.slice(-20),
+      recencyScore,
+      decayingRecently,
+      verdict,
+    };
+  };
+
+  return { startIdx, n, step, finalize };
+}
+
+/**
+ * Strictly non-repainting, anti-lookahead bar-by-bar backtest (synchronous).
+ */
+export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): BacktestResult {
+  const runner = createGoldBacktestRunner(candles, params);
+  for (let i = runner.startIdx; i < runner.n; i++) {
+    runner.step(i);
+  }
+  return runner.finalize();
+}
+
+/**
+ * Non-blocking backtest that yields to the Node.js event loop every `yieldEvery` bars
+ * so concurrent HTTP requests, health checks, and live trading never freeze.
+ */
+export async function runGoldBacktestAsync(
+  candles: GoldCandle[],
+  params: BacktestParams,
+  opts?: { yieldEvery?: number; deadlineMs?: number }
+): Promise<BacktestResult> {
+  const runner = createGoldBacktestRunner(candles, params);
+  const yieldEvery = Math.max(50, opts?.yieldEvery ?? 200);
+  const deadlineMs = opts?.deadlineMs;
+  for (let i = runner.startIdx; i < runner.n; i++) {
+    runner.step(i);
+    if ((i - runner.startIdx) % yieldEvery === 0) {
+      if (deadlineMs && Date.now() > deadlineMs) {
+        throw new Error("Backtest exceeded server time budget — try fewer bars or a shorter timeframe.");
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  }
+  return runner.finalize();
 }

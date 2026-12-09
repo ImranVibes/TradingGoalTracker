@@ -1,17 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { fetchPaginatedGoldCandles, SUPPORTED_TIMEFRAMES } from "@/lib/goldData";
 import { ALL_GOLD_STRATEGIES, GoldStrategyId, GoldTimeframe } from "@/lib/goldConstants";
-import { runGoldBacktest } from "@/lib/goldBacktester";
+import { runGoldBacktestAsync } from "@/lib/goldBacktester";
 import { getGoldPortalConfig, type SignalFrequencyMode } from "@/lib/goldEngine";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
+  const deadlineMs = Date.now() + 55000; // Always finish well before Cloudflare's 100s timeout
   try {
     const body = await req.json();
     const rawTf = String(body.timeframe || "15m") as GoldTimeframe;
     const timeframe: GoldTimeframe = SUPPORTED_TIMEFRAMES.includes(rawTf) ? rawTf : "15m";
-    const limit = Math.min(50000, Math.max(500, Number(body.candleLimit || 10000)));
+    const requestedLimit = Math.min(50000, Math.max(500, Number(body.candleLimit || 10000)));
     const frequency = (body.frequency || "BALANCED") as SignalFrequencyMode;
     const startingBalance = Number(body.startingBalance || 10000);
     const leverage = Number(body.leverage || 100);
@@ -39,35 +40,43 @@ export async function POST(req: NextRequest) {
     };
 
     if (mode === "auto_scan") {
-      const scanTfs: GoldTimeframe[] = Array.isArray(body.scanTimeframes) && body.scanTimeframes.length > 0
-        ? body.scanTimeframes.filter((t: string) => SUPPORTED_TIMEFRAMES.includes(t as any))
-        : ["3m", "5m", "15m"];
-      const scanBarsPerTf = Math.min(30000, Math.max(3000, Number(body.candleLimit || 12000)));
+      const scanTfs: GoldTimeframe[] =
+        Array.isArray(body.scanTimeframes) && body.scanTimeframes.length > 0
+          ? body.scanTimeframes.filter((t: string) => SUPPORTED_TIMEFRAMES.includes(t as any))
+          : ["3m", "5m", "15m"];
+      // Cap per-timeframe bars for 34-strategy scans so all 3 timeframes complete well within 55s
+      const scanBarsPerTf = Math.min(5000, Math.max(1500, requestedLimit));
 
       const tfResults = [];
       const recommendedMatrix: Partial<Record<GoldTimeframe, GoldStrategyId[]>> = {};
       const unionStrategies = new Set<GoldStrategyId>();
 
       for (const tf of scanTfs) {
-        const tfTarget = tf === "1m" ? Math.min(scanBarsPerTf, 10000) : scanBarsPerTf;
-        const data = await fetchPaginatedGoldCandles({ timeframe: tf, targetCount: tfTarget });
+        if (Date.now() > deadlineMs - 5000) break;
+        const data = await fetchPaginatedGoldCandles({ timeframe: tf, targetCount: scanBarsPerTf });
         if (data.candles.length < 200) continue;
 
-        const comparisons = ALL_GOLD_STRATEGIES.map((st) => {
-          const res = runGoldBacktest(data.candles, {
-            strategies: [st.id],
-            timeframe: tf,
-            frequency,
-            startingBalance,
-            leverage,
-            riskPct,
-            spreadUsd,
-            commissionPerLot,
-            slippageUsd,
-            candleLimit: data.candles.length,
-            configOverrides: { ...configOverrides, minConfirmingStrategies: 1 },
-          });
-          return {
+        const comparisons = [];
+        for (const st of ALL_GOLD_STRATEGIES) {
+          if (Date.now() > deadlineMs) break;
+          const res = await runGoldBacktestAsync(
+            data.candles,
+            {
+              strategies: [st.id],
+              timeframe: tf,
+              frequency,
+              startingBalance,
+              leverage,
+              riskPct,
+              spreadUsd,
+              commissionPerLot,
+              slippageUsd,
+              candleLimit: data.candles.length,
+              configOverrides: { ...configOverrides, minConfirmingStrategies: 1 },
+            },
+            { yieldEvery: 250, deadlineMs }
+          );
+          comparisons.push({
             id: st.id,
             name: st.name,
             category: st.category,
@@ -76,10 +85,10 @@ export async function POST(req: NextRequest) {
             recencyScore: res.recencyScore,
             decayingRecently: res.decayingRecently,
             verdict: res.verdict,
-          };
-        }).sort((a, b) => b.recencyScore - a.recencyScore);
+          });
+        }
+        comparisons.sort((a, b) => b.recencyScore - a.recencyScore);
 
-        // Pick strategies that are profitable recently AND not decaying
         let winners = comparisons
           .filter(
             (c) =>
@@ -124,9 +133,15 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    // Cap 34-strategy comparison runs to 6,000 bars (which is still 23+ years on 1d!) to avoid >55s CPU runs
+    const effectiveLimit =
+      mode === "compare_all" || mode === "compare_suite"
+        ? Math.min(requestedLimit, 6000)
+        : requestedLimit;
+
     const data = await fetchPaginatedGoldCandles({
       timeframe,
-      targetCount: mode === "compare_suite" ? Math.max(limit, 15000) : limit,
+      targetCount: effectiveLimit,
     });
 
     if (data.candles.length < 120) {
@@ -139,26 +154,33 @@ export async function POST(req: NextRequest) {
     if (mode === "compare_suite") {
       const len = data.candles.length;
       const suiteBars = Array.from(
-        new Set([Math.min(3000, len), Math.min(8000, len), len])
+        new Set([Math.min(1500, len), Math.min(3500, len), len])
       ).sort((a, b) => a - b);
 
-      const suite = suiteBars.map((barCount) => {
+      const suite = [];
+      for (const barCount of suiteBars) {
         const slice = data.candles.slice(-barCount);
-        const comparisons = ALL_GOLD_STRATEGIES.map((st) => {
-          const res = runGoldBacktest(slice, {
-            strategies: [st.id],
-            timeframe,
-            frequency,
-            startingBalance,
-            leverage,
-            riskPct,
-            spreadUsd,
-            commissionPerLot,
-            slippageUsd,
-            candleLimit: barCount,
-            configOverrides: { ...configOverrides, minConfirmingStrategies: 1 },
-          });
-          return {
+        const comparisons = [];
+        for (const st of ALL_GOLD_STRATEGIES) {
+          if (Date.now() > deadlineMs) break;
+          const res = await runGoldBacktestAsync(
+            slice,
+            {
+              strategies: [st.id],
+              timeframe,
+              frequency,
+              startingBalance,
+              leverage,
+              riskPct,
+              spreadUsd,
+              commissionPerLot,
+              slippageUsd,
+              candleLimit: barCount,
+              configOverrides: { ...configOverrides, minConfirmingStrategies: 1 },
+            },
+            { yieldEvery: 250, deadlineMs }
+          );
+          comparisons.push({
             id: st.id,
             name: st.name,
             category: st.category,
@@ -167,16 +189,17 @@ export async function POST(req: NextRequest) {
             recencyScore: res.recencyScore,
             decayingRecently: res.decayingRecently,
             verdict: res.verdict,
-          };
-        }).sort((a, b) => b.recencyScore - a.recencyScore);
+          });
+        }
+        comparisons.sort((a, b) => b.recencyScore - a.recencyScore);
 
-        return {
+        suite.push({
           barCount: slice.length,
           fromDate: new Date(slice[0].time * 1000).toISOString().slice(0, 10),
           toDate: new Date(slice[slice.length - 1].time * 1000).toISOString().slice(0, 10),
           comparisons,
-        };
-      });
+        });
+      }
 
       return NextResponse.json({
         success: true,
@@ -187,21 +210,27 @@ export async function POST(req: NextRequest) {
     }
 
     if (mode === "compare_all") {
-      const comparisons = ALL_GOLD_STRATEGIES.map((st) => {
-        const res = runGoldBacktest(data.candles, {
-          strategies: [st.id],
-          timeframe,
-          frequency,
-          startingBalance,
-          leverage,
-          riskPct,
-          spreadUsd,
-          commissionPerLot,
-          slippageUsd,
-          candleLimit: limit,
-          configOverrides: { ...configOverrides, minConfirmingStrategies: 1 },
-        });
-        return {
+      const comparisons = [];
+      for (const st of ALL_GOLD_STRATEGIES) {
+        if (Date.now() > deadlineMs) break;
+        const res = await runGoldBacktestAsync(
+          data.candles,
+          {
+            strategies: [st.id],
+            timeframe,
+            frequency,
+            startingBalance,
+            leverage,
+            riskPct,
+            spreadUsd,
+            commissionPerLot,
+            slippageUsd,
+            candleLimit: effectiveLimit,
+            configOverrides: { ...configOverrides, minConfirmingStrategies: 1 },
+          },
+          { yieldEvery: 250, deadlineMs }
+        );
+        comparisons.push({
           id: st.id,
           name: st.name,
           category: st.category,
@@ -210,8 +239,9 @@ export async function POST(req: NextRequest) {
           recencyScore: res.recencyScore,
           decayingRecently: res.decayingRecently,
           verdict: res.verdict,
-        };
-      }).sort((a, b) => b.recencyScore - a.recencyScore);
+        });
+      }
+      comparisons.sort((a, b) => b.recencyScore - a.recencyScore);
 
       return NextResponse.json({
         success: true,
@@ -224,19 +254,23 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    const result = runGoldBacktest(data.candles, {
-      strategies,
-      timeframe,
-      frequency,
-      startingBalance,
-      leverage,
-      riskPct,
-      spreadUsd,
-      commissionPerLot,
-      slippageUsd,
-      candleLimit: limit,
-      configOverrides,
-    });
+    const result = await runGoldBacktestAsync(
+      data.candles,
+      {
+        strategies,
+        timeframe,
+        frequency,
+        startingBalance,
+        leverage,
+        riskPct,
+        spreadUsd,
+        commissionPerLot,
+        slippageUsd,
+        candleLimit: effectiveLimit,
+        configOverrides,
+      },
+      { yieldEvery: 200, deadlineMs }
+    );
 
     return NextResponse.json({
       success: true,
