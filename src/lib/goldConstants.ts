@@ -126,7 +126,7 @@ export const ALL_GOLD_STRATEGIES: {
   { id: "ENGULFING_LEVEL", name: "Engulfing at Key Level", category: "Liquidity", desc: "Engulfing bar at a round number or prior-day extreme with orderflow confirmation (non-repaint)" },
 ];
 
-export type GoldTimeframe = "1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d";
+export type GoldTimeframe = "1m" | "3m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d";
 
 // Backtest-selected core set: positive on both 5m and 15m in the 2026-08..12
 // sample with positive OOS on both. The other strategies stay installed and

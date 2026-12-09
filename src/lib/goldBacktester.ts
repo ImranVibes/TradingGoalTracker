@@ -1,5 +1,5 @@
 import type { GoldCandle } from "./ctrader";
-import type { GoldStrategyId } from "./goldConstants";
+import type { GoldStrategyId, GoldTimeframe } from "./goldConstants";
 import {
   analyzeGoldSignals,
   calcADX,
@@ -16,7 +16,7 @@ export const DEFAULT_GOLD_SWAP_PER_LOT_PER_DAY = -0.35;
 
 export interface BacktestParams {
   strategies: GoldStrategyId[];
-  timeframe: "5m" | "15m" | "1h" | "4h" | "1d";
+  timeframe: GoldTimeframe;
   frequency: SignalFrequencyMode;
   startingBalance: number;
   leverage: number;
@@ -104,6 +104,9 @@ export interface BacktestResult {
   equityCurve: { time: number; equity: number }[];
   recentTrades: BacktestTradeRecord[];
   blockedReentries?: { time: number; reason: string }[];
+  recencyScore: number;
+  decayingRecently: boolean;
+  verdict: "STRONG" | "GOOD" | "DECAYING" | "WEAK";
 }
 
 function computeMetrics(trades: BacktestTradeRecord[], startingBalance: number): BacktestMetrics {
@@ -317,6 +320,10 @@ export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): 
     frequency: params.frequency,
     enabledStrategies: params.strategies,
     strategiesByTimeframe: undefined,
+    minConfirmingStrategies:
+      params.strategies.length <= 1
+        ? 1
+        : params.configOverrides?.minConfirmingStrategies ?? 1,
     riskPerTradePct: params.riskPct,
     maxLots: params.configOverrides?.maxLots ?? 2.0,
   };
@@ -612,17 +619,44 @@ export function runGoldBacktest(candles: GoldCandle[], params: BacktestParams): 
     }
   }
 
+  const overall = computeMetrics(trades, params.startingBalance);
+  const train = computeMetrics(trades.filter((t) => t.split === "TRAIN"), params.startingBalance);
+  const validation = computeMetrics(trades.filter((t) => t.split === "VALIDATION"), params.startingBalance);
+  const outOfSample = computeMetrics(trades.filter((t) => t.split === "OUT_OF_SAMPLE"), params.startingBalance);
+
+  // Recency-weighted score: 65% recent OOS window + 35% full history + OOS profit factor bonus
+  const decayingRecently =
+    overall.totalTrades >= 5 &&
+    overall.netProfit > 0 &&
+    (outOfSample.netProfit <= 0 || outOfSample.profitFactor < 1.0);
+  const oosWeight = outOfSample.totalTrades > 0 ? outOfSample.netProfit : overall.netProfit * 0.5;
+  const pfBonus = outOfSample.totalTrades > 0 ? (Math.min(3, outOfSample.profitFactor) - 1) * 400 : 0;
+  const recencyScore = Number((oosWeight * 0.65 + overall.netProfit * 0.35 + pfBonus - (decayingRecently ? 800 : 0)).toFixed(2));
+  const verdict: BacktestResult["verdict"] =
+    overall.totalTrades < 3
+      ? "WEAK"
+      : decayingRecently
+      ? "DECAYING"
+      : outOfSample.netProfit > 0 && overall.netProfit > 0 && outOfSample.profitFactor >= 1.15
+      ? "STRONG"
+      : outOfSample.netProfit > 0 || overall.netProfit > 0
+      ? "GOOD"
+      : "WEAK";
+
   return {
     candleCount: n,
     fromDate: n > 0 ? new Date(candles[0].time * 1000).toISOString().slice(0, 10) : "",
     toDate: n > 0 ? new Date(candles[n - 1].time * 1000).toISOString().slice(0, 10) : "",
-    overall: computeMetrics(trades, params.startingBalance),
-    train: computeMetrics(trades.filter((t) => t.split === "TRAIN"), params.startingBalance),
-    validation: computeMetrics(trades.filter((t) => t.split === "VALIDATION"), params.startingBalance),
-    outOfSample: computeMetrics(trades.filter((t) => t.split === "OUT_OF_SAMPLE"), params.startingBalance),
+    overall,
+    train,
+    validation,
+    outOfSample,
     forensics: buildForensics(trades),
     equityCurve,
     recentTrades: trades.slice(-40).reverse(),
     blockedReentries: blockedReentries.slice(-20),
+    recencyScore,
+    decayingRecently,
+    verdict,
   };
 }

@@ -32,10 +32,12 @@ export type MarketCondition =
 export interface GoldPortalConfig {
   mode: BotExecutionMode;
   frequency: SignalFrequencyMode;
-  timeframe: "1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d";
-  enabledTimeframes?: ("1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d")[];
+  timeframe: GoldTimeframe;
+  enabledTimeframes?: GoldTimeframe[];
   enabledStrategies: GoldStrategyId[];
-  strategiesByTimeframe?: Partial<Record<"1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d", GoldStrategyId[]>>;
+  strategiesByTimeframe?: Partial<Record<GoldTimeframe, GoldStrategyId[]>>;
+  /** Require at least N confirming strategies on the same side before a signal can execute (default 1). */
+  minConfirmingStrategies?: number;
   dynamicSizingEnabled?: boolean;
   postNewsCooldownEnabled?: boolean;
   partialTpEnabled?: boolean;
@@ -1832,6 +1834,37 @@ export function analyzeGoldSignals(params: {
           }
     );
     conflictSummary = `Conflict Resolved → ${winnerSide} (${buys.length} BUY vs ${sells.length} SELL; ${conditionLabel}, 1H=${h1Dir}, 4H=${h4Dir})`;
+  }
+
+  // Multi-Strategy Confluence Gate: require >= minConfirmingStrategies agreeing on the same direction
+  const minConfirm = Math.max(1, Math.min(config.minConfirmingStrategies ?? 1, effectiveStrategies.length || 1));
+  if (minConfirm >= 2) {
+    const curBuys = finalSignals.filter((s) => s.status === "ACTIVE" && s.side === "BUY");
+    const curSells = finalSignals.filter((s) => s.status === "ACTIVE" && s.side === "SELL");
+    if (curBuys.length > 0 && curBuys.length < minConfirm) {
+      for (const s of curBuys) {
+        s.status = "MONITOR_ONLY";
+        s.blockReason = `Needs ${minConfirm}+ confirming strategies (currently ${curBuys.length}/${minConfirm})`;
+      }
+    } else if (curBuys.length >= minConfirm) {
+      const bonus = Math.min(12, (curBuys.length - 1) * 5);
+      for (const s of curBuys) {
+        s.confidence = Math.min(98, s.confidence + bonus);
+        s.reason = `${s.reason} (${curBuys.length}x strategy confluence)`;
+      }
+    }
+    if (curSells.length > 0 && curSells.length < minConfirm) {
+      for (const s of curSells) {
+        s.status = "MONITOR_ONLY";
+        s.blockReason = `Needs ${minConfirm}+ confirming strategies (currently ${curSells.length}/${minConfirm})`;
+      }
+    } else if (curSells.length >= minConfirm) {
+      const bonus = Math.min(12, (curSells.length - 1) * 5);
+      for (const s of curSells) {
+        s.confidence = Math.min(98, s.confidence + bonus);
+        s.reason = `${s.reason} (${curSells.length}x strategy confluence)`;
+      }
+    }
   }
 
   // Build Live Trade Readiness & Confluence Matrix

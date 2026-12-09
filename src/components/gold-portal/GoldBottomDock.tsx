@@ -48,8 +48,8 @@ interface GoldBottomDockProps {
   newsState: any;
   newsEvents: any[];
   auditLog: GoldAuditEntry[];
-  btTimeframe: "5m" | "15m" | "1h" | "4h" | "1d";
-  setBtTimeframe: (tf: "5m" | "15m" | "1h" | "4h" | "1d") => void;
+  btTimeframe: "1m" | "3m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d";
+  setBtTimeframe: (tf: "1m" | "3m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d") => void;
   btCandlesLimit: number;
   setBtCandlesLimit: (n: number) => void;
   btStrategy: string;
@@ -58,7 +58,9 @@ interface GoldBottomDockProps {
   btResult: any;
   btComparisons: any[];
   btSuite: any[];
-  onRunBacktest: (mode: "combined" | "compare_all" | "compare_suite") => void;
+  btAutoScan?: any;
+  onRunBacktest: (mode: "combined" | "compare_all" | "compare_suite" | "auto_scan") => void;
+  onApplyAutoScan?: (scan: any) => void;
   onUseStrategiesOnly?: (strategyIds: GoldStrategyId[]) => void;
   onReplayTrade?: (timestampSec: number, label?: string) => void;
   binanceActive?: boolean;
@@ -97,7 +99,9 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
   btResult,
   btComparisons,
   btSuite,
+  btAutoScan,
   onRunBacktest,
+  onApplyAutoScan,
   onUseStrategiesOnly,
   onReplayTrade,
   binanceActive = false,
@@ -1372,7 +1376,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                   onChange={(e) => setBtTimeframe(e.target.value as any)}
                   className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
                 >
-                  {(["5m", "15m", "1h", "4h", "1d"] as const).map((tf) => (
+                  {(["1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d"] as const).map((tf) => (
                     <option key={tf} value={tf}>{tf}</option>
                   ))}
                 </select>
@@ -1382,8 +1386,11 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                   className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
                 >
                   <option value={2500}>2,500 bars</option>
-                  <option value={4500}>4,500 bars</option>
-                  <option value={8000}>8,000 bars</option>
+                  <option value={5000}>5,000 bars</option>
+                  <option value={10000}>10,000 bars (1m max)</option>
+                  <option value={20000}>20,000 bars (Deep)</option>
+                  <option value={35000}>35,000 bars (Multi-Year)</option>
+                  <option value={50000}>50,000 bars (Max / 26y 1D)</option>
                 </select>
               </div>
               <div className="flex items-center gap-2 flex-wrap">
@@ -1405,17 +1412,90 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                   onClick={() => onRunBacktest("compare_suite")}
                   disabled={btLoading}
                   className="px-3.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 font-semibold text-xs transition"
-                  title="Test all strategies across 2,500, 4,500, and 8,000 bars in one click"
+                  title="Test all strategies across 3k, 8k, and max bars in one click"
                 >
-                  {btLoading ? "Running..." : "1-Click Suite (2.5k + 4.5k + 8k)"}
+                  {btLoading ? "Running..." : "1-Click Suite"}
+                </button>
+                <button
+                  onClick={() => onRunBacktest("auto_scan")}
+                  disabled={btLoading}
+                  className="px-3.5 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-500/40 text-indigo-200 font-bold text-xs transition"
+                  title="Scan all 24 strategies across 3m, 5m, 15m using recency-weighted scoring"
+                >
+                  {btLoading ? "Scanning..." : "Auto-Scan (3m/5m/15m)"}
                 </button>
               </div>
             </div>
 
+            {btAutoScan && (
+              <div className="p-3.5 rounded-xl bg-indigo-950/25 border border-indigo-500/35 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold text-indigo-200">
+                      Multi-Timeframe Auto-Scan Complete ({(btAutoScan.scannedTimeframes || []).join(", ")})
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      Ranked by Recency-Weighted Score (65% recent OOS + 35% full history). Decaying strategies are excluded.
+                    </div>
+                  </div>
+                  {onApplyAutoScan && (
+                    <button
+                      type="button"
+                      onClick={() => onApplyAutoScan(btAutoScan)}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs transition"
+                    >
+                      Apply Best Matrix + {btAutoScan.recommendedMinConfirm || 2}x Confluence
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                  {(btAutoScan.tfResults || []).map((tfRes: any) => (
+                    <div key={tfRes.timeframe} className="p-2.5 rounded-lg bg-slate-900/80 border border-slate-800 space-y-1.5">
+                      <div className="flex items-center justify-between font-mono text-[11px]">
+                        <span className="font-bold text-white">{tfRes.timeframe}</span>
+                        <span className="text-slate-400">{tfRes.candleCount?.toLocaleString()} bars</span>
+                      </div>
+                      <div className="text-[10px] text-slate-400">
+                        {tfRes.fromDate} → {tfRes.toDate}
+                      </div>
+                      <div className="space-y-1 pt-1">
+                        {(tfRes.comparisons || []).slice(0, 5).map((c: any) => (
+                          <div key={c.id} className="flex items-center justify-between text-[10px] font-mono">
+                            <span className="truncate text-slate-200 max-w-[140px]">{c.name}</span>
+                            <span className={c.decayingRecently ? "text-amber-300" : c.outOfSample?.netProfit >= 0 ? "text-emerald-400" : "text-rose-400"}>
+                              {c.verdict} (${c.outOfSample?.netProfit ?? 0})
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {btResult && (
               <div className="space-y-3">
-                <div className="text-xs font-mono text-slate-400">
-                  {btResult.candleCount.toLocaleString()} historical bars ({btResult.fromDate} → {btResult.toDate}) • Anti-Lookahead + BE/Trailing + Spread/Comm/Slippage
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-slate-400">
+                  <span>
+                    {btResult.candleCount.toLocaleString()} historical bars ({btResult.fromDate} → {btResult.toDate})
+                    {btResult.dataSource ? ` • ${btResult.dataSource}` : ""} • Anti-Lookahead + BE/Trailing
+                  </span>
+                  {btResult.verdict && (
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                        btResult.verdict === "STRONG"
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : btResult.verdict === "DECAYING"
+                          ? "bg-amber-500/20 text-amber-300"
+                          : btResult.verdict === "GOOD"
+                          ? "bg-sky-500/20 text-sky-300"
+                          : "bg-rose-500/20 text-rose-300"
+                      }`}
+                    >
+                      {btResult.verdict} (Score: {btResult.recencyScore ?? 0})
+                    </span>
+                  )}
                 </div>
                 <EquityCurveSvg
                   points={btResult.equityCurve || []}
@@ -1583,7 +1663,8 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                       <th className="py-2 pr-3">Net PnL</th>
                       <th className="py-2 pr-3">PF</th>
                       <th className="py-2 pr-3">MaxDD</th>
-                      <th className="py-2 text-right">OOS Net</th>
+                      <th className="py-2 pr-3">OOS Net</th>
+                      <th className="py-2 text-right">Recency Verdict</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1597,8 +1678,23 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                         </td>
                         <td className="py-2 pr-3">{c.overall.profitFactor}</td>
                         <td className="py-2 pr-3 text-rose-300">{c.overall.maxDrawdownPct}%</td>
-                        <td className={`py-2 text-right font-bold ${c.outOfSample.netProfit >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                        <td className={`py-2 pr-3 font-bold ${c.outOfSample.netProfit >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
                           ${c.outOfSample.netProfit}
+                        </td>
+                        <td className="py-2 text-right">
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                              c.verdict === "STRONG"
+                                ? "bg-emerald-500/20 text-emerald-300"
+                                : c.verdict === "DECAYING"
+                                ? "bg-amber-500/20 text-amber-300"
+                                : c.verdict === "GOOD"
+                                ? "bg-sky-500/20 text-sky-300"
+                                : "bg-rose-500/20 text-rose-300"
+                            }`}
+                          >
+                            {c.verdict || "WEAK"}
+                          </span>
                         </td>
                       </tr>
                     ))}

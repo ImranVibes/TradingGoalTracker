@@ -108,12 +108,16 @@ export default function GoldTradingPortalPage() {
   const [orderType, setOrderType] = useState<"MARKET" | "LIMIT" | "STOP">("MARKET");
   const [triggerPrice, setTriggerPrice] = useState<string>("");
   const [btStrategy, setBtStrategy] = useState<string>("SELECTED");
-  const [btTimeframe, setBtTimeframe] = useState<"5m" | "15m" | "1h" | "4h" | "1d">("15m");
-  const [btCandlesLimit, setBtCandlesLimit] = useState<number>(4500);
+  const [btTimeframe, setBtTimeframe] = useState<"1m" | "3m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d">("15m");
+  const [btCandlesLimit, setBtCandlesLimit] = useState<number>(10000);
   const [btLoading, setBtLoading] = useState(false);
   const [btResult, setBtResult] = useState<any>(null);
   const [btComparisons, setBtComparisons] = useState<any[]>([]);
   const [btSuite, setBtSuite] = useState<any[]>([]);
+  const [btAutoScan, setBtAutoScan] = useState<any>(null);
+  const [presets, setPresets] = useState<any[]>([]);
+  const [presetNameInput, setPresetNameInput] = useState("");
+  const [presetBusy, setPresetBusy] = useState(false);
 
   // Historical Chart State (5,000 - 10,000+ candles)
   const [chartCandles, setChartCandles] = useState<GoldCandle[]>([]);
@@ -122,7 +126,7 @@ export default function GoldTradingPortalPage() {
   const [candleSource, setCandleSource] = useState<string>("Binance Futures (XAUUSDT)");
   const [jumpDate, setJumpDate] = useState<string>("");
   const [focusTimestamp, setFocusTimestamp] = useState<number | null>(null);
-  const [selectedTf, setSelectedTf] = useState<"1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d">("5m");
+  const [selectedTf, setSelectedTf] = useState<"1m" | "3m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d">("5m");
   const [indicators, setIndicators] = useState<IndicatorSettings>(DEFAULT_INDICATOR_SETTINGS);
   const [showIndicatorsModal, setShowIndicatorsModal] = useState(false);
   const [showProvidersModal, setShowProvidersModal] = useState(false);
@@ -528,7 +532,16 @@ export default function GoldTradingPortalPage() {
     return () => clearInterval(id);
   }, [fetchFullNews]);
 
-  const runBacktest = async (mode: "combined" | "compare_all" | "compare_suite") => {
+  useEffect(() => {
+    fetch("/api/gold-portal/presets", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d?.success && Array.isArray(d.presets)) setPresets(d.presets);
+      })
+      .catch(() => {});
+  }, []);
+
+  const runBacktest = async (mode: "combined" | "compare_all" | "compare_suite" | "auto_scan") => {
     setBtLoading(true);
     try {
       const res = await fetch("/api/gold-portal/backtest", {
@@ -556,18 +569,26 @@ export default function GoldTradingPortalPage() {
         showToast("err", data.error || "Backtest failed");
         return;
       }
-      if (mode === "compare_suite") {
+      if (mode === "auto_scan") {
+        setBtAutoScan(data);
+        setBtSuite([]);
+        setBtComparisons([]);
+        setBtResult(null);
+      } else if (mode === "compare_suite") {
         setBtSuite(data.suite || []);
         setBtComparisons([]);
         setBtResult(null);
+        setBtAutoScan(null);
       } else if (mode === "compare_all") {
         setBtComparisons(data.comparisons || []);
         setBtSuite([]);
         setBtResult(null);
+        setBtAutoScan(null);
       } else {
-        setBtResult(data.result || null);
+        setBtResult(data.result || (data.overall ? data : null));
         setBtComparisons([]);
         setBtSuite([]);
+        setBtAutoScan(null);
       }
     } finally {
       setBtLoading(false);
@@ -1646,7 +1667,25 @@ export default function GoldTradingPortalPage() {
             btResult={btResult}
             btComparisons={btComparisons}
             btSuite={btSuite}
+            btAutoScan={btAutoScan}
             onRunBacktest={runBacktest}
+            onApplyAutoScan={async (scan) => {
+              await updateConfig(
+                {
+                  enabledStrategies: scan.recommendedUnion?.length
+                    ? scan.recommendedUnion
+                    : config?.enabledStrategies,
+                  strategiesByTimeframe: scan.recommendedMatrix || {},
+                  enabledTimeframes: scan.scannedTimeframes || ["3m", "5m", "15m"],
+                  minConfirmingStrategies: scan.recommendedMinConfirm || 2,
+                },
+                true
+              );
+              showToast(
+                "ok",
+                `Applied Auto-Scan Matrix (${(scan.scannedTimeframes || []).join("/")}) with ${scan.recommendedMinConfirm || 2}x confirmation!`
+              );
+            }}
             onUseStrategiesOnly={(ids) => updateConfig({ enabledStrategies: ids, strategiesByTimeframe: {} }, true)}
             onReplayTrade={(tsSec, label) => {
               const iso = new Date(tsSec * 1000).toISOString();
@@ -2182,6 +2221,118 @@ export default function GoldTradingPortalPage() {
                 </div>
 
                 <div>
+                  {/* Multi-Strategy Confirmation + Named Presets */}
+                  <div className="p-2.5 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-[11px] font-semibold text-white">Strategy Confirmation (Confluence)</div>
+                        <div className="text-[10px] text-slate-400">Require N strategies to agree before trading</div>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        {[1, 2, 3].map((n) => (
+                          <button
+                            key={n}
+                            type="button"
+                            onClick={() => updateConfig({ minConfirmingStrategies: n })}
+                            className={`px-2 py-1 rounded text-[10px] font-mono font-bold border transition ${
+                              (config.minConfirmingStrategies ?? 1) === n
+                                ? "bg-emerald-500/20 border-emerald-500/50 text-emerald-300"
+                                : "bg-slate-950 border-slate-800 text-slate-400 hover:text-white"
+                            }`}
+                          >
+                            {n}x
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="border-t border-slate-800/80 pt-2 space-y-1.5">
+                      <div className="text-[11px] font-semibold text-white">Saved Strategy Presets</div>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={presetNameInput}
+                          onChange={(e) => setPresetNameInput(e.target.value)}
+                          placeholder="Preset name (e.g. 5m/15m Breakout)"
+                          className="flex-1 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-[11px] text-white"
+                        />
+                        <button
+                          type="button"
+                          disabled={presetBusy || !presetNameInput.trim()}
+                          onClick={async () => {
+                            setPresetBusy(true);
+                            try {
+                              const r = await fetch("/api/gold-portal/presets", {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({ action: "save", name: presetNameInput.trim() }),
+                              });
+                              const d = await r.json();
+                              if (d.success) {
+                                setPresets(d.presets || []);
+                                setPresetNameInput("");
+                                showToast("ok", "Preset saved!");
+                              } else {
+                                showToast("err", d.error || "Failed to save preset");
+                              }
+                            } finally {
+                              setPresetBusy(false);
+                            }
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold text-[10px]"
+                        >
+                          Save
+                        </button>
+                      </div>
+                      {presets.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {presets.map((p) => (
+                            <div
+                              key={p.id}
+                              className="inline-flex items-center gap-1 rounded-md bg-slate-950 border border-slate-700 px-2 py-1 text-[10px]"
+                            >
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const r = await fetch("/api/gold-portal/presets", {
+                                    method: "POST",
+                                    headers: { "Content-Type": "application/json" },
+                                    body: JSON.stringify({ action: "load", id: p.id }),
+                                  });
+                                  const d = await r.json();
+                                  if (d.success) {
+                                    showToast("ok", `Loaded preset "${p.name}"`);
+                                    refreshPortal(selectedTf);
+                                  }
+                                }}
+                                className="text-sky-300 hover:text-sky-200 font-semibold"
+                                title={`Load preset "${p.name}"`}
+                              >
+                                {p.name}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const r = await fetch("/api/gold-portal/presets", {
+                                    method: "POST",
+                                    headers: { "Content-Type": "application/json" },
+                                    body: JSON.stringify({ action: "delete", id: p.id }),
+                                  });
+                                  const d = await r.json();
+                                  if (d.success) setPresets(d.presets || []);
+                                }}
+                                className="text-slate-500 hover:text-rose-400 ml-1"
+                                title="Delete preset"
+                              >
+                                ✕
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
                   <div className="flex items-center justify-between gap-2 mb-1.5">
                     <label className="block text-xs font-semibold text-slate-300">
                       Gold Strategies ({config.enabledStrategies.length}/{ALL_GOLD_STRATEGIES.length} active)
@@ -2217,8 +2368,9 @@ export default function GoldTradingPortalPage() {
                   <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
                     {ALL_GOLD_STRATEGIES.map((st) => {
                       const enabled = config.enabledStrategies.includes(st.id);
-                      const tfChoices: Array<"1m" | "5m" | "15m" | "30m" | "1h" | "4h"> = [
+                      const tfChoices: Array<"1m" | "3m" | "5m" | "15m" | "30m" | "1h" | "4h"> = [
                         "1m",
+                        "3m",
                         "5m",
                         "15m",
                         "30m",
