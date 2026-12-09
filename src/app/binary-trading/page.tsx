@@ -940,7 +940,7 @@ export default function BinaryTradingPage() {
               <div>
                 <div className="flex flex-wrap items-center gap-2">
                   <h1 className="text-lg sm:text-xl font-bold tracking-tight text-white">
-                    BINARY AI NEURAL COMMAND
+                    BINARY TRADING DESK
                   </h1>
                   <span
                     className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold tracking-wider border ${

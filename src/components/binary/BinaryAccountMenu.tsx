@@ -1,8 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import Link from "next/link";
-import { BookOpen, LogOut, Settings, ShieldCheck } from "lucide-react";
+import { LogOut, Settings, ShieldCheck } from "lucide-react";
 
 interface Me {
   id: string;
@@ -13,7 +12,7 @@ interface Me {
 
 export function BinaryAccountMenu() {
   const [me, setMe] = useState<Me | null>(null);
-  const [journalHref, setJournalHref] = useState("/");
+  const [open, setOpen] = useState(false);
 
   useEffect(() => {
     fetch("/api/auth/status")
@@ -22,9 +21,6 @@ export function BinaryAccountMenu() {
         if (data?.user) setMe(data.user);
       })
       .catch(() => {});
-    if (window.location.hostname.startsWith("binary.")) {
-      setJournalHref("https://trading.vibetools.digital");
-    }
   }, []);
 
   const signOut = async () => {
@@ -34,34 +30,81 @@ export function BinaryAccountMenu() {
     window.location.href = "/login";
   };
 
-  const linkClass =
-    "px-2.5 py-2 rounded-xl bg-[#07090E] border border-cyan-500/20 hover:border-[#00F0FF] text-slate-300 hover:text-[#00F0FF] text-xs font-mono font-semibold flex items-center gap-1.5 transition-all shrink-0";
-
   return (
-    <div className="flex items-center gap-1.5 shrink-0">
-      {me?.role === "ADMIN" && (
-        <>
-          <Link href="/admin" className={linkClass} title="Manage users">
-            <ShieldCheck className="w-3.5 h-3.5" />
-            Admin
-          </Link>
-          <a href={journalHref} className={linkClass} title="Open the trading journal">
-            <BookOpen className="w-3.5 h-3.5" />
-            Journal
-          </a>
-        </>
-      )}
-      <Link href="/profile" className={linkClass} title="Your profile and account">
-        <Settings className="w-3.5 h-3.5" />
-        {me?.name?.split(" ")[0] || "Profile"}
-      </Link>
-      <button
-        onClick={signOut}
-        className="px-2.5 py-2 rounded-xl bg-[#07090E] border border-rose-500/25 hover:border-rose-400 text-slate-300 hover:text-rose-300 text-xs font-mono font-semibold flex items-center gap-1.5 transition-all shrink-0"
-        title="Sign out"
+    <div
+      className="relative flex items-center gap-2"
+      style={{ flexDirection: "column", alignItems: "flex-end" }}
+    >
+      <div
+        onClick={() => setOpen((o) => !o)}
+        className="relative inline-flex py-2 px-4 rounded-xl bg-[#07090E] border border-[var(--border,rgba(56,189,248,0.14))] hover:border-[#00F0FF] text-slate-300 hover:text-[#00F0FF] text-xs font-mono font-semibold transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00F0FF] focus-visible:ring-offset-2"
+        style={{ flexShrink: 0 }}
       >
-        <LogOut className="w-3.5 h-3.5" />
-      </button>
+        <Settings className="w-3.5 h-3.5 mr-1.5" />
+        {me?.name?.split(" ")[0] || "Profile"}
+        <svg
+          className="w-3 h-3 absolute right-1.5 top-1/2 -translate-y-0.5 transition-transform"
+          fill="none"
+          stroke="currentColor"
+          viewBox="0 0 24 24"
+        >
+          <path d="M9 5l7 7-7 7" />
+        </svg>
+      </div>
+
+      {me && open && (
+        <div
+          className="absolute right-0 mt-2 w-max max-h-64 overflow-hidden rounded-2xl bg-[#07090E] border border-[var(--border,rgba(56,189,248,0.14))] shadow-2xl z-20"
+          role="menu"
+          aria-label="User profile menu"
+        >
+          {/* My Profile item */}
+          <div
+            role="menuitem"
+            tabIndex={0}
+            className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-transparent hover:border-cyan-500 hover:text-[#00F0FF] transition-colors"
+            onClick={() => {
+              window.location.href = "/profile";
+              setOpen(false);
+            }}
+          >
+            <Settings className="w-3.5 h-3.5 mr-1.5" />
+            My Profile
+          </div>
+
+          {/* Admin Panel item - only for admins */}
+          {me?.role === "ADMIN" && (
+            <div
+              role="menuitem"
+              tabIndex={0}
+              className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-rose-500/20 bg-rose-500/5 text-rose-300 hover:border-rose-400 transition-colors"
+              onClick={() => {
+                window.location.href = "/admin";
+                setOpen(false);
+              }}
+            >
+              <ShieldCheck className="w-3.5 h-3.5 mr-1.5" />
+              Admin Panel
+            </div>
+          )}
+
+          {/* Divider when admin */}
+          {me?.role === "ADMIN" && (
+            <div role="separator" className="my-0.5 h-[0.5px] bg-[rgba(56,189,248,0.1)]" />
+          )}
+
+          {/* Log Out item - always visible */}
+          <div
+            role="menuitem"
+            tabIndex={0}
+            className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-transparent hover:border-cyan-500 hover:text-[#00F0FF] transition-colors text-xs font-medium"
+            onClick={() => signOut()}
+          >
+            <LogOut className="w-3.5 h-3.5 mr-1.5" />
+            Log Out
+          </div>
+        </div>
+      )}
     </div>
   );
 }
