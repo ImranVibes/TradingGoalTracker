@@ -91,6 +91,7 @@ import {
 } from "@/lib/goldSmartAlgo";
 
 const htfCache: Record<string, { candles: GoldCandle[]; fetchedAt: number }> = {};
+let exnessSyncConsecutiveFailures = 0;
 
 function signalMaxAgeMs(tf: string): number {
   const minutes =
@@ -221,12 +222,18 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
     if (exnessCfg?.enabled && exnessCfg.apiKey && exnessCfg.accountId) {
       try {
         exnessSnap = await getExnessGoldSnapshot(exnessCfg);
+        exnessSyncConsecutiveFailures = 0;
       } catch (err: any) {
-        void notifyGoldError({
-          accountMode: exnessCfg.isDemo ? `${exnessCfg.label} (Exness Demo)` : exnessCfg.label,
-          action: "Account Sync (Exness API)",
-          error: err?.message || "Failed to fetch Exness snapshot",
-        });
+        exnessSyncConsecutiveFailures += 1;
+        // Only alert Telegram after 2+ consecutive sync failures so single transient glitches
+        // during heavy backtesting or brief network blips do not spam error alerts.
+        if (exnessSyncConsecutiveFailures >= 2) {
+          void notifyGoldError({
+            accountMode: exnessCfg.isDemo ? `${exnessCfg.label} (Exness Demo)` : exnessCfg.label,
+            action: "Account Sync (Exness API)",
+            error: err?.message || "Failed to fetch Exness snapshot",
+          });
+        }
       }
     }
 

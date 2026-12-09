@@ -190,13 +190,26 @@ export async function discoverExnessAccessPoint(
   const secret = plainSecret ?? decryptSecret(cfg.encryptedSecretKey);
   const privateKey = loadExnessSigningKey(secret);
   const gateway = normalizeHttpsOrigin(cfg.gatewayUrl);
-  const { data } = await exnessSignedFetch<{ access_point?: string; account_id?: string }>({
-    baseUrl: gateway,
-    apiKey: cfg.apiKey,
-    privateKey,
-    method: "GET",
-    pathWithQuery: `/v1/trading/access-point?account_id=${cfg.accountId}`,
-  });
+  const queryPath = `/v1/trading/access-point?account_id=${cfg.accountId}`;
+  let data: { access_point?: string; account_id?: string };
+  try {
+    ({ data } = await exnessSignedFetch<{ access_point?: string; account_id?: string }>({
+      baseUrl: gateway,
+      apiKey: cfg.apiKey,
+      privateKey,
+      method: "GET",
+      pathWithQuery: queryPath,
+    }));
+  } catch (err: any) {
+    if (err?.status !== 401) throw err;
+    ({ data } = await exnessSignedFetch<{ access_point?: string; account_id?: string }>({
+      baseUrl: gateway,
+      apiKey: cfg.apiKey,
+      privateKey,
+      method: "GET",
+      pathWithQuery: queryPath,
+    }));
+  }
 
   if (!data?.access_point || typeof data.access_point !== "string") {
     throw new Error("Exness Access Point discovery returned no access_point");
@@ -234,8 +247,12 @@ async function exnessAccountFetch<T = any>(
     });
     return { ...res, accessPoint };
   } catch (err: any) {
-    // Only refresh Access Point on GET if host/routing failed; never retry non-idempotent POST blindly unless idempotencyKey is reused.
-    if (method === "GET" && (err?.status === 502 || err?.status === 503 || err?.status === 504)) {
+    // On idempotent GET requests, retry once with a fresh Access Point and newly signed timestamp
+    // if we hit a transient 401 (AUTH_INVALID_SIGNATURE from event-loop delay/skew) or 502/503/504.
+    if (
+      method === "GET" &&
+      (err?.status === 401 || err?.status === 502 || err?.status === 503 || err?.status === 504)
+    ) {
       accessPoint = await discoverExnessAccessPoint(cfg, secret, true);
       const res = await exnessSignedFetch<T>({
         baseUrl: accessPoint,

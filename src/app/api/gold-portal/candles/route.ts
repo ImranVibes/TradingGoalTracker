@@ -29,12 +29,13 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    // Chat/analysis view: the broker terminal is what we actually trade, so it wins whenever the
-    // MT5 bridge is connected. Deep history still comes from the exchange feed (the terminal only
-    // holds a limited archive locally).
-    if (!resolvedEndTimeSec && targetCount <= 1500) {
-      const feed = await fetchGoldFeed(timeframe, targetCount);
-      if (feed.candles.length > 0) {
+    // Live/initial chart view: the active broker feed (Exness API or MT5) is what we actually trade,
+    // so it always wins on initial load regardless of requested limit. Deep history still comes
+    // from fetchPaginatedGoldCandles when scrolling back (endTimeSec) or when no broker feed is active.
+    if (!resolvedEndTimeSec) {
+      const feed = await fetchGoldFeed(timeframe, Math.min(targetCount, 1000));
+      const isBrokerFeed = feed.source === "EXNESS_API" || feed.source === "MT5_BROKER";
+      if (feed.candles.length > 0 && (targetCount <= 1500 || isBrokerFeed)) {
         return NextResponse.json({
           success: true,
           timeframe,
@@ -42,7 +43,7 @@ export async function GET(req: NextRequest) {
           totalLoaded: feed.candles.length,
           oldestTimestamp: feed.candles[0]?.time ?? null,
           newestTimestamp: feed.candles[feed.candles.length - 1]?.time ?? null,
-          hasMoreHistory: false,
+          hasMoreHistory: targetCount > feed.candles.length,
           source:
             feed.source === "EXNESS_API"
               ? `Exness API (${feed.symbol})`
