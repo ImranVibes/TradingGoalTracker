@@ -152,6 +152,7 @@ export default function GoldTradingPortalPage() {
   } | null>(null);
   const [stratScanSummary, setStratScanSummary] = useState<StrategyScanSummaryRow[]>([]);
   const stratScanAbortRef = useRef(false);
+  const [dismissedGuardId, setDismissedGuardId] = useState<string | null>(null);
 
   // Historical Chart State (5,000 - 10,000+ candles)
   const [chartCandles, setChartCandles] = useState<GoldCandle[]>([]);
@@ -1754,7 +1755,7 @@ export default function GoldTradingPortalPage() {
       {snapshotError && (
         <div className="mx-4 mt-3 px-4 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 shrink-0" />
-          <span>cTrader Sync Notice: {snapshotError}</span>
+          <span>Broker Sync Notice: {snapshotError}</span>
         </div>
       )}
 
@@ -1772,6 +1773,35 @@ export default function GoldTradingPortalPage() {
           </span>
         </div>
       )}
+
+      {/* Trade Blocked / Execution Guard Alert */}
+      {(() => {
+        const latest = auditLog[0];
+        if (
+          !latest ||
+          latest.type !== "RISK_GUARD" ||
+          latest.id === dismissedGuardId ||
+          Date.now() - latest.timestamp > 10 * 60 * 1000
+        ) {
+          return null;
+        }
+        return (
+          <div className="mx-4 mt-3 px-4 py-2 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-100 text-xs flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>
+                <strong>TRADE BLOCKED:</strong> {latest.message}
+              </span>
+            </div>
+            <button
+              onClick={() => setDismissedGuardId(latest.id)}
+              className="text-[11px] text-amber-300 hover:text-white shrink-0 underline"
+            >
+              Dismiss
+            </button>
+          </div>
+        );
+      })()}
 
       {/* Account Telemetry Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3 px-4 pt-3">

@@ -1125,10 +1125,10 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
           const guardVerdict = evaluateGoldGuards(
             {
               now: new Date(),
-              spreadUsd: mt5Snap?.spot?.spread ?? null,
+              spreadUsd: activeBrokerSnap?.spot?.spread ?? null,
               quoteAgeSec: null,
               feedSource: feedMeta?.source || "BINANCE_XAUUSDT",
-              openPositions: (mt5Snap?.positions || []).map((p: any) => ({
+              openPositions: (activeBrokerSnap?.positions || []).map((p: any) => ({
                 lots: Number(p.lots || 0),
                 entryPrice: Number(p.entryPrice || 0),
                 side: String(p.side || ""),
