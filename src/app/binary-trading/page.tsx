@@ -268,7 +268,7 @@ export default function BinaryTradingPage() {
   const [newsBlackoutMinsIn, setNewsBlackoutMinsIn] = useState(20);
   const [calMinWinRateIn, setCalMinWinRateIn] = useState(60);
   const [minPayoutIn, setMinPayoutIn] = useState(80);
-  const [allowedTfsIn, setAllowedTfsIn] = useState<BinaryTimeframe[]>(["1m", "2m", "3m", "5m"]);
+  const [allowedTfsIn, setAllowedTfsIn] = useState<BinaryTimeframe[]>(["1m", "2m", "3m", "5m", "15m"]);
   const [tradeScopeIn, setTradeScopeIn] = useState<"ALL" | "FOREX" | "OTC" | "CRYPTO" | "COMMODITIES">("ALL");
   const [autoSessionScopeIn, setAutoSessionScopeIn] = useState(false);
   const [sessionsIn, setSessionsIn] = useState<Array<"ASIA" | "LONDON" | "NEW_YORK">>([
@@ -795,7 +795,7 @@ export default function BinaryTradingPage() {
         newsBlackoutMins: Math.min(Math.max(Number(newsBlackoutMinsIn) || 20, 5), 60),
         calibrationMinWinRate: Math.min(Math.max(Number(calMinWinRateIn) || 60, 45), 85),
         minPayoutPct: Math.min(Math.max(Number(minPayoutIn) || 80, 50), 95),
-        allowedTimeframes: allowedTfsIn.length > 0 ? allowedTfsIn : ["1m", "2m", "3m", "5m"],
+        allowedTimeframes: allowedTfsIn.length > 0 ? allowedTfsIn : ["1m", "2m", "3m", "5m", "15m"],
         tradeMarketScope: tradeScopeIn,
         autoSessionScope: autoSessionScopeIn,
         tradingSessions: sessionsIn,

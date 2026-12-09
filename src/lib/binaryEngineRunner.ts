@@ -764,6 +764,11 @@ export async function executeBinaryTradeNow(params: {
     }
 
     if (support.minMinutes > maxAllowedMinutes) {
+      state.minExpiryBySymbol = state.minExpiryBySymbol || {};
+      state.minExpiryBySymbol[params.symbol] = Math.max(
+        state.minExpiryBySymbol[params.symbol] || 0,
+        support.minMinutes
+      );
       appendLog(
         state,
         "INFO",
@@ -1578,11 +1583,12 @@ export async function runBinaryEngineCycle(
         cachedSupport?.supported ? cachedSupport.minMinutes : 0,
         state.minExpiryBySymbol?.[sc.symbol] || 0
       );
+      let symbolHasTradableTf = false;
+      let symbolBlockedByDuration = false;
       for (const tf of chartTfs) {
         if (!allowedTfSet.has(tf) && !(isViewedSym && tf === activeTf)) continue;
         if (!isTimeframeTradableAtMinimum(tf, minExpiryMinutes) && !(isViewedSym && tf === activeTf)) {
-          durationBlockedCharts += 1;
-          if (!durationBlockedSymbols.includes(sc.symbol)) durationBlockedSymbols.push(sc.symbol);
+          symbolBlockedByDuration = true;
           continue;
         }
         const tfSpecific = sc.strategiesByTimeframe?.[tf];
@@ -1592,7 +1598,12 @@ export async function runBinaryEngineCycle(
         );
         // Skip weak charts/timeframes with 0 qualifying strategies (always keep viewed chart)
         if (allowed.length === 0 && !(isViewedSym && tf === activeTf)) continue;
+        symbolHasTradableTf = true;
         chartTargets.push({ symbol: sc.symbol, timeframe: tf, cfg: sc });
+      }
+      if (!symbolHasTradableTf && symbolBlockedByDuration) {
+        durationBlockedCharts += 1;
+        if (!durationBlockedSymbols.includes(sc.symbol)) durationBlockedSymbols.push(sc.symbol);
       }
     }
     if (!chartTargets.some((t) => t.symbol === activeSym && t.timeframe === activeTf)) {

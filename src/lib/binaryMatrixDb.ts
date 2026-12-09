@@ -79,7 +79,7 @@ export async function calibrateSymbolMatrix(
 ): Promise<MarketCalibrationRecord> {
   const config = await getBinaryBotConfig();
   const safeCount = Math.min(Math.max(candleCount, 500), 5000);
-  const allowedTfs = new Set<BinaryTimeframe>(config.allowedTimeframes || ["1m", "2m", "3m", "5m"]);
+  const allowedTfs = new Set<BinaryTimeframe>(config.allowedTimeframes || ["1m", "2m", "3m", "5m", "15m"]);
   const needs15m = allowedTfs.has("15m") || /^(frx|WLD)/i.test(symbol);
 
   // Fetch native candles for 1m, 3m, 5m (and 15m for Forex/15m-enabled) in parallel
@@ -302,7 +302,7 @@ export async function applyMatrixToBotConfig(
   const [store, config] = await Promise.all([getBinaryMarketMatrix(), getBinaryBotConfig()]);
   let updatedCount = 0;
 
-  const allowedTfs = new Set<BinaryTimeframe>(config.allowedTimeframes || ["1m", "2m", "3m", "5m"]);
+  const allowedTfs = new Set<BinaryTimeframe>(config.allowedTimeframes || ["1m", "2m", "3m", "5m", "15m"]);
 
   // A symbol is only rewritten when the calibration produced a usable verdict. Every other
   // case keeps the user's configured timeframes/strategies untouched:
