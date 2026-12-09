@@ -156,6 +156,23 @@ export default function BinaryTradingPage() {
   >("radar");
   const [pickerOpen, setPickerOpen] = useState(false);
 
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const tab = params.get("tab");
+    if (
+      tab === "radar" ||
+      tab === "matrix" ||
+      tab === "analytics" ||
+      tab === "news" ||
+      tab === "calendar" ||
+      tab === "backtest" ||
+      tab === "settings" ||
+      tab === "history"
+    ) {
+      setActiveTab(tab);
+    }
+  }, []);
+
   // Manual trade controls
   const [manualStake, setManualStake] = useState(1.0);
   const [manualDurationMin, setManualDurationMin] = useState(1);
@@ -921,13 +938,14 @@ export default function BinaryTradingPage() {
       )}
 
       <main className="relative z-10 p-4 sm:p-6 max-w-[1640px] mx-auto w-full space-y-5">
-        {/* AI CORE STATUS HEADER (Standalone with Back Button) */}
-        <header className="relative overflow-hidden bg-[#0D111A]/95 border border-[rgba(56,189,248,0.22)] rounded-2xl p-4 sm:p-5 backdrop-blur-xl shadow-[0_0_50px_rgba(0,240,255,0.08)] flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+        {/* AI CORE STATUS HEADER */}
+        <header className="relative z-30 overflow-visible bg-[#0D111A]/95 border border-[rgba(56,189,248,0.22)] rounded-2xl p-4 sm:p-5 backdrop-blur-xl shadow-[0_0_50px_rgba(0,240,255,0.08)] flex flex-col xl:flex-row xl:items-center justify-between gap-4">
           {config?.autoTradeEnabled && (
-            <div className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-transparent via-[#00F0FF] to-transparent animate-pulse" />
+            <div className="pointer-events-none absolute inset-x-0 top-0 h-[2px] overflow-hidden rounded-t-2xl">
+              <div className="h-full w-full bg-gradient-to-r from-transparent via-[#00F0FF] to-transparent animate-pulse" />
+            </div>
           )}
           <div className="flex items-center gap-3.5">
-            <BinaryAccountMenu />
             <div className="relative w-11 h-11 rounded-2xl bg-[#07090E] border border-[#00F0FF]/45 flex items-center justify-center shadow-[0_0_25px_rgba(0,240,255,0.25)] shrink-0">
               <Cpu className={`w-5 h-5 text-[#00F0FF] ${config?.autoTradeEnabled ? "animate-pulse" : ""}`} />
               {config?.autoTradeEnabled && (
@@ -1037,6 +1055,15 @@ export default function BinaryTradingPage() {
               >
                 <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} />
               </button>
+
+              <BinaryAccountMenu
+                onOpenSettings={() => {
+                  setActiveTab("settings");
+                  setTimeout(() => {
+                    document.getElementById("binary-desk-settings")?.scrollIntoView({ behavior: "smooth", block: "start" });
+                  }, 50);
+                }}
+              />
             </div>
           </header>
 
@@ -1984,6 +2011,7 @@ export default function BinaryTradingPage() {
           {/* TAB 4: SETTINGS & RISK CONTROL */}
           {activeTab === "settings" && (
             <form
+              id="binary-desk-settings"
               onSubmit={handleSaveSettings}
               className="bg-[#0D111A] border border-[rgba(56,189,248,0.14)] rounded-2xl p-5 space-y-6"
             >

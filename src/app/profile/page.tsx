@@ -3,21 +3,27 @@
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
+  Activity,
   ArrowLeft,
+  AtSign,
   Bot,
+  Calendar,
   Check,
   Copy,
+  Download,
+  Eye,
+  EyeOff,
   KeyRound,
+  Link2,
   Loader2,
-  LogOut,
   Mail,
   ShieldCheck,
+  TrendingUp,
   User,
   Users,
   Wallet,
-  Download,
-  TrendingUp,
 } from "lucide-react";
+import { BinaryAccountMenu } from "@/components/binary/BinaryAccountMenu";
 
 interface ProfileUser {
   id: string;
@@ -65,11 +71,19 @@ interface ProfileData {
 }
 
 const inputClass =
-  "w-full rounded-lg bg-[#090d16] border border-slate-700 px-3 py-2 text-sm text-white placeholder:text-slate-500 focus:border-sky-500 focus:outline-none disabled:opacity-60";
-const labelClass = "text-[11px] font-semibold uppercase tracking-wider text-slate-400";
+  "w-full rounded-xl bg-[#07090E] border border-slate-800 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-600 focus:border-cyan-500/70 focus:ring-1 focus:ring-cyan-500/30 focus:outline-none transition-colors disabled:opacity-60";
+const labelClass = "block text-xs font-medium text-slate-300 mb-1.5";
 
-function money(n: number): string {
-  return `${n < 0 ? "-" : ""}$${Math.abs(n).toFixed(2)}`;
+function money(n: number, signed = false): string {
+  const prefix = n < 0 ? "-" : signed && n > 0 ? "+" : "";
+  return `${prefix}$${Math.abs(n).toFixed(2)}`;
+}
+
+function getInitials(name?: string, username?: string): string {
+  const source = (name || username || "U").trim();
+  const parts = source.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  return source.slice(0, 2).toUpperCase();
 }
 
 export default function ProfilePage() {
@@ -86,9 +100,10 @@ export default function ProfilePage() {
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [showPasswords, setShowPasswords] = useState(false);
   const [savingPassword, setSavingPassword] = useState(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copiedField, setCopiedField] = useState<"code" | "link" | null>(null);
   const [equity, setEquity] = useState<EquityData | null>(null);
 
   const load = useCallback(async () => {
@@ -101,6 +116,7 @@ export default function ProfilePage() {
       setName(json.user.name);
       setUsername(json.user.username);
       setEmail(json.user.email);
+
       const eqRes = await fetch("/api/profile/equity", { cache: "no-store" });
       const eqJson = await eqRes.json().catch(() => null);
       if (eqJson?.success) setEquity(eqJson);
@@ -129,7 +145,7 @@ export default function ProfilePage() {
       const json = await res.json();
       if (!json.success) throw new Error(json.error || "Update failed");
       setData(json);
-      setNotice("Profile updated.");
+      setNotice("Profile changes saved.");
     } catch (err: any) {
       setError(err?.message || "Update failed");
     } finally {
@@ -157,7 +173,7 @@ export default function ProfilePage() {
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
-      setNotice("Password updated. Other devices were signed out.");
+      setNotice("Password updated. Other active sessions were signed out.");
     } catch (err: any) {
       setPasswordError(err?.message || "Password change failed");
     } finally {
@@ -165,26 +181,18 @@ export default function ProfilePage() {
     }
   };
 
-  const copyReferral = async () => {
-    if (!data) return;
+  const copyText = async (value: string, field: "code" | "link") => {
     try {
-      await navigator.clipboard.writeText(data.referrals.code);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+      await navigator.clipboard.writeText(value);
+      setCopiedField(field);
+      setTimeout(() => setCopiedField(null), 1600);
     } catch {}
-  };
-
-  const signOut = async () => {
-    try {
-      await fetch("/api/auth/logout", { method: "POST" });
-    } catch {}
-    window.location.href = "/login";
   };
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-[#090d16] flex items-center justify-center text-xs text-slate-400">
-        <Loader2 className="w-4 h-4 animate-spin mr-2" />
+      <div className="min-h-screen bg-[#07090E] flex items-center justify-center text-xs text-slate-400">
+        <Loader2 className="w-4 h-4 animate-spin mr-2 text-cyan-400" />
         Loading profile…
       </div>
     );
@@ -192,114 +200,229 @@ export default function ProfilePage() {
 
   if (!data) {
     return (
-      <div className="min-h-screen bg-[#090d16] flex flex-col items-center justify-center gap-3 p-6 text-center">
+      <div className="min-h-screen bg-[#07090E] flex flex-col items-center justify-center gap-3 p-6 text-center">
         <p className="text-sm text-rose-300">{error || "Profile unavailable"}</p>
-        <Link href="/binary-trading" className="text-xs text-sky-400">
-          Back to the binary desk
+        <Link href="/binary-trading" className="text-xs text-cyan-400 hover:underline">
+          Back to Binary Trading Desk
         </Link>
       </div>
     );
   }
 
   const { user, referrals, binary } = data;
+  const isAdmin = user.role === "ADMIN";
+  const winRate =
+    binary.closedTrades > 0 ? Math.round((binary.wins / binary.closedTrades) * 100) : 0;
+  const inviteLink = `https://binary.vibetools.digital/register?ref=${referrals.code}`;
 
   return (
-    <div className="min-h-screen bg-[#090d16] text-slate-100">
-      <div className="max-w-4xl mx-auto px-4 sm:px-6 py-6 space-y-5">
-        <header className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
+    <div className="min-h-screen bg-[#07090E] text-slate-100">
+      {/* Sticky Top Bar */}
+      <nav className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#090D16]/90 backdrop-blur-xl">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             <Link
               href="/binary-trading"
-              className="p-2 rounded-xl bg-slate-900 border border-slate-700 text-slate-300 hover:text-white"
-              title="Back to the binary desk"
+              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#0D111A] border border-slate-800 hover:border-cyan-500/40 text-xs font-medium text-slate-300 hover:text-white transition-colors"
             >
-              <ArrowLeft className="w-4 h-4" />
+              <ArrowLeft className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Binary Desk</span>
             </Link>
-            <div>
-              <h1 className="text-xl font-bold tracking-tight flex items-center gap-2">
-                <User className="w-5 h-5 text-sky-400" />
-                My Profile
-              </h1>
-              <p className="text-xs text-slate-400">
-                Signed in as @{user.username} · {user.role === "ADMIN" ? "Administrator" : "Member"}
-              </p>
+            <span className="hidden sm:inline text-slate-700">/</span>
+            <span className="hidden sm:inline text-xs font-medium text-slate-400">
+              Account &amp; Profile
+            </span>
+          </div>
+
+          <BinaryAccountMenu />
+        </div>
+      </nav>
+
+      <main className="max-w-5xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+        {/* Profile Hero Card */}
+        <section className="relative rounded-2xl border border-[rgba(56,189,248,0.18)] bg-gradient-to-br from-[#0D1322] via-[#0B101B] to-[#080B12] p-5 sm:p-6 shadow-[0_0_50px_rgba(0,240,255,0.05)]">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+            <div className="flex items-center gap-4 min-w-0">
+              <div className="relative flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-sky-500/20 to-cyan-500/10 border border-cyan-400/35 text-xl font-bold tracking-tight text-cyan-200 shadow-[0_0_25px_rgba(0,240,255,0.15)]">
+                {getInitials(user.name, user.username)}
+                <span
+                  className={`absolute -bottom-1 -right-1 h-3.5 w-3.5 rounded-full border-2 border-[#0B101B] ${
+                    isAdmin ? "bg-sky-400" : "bg-emerald-400"
+                  }`}
+                />
+              </div>
+
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white truncate">
+                    {user.name}
+                  </h1>
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
+                      isAdmin
+                        ? "bg-sky-500/15 text-sky-300 border-sky-500/35"
+                        : "bg-slate-800/80 text-slate-300 border-slate-700"
+                    }`}
+                  >
+                    {isAdmin ? "Administrator" : "Member"}
+                  </span>
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full text-[11px] font-medium border ${
+                      user.botAccess
+                        ? "bg-emerald-500/10 text-emerald-300 border-emerald-500/30"
+                        : "bg-slate-800/70 text-slate-400 border-slate-700"
+                    }`}
+                  >
+                    {user.botAccess ? "Bot Enabled" : "Bot Locked"}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-400">
+                  <span className="font-mono text-cyan-300/90">@{user.username}</span>
+                  {user.email && <span className="truncate">{user.email}</span>}
+                  <span className="inline-flex items-center gap-1">
+                    <Calendar className="w-3.5 h-3.5 text-slate-500" />
+                    Joined {new Date(user.createdAt).toLocaleDateString()}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex sm:flex-col items-start sm:items-end justify-between gap-1 text-xs text-slate-400 shrink-0 border-t sm:border-t-0 pt-3 sm:pt-0 border-slate-800/80">
+              <div className="font-mono text-slate-300">{user.loginCount} sign-ins</div>
+              {user.lastLoginAt && (
+                <div className="text-[11px] text-slate-500">
+                  Last active {new Date(user.lastLoginAt).toLocaleDateString()}
+                </div>
+              )}
             </div>
           </div>
-          <button
-            onClick={signOut}
-            className="px-3 py-2 rounded-xl bg-slate-900 border border-rose-500/30 text-xs font-semibold text-rose-300 hover:text-rose-200 flex items-center gap-1.5"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            Sign out
-          </button>
-        </header>
+        </section>
 
+        {/* Feedback Banners */}
         {notice && (
-          <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-300 flex items-center gap-2">
-            <Check className="w-4 h-4" />
-            {notice}
+          <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-300 flex items-center gap-2">
+            <Check className="w-4 h-4 shrink-0" />
+            <span>{notice}</span>
           </div>
         )}
         {error && (
-          <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-300">
+          <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-300">
             {error}
           </div>
         )}
 
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="rounded-2xl border border-slate-800 bg-[#0f172a] p-4">
-            <div className="text-[11px] uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
-              <Wallet className="w-3.5 h-3.5 text-sky-400" /> Balance
+        {/* KPI Strip */}
+        <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <div className="rounded-2xl border border-slate-800/90 bg-[#0D111A] p-4">
+            <div className="flex items-center justify-between text-xs text-slate-400">
+              <span>Balance</span>
+              <Wallet className="w-4 h-4 text-sky-400" />
             </div>
-            <div className="mt-1 text-xl font-bold text-white">{money(binary.balance)}</div>
-            <div className="text-[10px] text-slate-500 mt-0.5">{binary.accountMode.replace("_", " ")}</div>
-          </div>
-          <div className="rounded-2xl border border-slate-800 bg-[#0f172a] p-4">
-            <div className="text-[11px] uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
-              <Bot className="w-3.5 h-3.5 text-cyan-400" /> Bot
+            <div className="mt-2 text-2xl font-bold font-mono tracking-tight text-white">
+              {money(binary.balance)}
             </div>
-            <div className={`mt-1 text-sm font-bold ${user.botAccess ? "text-emerald-400" : "text-slate-400"}`}>
-              {user.botAccess ? (binary.autoTradeEnabled ? "Auto-trading" : "Enabled, paused") : "No access"}
-            </div>
-            <div className="text-[10px] text-slate-500 mt-0.5">{binary.openContracts} open</div>
-          </div>
-          <div className="rounded-2xl border border-slate-800 bg-[#0f172a] p-4">
-            <div className="text-[11px] uppercase tracking-wider text-slate-500">Trades</div>
-            <div className="mt-1 text-xl font-bold text-white">{binary.closedTrades}</div>
-            <div className="text-[10px] text-slate-500 mt-0.5">
-              {binary.wins}W / {binary.losses}L
+            <div className="mt-1 text-[11px] text-slate-500">
+              {binary.accountMode.replace("_", " ")}
             </div>
           </div>
-          <div className="rounded-2xl border border-slate-800 bg-[#0f172a] p-4">
-            <div className="text-[11px] uppercase tracking-wider text-slate-500">Net P&L</div>
-            <div className={`mt-1 text-xl font-bold ${binary.netPnl >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
-              {money(binary.netPnl)}
-            </div>
-            <div className="text-[10px] text-slate-500 mt-0.5">all settled trades</div>
-          </div>
-        </div>
 
-        <div className="rounded-2xl border border-slate-800 bg-[#0f172a] p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <h2 className="text-sm font-bold text-white flex items-center gap-2">
-              <TrendingUp className="w-4 h-4 text-emerald-400" />
-              Equity curve
-            </h2>
+          <div className="rounded-2xl border border-slate-800/90 bg-[#0D111A] p-4">
+            <div className="flex items-center justify-between text-xs text-slate-400">
+              <span>Net P&amp;L</span>
+              <TrendingUp
+                className={`w-4 h-4 ${binary.netPnl >= 0 ? "text-emerald-400" : "text-rose-400"}`}
+              />
+            </div>
+            <div
+              className={`mt-2 text-2xl font-bold font-mono tracking-tight ${
+                binary.netPnl >= 0 ? "text-emerald-400" : "text-rose-400"
+              }`}
+            >
+              {money(binary.netPnl, true)}
+            </div>
+            <div className="mt-1 text-[11px] text-slate-500">
+              {binary.closedTrades > 0 ? `${winRate}% win rate` : "No settled trades"}
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-slate-800/90 bg-[#0D111A] p-4">
+            <div className="flex items-center justify-between text-xs text-slate-400">
+              <span>Settled Trades</span>
+              <Activity className="w-4 h-4 text-cyan-400" />
+            </div>
+            <div className="mt-2 text-2xl font-bold font-mono tracking-tight text-white">
+              {binary.closedTrades}
+            </div>
+            <div className="mt-1.5 flex items-center gap-2 text-[11px] text-slate-400">
+              <span className="text-emerald-400 font-mono">{binary.wins}W</span>
+              <span className="text-slate-600">/</span>
+              <span className="text-rose-400 font-mono">{binary.losses}L</span>
+              {binary.closedTrades > 0 && (
+                <div className="flex-1 h-1.5 rounded-full bg-rose-500/30 overflow-hidden">
+                  <div
+                    className="h-full bg-emerald-400 rounded-full"
+                    style={{ width: `${winRate}%` }}
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-slate-800/90 bg-[#0D111A] p-4">
+            <div className="flex items-center justify-between text-xs text-slate-400">
+              <span>Bot Engine</span>
+              <Bot className="w-4 h-4 text-cyan-400" />
+            </div>
+            <div
+              className={`mt-2 text-base font-bold ${
+                user.botAccess
+                  ? binary.autoTradeEnabled
+                    ? "text-emerald-400"
+                    : "text-amber-300"
+                  : "text-slate-400"
+              }`}
+            >
+              {user.botAccess
+                ? binary.autoTradeEnabled
+                  ? "Auto-Trading"
+                  : "Enabled (Paused)"
+                : "No Access"}
+            </div>
+            <div className="mt-1 text-[11px] text-slate-500">
+              {binary.openContracts} open contract{binary.openContracts === 1 ? "" : "s"}
+            </div>
+          </div>
+        </section>
+
+        {/* Equity Curve Card */}
+        <section className="rounded-2xl border border-slate-800/90 bg-[#0D111A] p-5 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+            <div>
+              <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+                <TrendingUp className="w-4 h-4 text-emerald-400" />
+                Equity Curve
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Historical balance progression across settled binary trades
+              </p>
+            </div>
             <a
               href="/api/profile/export"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#090d16] px-2.5 py-1.5 text-[11px] font-semibold text-slate-300 hover:text-white"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700/80 bg-[#07090E] hover:border-cyan-500/40 px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-white transition-colors"
             >
-              <Download className="w-3.5 h-3.5" />
+              <Download className="w-3.5 h-3.5 text-cyan-400" />
               Export CSV
             </a>
           </div>
+
           {!equity ? (
-            <div className="h-32 flex items-center justify-center text-xs text-slate-500">
-              <Loader2 className="w-3.5 h-3.5 animate-spin mr-2" /> Loading curve…
+            <div className="h-40 flex items-center justify-center text-xs text-slate-500">
+              <Loader2 className="w-4 h-4 animate-spin mr-2 text-cyan-400" />
+              Loading equity curve…
             </div>
           ) : equity.points.length < 2 ? (
-            <div className="h-32 flex items-center justify-center text-xs text-slate-500">
-              No settled trades yet — the curve appears after your first result.
+            <div className="h-40 rounded-xl border border-dashed border-slate-800 bg-[#07090E]/60 flex items-center justify-center text-xs text-slate-500">
+              No settled trades yet — your equity curve will appear after your first settled result.
             </div>
           ) : (
             (() => {
@@ -308,222 +431,310 @@ export default function ProfilePage() {
               const min = Math.min(...values);
               const max = Math.max(...values);
               const span = max - min || 1;
-              const W = 600;
-              const H = 140;
+              const W = 720;
+              const H = 170;
               const x = (i: number) => (i / (pts.length - 1)) * W;
-              const y = (v: number) => H - ((v - min) / span) * (H - 12) - 6;
+              const y = (v: number) => H - ((v - min) / span) * (H - 20) - 10;
               const line = pts.map((p, i) => `${x(i).toFixed(1)},${y(p.equity).toFixed(1)}`).join(" ");
               const area = `0,${H} ${line} ${W},${H}`;
               const rising = values[values.length - 1] >= values[0];
               const stroke = rising ? "#10B981" : "#F43F5E";
+              const gradId = rising ? "eqGradUp" : "eqGradDown";
+
               return (
                 <>
-                  <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-36" preserveAspectRatio="none">
-                    <polygon points={area} fill={stroke} opacity={0.12} />
-                    <polyline
-                      points={line}
-                      fill="none"
-                      stroke={stroke}
-                      strokeWidth={2}
-                      strokeLinejoin="round"
-                      strokeLinecap="round"
-                      vectorEffect="non-scaling-stroke"
-                    />
-                  </svg>
-                  <div className="flex justify-between text-[10px] text-slate-500 mt-1 font-mono">
-                    <span>start {money(equity.startingEquity)}</span>
+                  <div className="rounded-xl bg-[#07090E] border border-slate-800/80 p-3">
+                    <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-44" preserveAspectRatio="none">
+                      <defs>
+                        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor={stroke} stopOpacity="0.28" />
+                          <stop offset="100%" stopColor={stroke} stopOpacity="0.01" />
+                        </linearGradient>
+                      </defs>
+                      {[0.25, 0.5, 0.75].map((pct) => (
+                        <line
+                          key={pct}
+                          x1={0}
+                          x2={W}
+                          y1={H * pct}
+                          y2={H * pct}
+                          stroke="rgba(148,163,184,0.08)"
+                          strokeDasharray="4 4"
+                        />
+                      ))}
+                      <polygon points={area} fill={`url(#${gradId})`} />
+                      <polyline
+                        points={line}
+                        fill="none"
+                        stroke={stroke}
+                        strokeWidth={2.2}
+                        strokeLinejoin="round"
+                        strokeLinecap="round"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    </svg>
+                  </div>
+                  <div className="flex flex-wrap justify-between gap-2 text-xs text-slate-400 mt-3 font-mono">
+                    <span>Start: {money(equity.startingEquity)}</span>
+                    <span>Range: {money(min)} – {money(max)}</span>
                     <span>{equity.trades} settled</span>
-                    <span className={rising ? "text-emerald-400" : "text-rose-400"}>
-                      now {money(equity.balance)}
+                    <span className={rising ? "text-emerald-400 font-semibold" : "text-rose-400 font-semibold"}>
+                      Current: {money(equity.balance)}
                     </span>
                   </div>
                 </>
               );
             })()
           )}
-        </div>
+        </section>
 
-        <div className="grid lg:grid-cols-2 gap-4">
-          <form onSubmit={saveProfile} className="rounded-2xl border border-slate-800 bg-[#0f172a] p-5 space-y-3">
-            <h2 className="text-sm font-bold text-white flex items-center gap-2">
-              <User className="w-4 h-4 text-sky-400" />
-              Account details
-            </h2>
-            <div>
-              <label className={labelClass}>Full name</label>
-              <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} required />
-            </div>
-            <div>
-              <label className={labelClass}>Username</label>
-              <input
-                className={inputClass}
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                required
-              />
-            </div>
-            <div>
-              <label className={labelClass}>Email</label>
-              <div className="relative">
-                <Mail className="w-4 h-4 text-slate-500 absolute left-3 top-2.5" />
-                <input
-                  className={`${inputClass} pl-9`}
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@example.com"
-                />
+        {/* Account Details & Password Forms */}
+        <section className="grid lg:grid-cols-2 gap-5">
+          <form
+            onSubmit={saveProfile}
+            className="rounded-2xl border border-slate-800/90 bg-[#0D111A] p-5 sm:p-6 flex flex-col justify-between space-y-4"
+          >
+            <div className="space-y-4">
+              <div>
+                <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+                  <User className="w-4 h-4 text-sky-400" />
+                  Account Details
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Update your display name, username, and contact email
+                </p>
+              </div>
+
+              <div>
+                <label className={labelClass}>Full name</label>
+                <div className="relative">
+                  <User className="w-4 h-4 text-slate-500 absolute left-3.5 top-3" />
+                  <input
+                    className={`${inputClass} pl-10`}
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    required
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className={labelClass}>Username</label>
+                <div className="relative">
+                  <AtSign className="w-4 h-4 text-slate-500 absolute left-3.5 top-3" />
+                  <input
+                    className={`${inputClass} pl-10 font-mono`}
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    required
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className={labelClass}>Email</label>
+                <div className="relative">
+                  <Mail className="w-4 h-4 text-slate-500 absolute left-3.5 top-3" />
+                  <input
+                    className={`${inputClass} pl-10`}
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@example.com"
+                  />
+                </div>
               </div>
             </div>
+
             <button
               type="submit"
               disabled={savingProfile}
-              className="w-full py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-bold text-white disabled:opacity-50 flex items-center justify-center gap-1.5"
+              className="w-full py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-xs font-semibold text-white disabled:opacity-50 flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
               {savingProfile && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              Save profile
+              Save changes
             </button>
-            <p className="text-[10px] text-slate-500">
-              Joined {new Date(user.createdAt).toLocaleDateString()} · {user.loginCount} sign-ins
-              {user.lastLoginAt ? ` · last ${new Date(user.lastLoginAt).toLocaleString()}` : ""}
-            </p>
           </form>
 
-          <form onSubmit={savePassword} className="rounded-2xl border border-slate-800 bg-[#0f172a] p-5 space-y-3">
-            <h2 className="text-sm font-bold text-white flex items-center gap-2">
-              <KeyRound className="w-4 h-4 text-amber-400" />
-              Change password
-            </h2>
-            <div>
-              <label className={labelClass}>Current password</label>
-              <input
-                className={inputClass}
-                type="password"
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-                autoComplete="current-password"
-                required
-              />
-            </div>
-            <div>
-              <label className={labelClass}>New password</label>
-              <input
-                className={inputClass}
-                type="password"
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                autoComplete="new-password"
-                minLength={6}
-                required
-              />
-            </div>
-            <div>
-              <label className={labelClass}>Confirm new password</label>
-              <input
-                className={inputClass}
-                type="password"
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                autoComplete="new-password"
-                minLength={6}
-                required
-              />
-            </div>
-            {passwordError && (
-              <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
-                {passwordError}
+          <form
+            onSubmit={savePassword}
+            className="rounded-2xl border border-slate-800/90 bg-[#0D111A] p-5 sm:p-6 flex flex-col justify-between space-y-4"
+          >
+            <div className="space-y-4">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+                    <KeyRound className="w-4 h-4 text-amber-400" />
+                    Security &amp; Password
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Updating your password signs out all other active devices
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowPasswords((v) => !v)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+                  title={showPasswords ? "Hide passwords" : "Show passwords"}
+                >
+                  {showPasswords ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
               </div>
-            )}
+
+              <div>
+                <label className={labelClass}>Current password</label>
+                <input
+                  className={inputClass}
+                  type={showPasswords ? "text" : "password"}
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  autoComplete="current-password"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className={labelClass}>New password</label>
+                <input
+                  className={inputClass}
+                  type={showPasswords ? "text" : "password"}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  autoComplete="new-password"
+                  minLength={6}
+                  required
+                />
+              </div>
+
+              <div>
+                <label className={labelClass}>Confirm new password</label>
+                <input
+                  className={inputClass}
+                  type={showPasswords ? "text" : "password"}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  autoComplete="new-password"
+                  minLength={6}
+                  required
+                />
+              </div>
+
+              {passwordError && (
+                <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-300">
+                  {passwordError}
+                </div>
+              )}
+            </div>
+
             <button
               type="submit"
               disabled={savingPassword}
-              className="w-full py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-xs font-bold text-white disabled:opacity-50 flex items-center justify-center gap-1.5"
+              className="w-full py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-xs font-semibold text-white disabled:opacity-50 flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
               {savingPassword && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               Update password
             </button>
-            <p className="text-[10px] text-slate-500 flex items-center gap-1">
-              <ShieldCheck className="w-3 h-3 text-emerald-500" />
-              Changing your password signs out every other device.
-            </p>
           </form>
-        </div>
+        </section>
 
-        {user.role === "ADMIN" && (
-          <div className="rounded-2xl border border-sky-500/30 bg-sky-500/5 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        {/* Referral Card */}
+        <section className="rounded-2xl border border-slate-800/90 bg-[#0D111A] p-5 sm:p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-sm font-bold text-white flex items-center gap-2">
+              <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+                <Users className="w-4 h-4 text-cyan-400" />
+                Referrals &amp; Invite Link
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                New signups with your invite link still require administrator approval before bot access unlocks
+              </p>
+            </div>
+            <div className="flex items-center gap-3 text-xs">
+              <span className="px-2.5 py-1 rounded-lg bg-[#07090E] border border-slate-800 text-slate-300">
+                Referred: <strong className="text-white font-mono">{referrals.count}</strong>
+              </span>
+              {referrals.referredBy && (
+                <span className="px-2.5 py-1 rounded-lg bg-[#07090E] border border-slate-800 text-slate-300">
+                  Invited by: <strong className="text-white">{referrals.referredBy}</strong>
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="grid sm:grid-cols-2 gap-3">
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-800 bg-[#07090E] px-3.5 py-2.5">
+              <div className="min-w-0">
+                <div className="text-[11px] text-slate-500">Referral code</div>
+                <div className="font-mono text-sm font-bold text-white truncate">{referrals.code}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => copyText(referrals.code, "code")}
+                className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-xs text-slate-200 transition-colors cursor-pointer"
+              >
+                {copiedField === "code" ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5 text-slate-400" />
+                    <span>Copy</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-800 bg-[#07090E] px-3.5 py-2.5">
+              <div className="min-w-0">
+                <div className="text-[11px] text-slate-500 flex items-center gap-1">
+                  <Link2 className="w-3 h-3" /> Invite link
+                </div>
+                <div className="font-mono text-xs text-slate-300 truncate">{inviteLink}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => copyText(inviteLink, "link")}
+                className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-xs text-slate-200 transition-colors cursor-pointer"
+              >
+                {copiedField === "link" ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5 text-slate-400" />
+                    <span>Copy</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* Admin Panel Shortcut (Admin Only) */}
+        {isAdmin && (
+          <section className="rounded-2xl border border-sky-500/25 bg-sky-500/[0.04] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h2 className="text-sm font-semibold text-white flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-sky-400" />
                 Admin Panel
               </h2>
-              <p className="text-[11px] text-slate-400 mt-1">
-                Manage user accounts, bot access and referrals. It opens as a separate page; your
-                trading desk stays the same as every other member.
+              <p className="text-xs text-slate-400 mt-0.5">
+                Manage member approvals, bot access, risk limits, and referrals.
               </p>
             </div>
             <Link
               href="/admin"
-              className="shrink-0 px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-xs font-bold text-white text-center"
+              className="shrink-0 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-xs font-semibold text-white text-center transition-colors"
             >
-              Open admin panel
+              Open Admin Panel
             </Link>
-          </div>
+          </section>
         )}
-
-        <div className="rounded-2xl border border-slate-800 bg-[#0f172a] p-5">
-          <h2 className="text-sm font-bold text-white flex items-center gap-2 mb-3">
-            <Users className="w-4 h-4 text-cyan-400" />
-            Referral
-          </h2>
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="flex items-center gap-2 rounded-lg border border-slate-700 bg-[#090d16] px-3 py-2">
-              <span className="text-[11px] uppercase tracking-wider text-slate-500">Your code</span>
-              <span className="font-mono text-sm font-bold text-white">{referrals.code}</span>
-              <button
-                type="button"
-                onClick={copyReferral}
-                className="p-1 text-slate-400 hover:text-white"
-                title="Copy referral code"
-              >
-                {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-              </button>
-            </div>
-            <div className="flex items-center gap-2 rounded-lg border border-slate-700 bg-[#090d16] px-3 py-2">
-              <span className="text-[11px] uppercase tracking-wider text-slate-500">Invite link</span>
-              <span className="font-mono text-[11px] text-slate-300 truncate max-w-[220px]">
-                https://binary.vibetools.digital/register?ref={referrals.code}
-              </span>
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    await navigator.clipboard.writeText(
-                      `https://binary.vibetools.digital/register?ref=${referrals.code}`
-                    );
-                    setCopied(true);
-                    setTimeout(() => setCopied(false), 1800);
-                  } catch {}
-                }}
-                className="p-1 text-slate-400 hover:text-white"
-                title="Copy invite link"
-              >
-                {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-              </button>
-            </div>
-            <div className="text-xs text-slate-400">
-              Referred users: <span className="text-white font-semibold">{referrals.count}</span>
-            </div>
-            <div className="text-xs text-slate-400">
-              Referred by:{" "}
-              <span className="text-white font-semibold">{referrals.referredBy || "—"}</span>
-            </div>
-          </div>
-          <p className="text-[10px] text-slate-500 mt-2">
-            Anyone with your invite link can register, but the administrator still approves every
-            account before the bot unlocks.
-          </p>
-        </div>
-      </div>
+      </main>
     </div>
   );
 }
