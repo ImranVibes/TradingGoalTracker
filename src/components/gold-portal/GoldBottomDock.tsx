@@ -59,7 +59,16 @@ interface GoldBottomDockProps {
   btComparisons: any[];
   btSuite: any[];
   btAutoScan?: any;
+  btProgress?: {
+    active: boolean;
+    phase: "candles" | "strategies" | "done";
+    pct: number;
+    label: string;
+    detail: string;
+  } | null;
   onRunBacktest: (mode: "combined" | "compare_all" | "compare_suite" | "auto_scan") => void;
+  onRunProgressiveScan?: () => void;
+  onStopProgressiveScan?: () => void;
   onApplyAutoScan?: (scan: any) => void;
   onUseStrategiesOnly?: (strategyIds: GoldStrategyId[]) => void;
   onReplayTrade?: (timestampSec: number, label?: string) => void;
@@ -100,7 +109,10 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
   btComparisons,
   btSuite,
   btAutoScan,
+  btProgress,
   onRunBacktest,
+  onRunProgressiveScan,
+  onStopProgressiveScan,
   onApplyAutoScan,
   onUseStrategiesOnly,
   onReplayTrade,
@@ -1390,42 +1402,80 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                   <option value={10000}>10,000 bars (1m max)</option>
                   <option value={20000}>20,000 bars (Deep)</option>
                   <option value={35000}>35,000 bars (Multi-Year)</option>
-                  <option value={50000}>50,000 bars (Max / 26y 1D)</option>
+                  <option value={50000}>50,000 bars (26y 1D / 1.4y 15m)</option>
+                  <option value={100000}>100,000 bars (Deep Scan ~3y 15m)</option>
+                  <option value={210000}>210,000 bars (Full 6y Intraday)</option>
                 </select>
               </div>
               <div className="flex items-center gap-2 flex-wrap">
                 <button
                   onClick={() => onRunBacktest("combined")}
-                  disabled={btLoading}
+                  disabled={btLoading || btProgress?.active}
                   className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold text-xs transition"
                 >
                   {btLoading ? "Running..." : "Run Backtest"}
                 </button>
                 <button
                   onClick={() => onRunBacktest("compare_all")}
-                  disabled={btLoading}
+                  disabled={btLoading || btProgress?.active}
                   className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 font-semibold text-xs transition"
                 >
                   Compare All {ALL_GOLD_STRATEGIES.length}
                 </button>
+                {onRunProgressiveScan && (
+                  <button
+                    onClick={onRunProgressiveScan}
+                    disabled={btLoading || btProgress?.active}
+                    className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-bold text-xs transition"
+                    title="Safely loads full chart in chunks (0-100%) and tests all 34 strategies one-by-one without timeouts"
+                  >
+                    {btProgress?.active ? `${btProgress.pct}% Scanning...` : `Deep Scan (0→100%)`}
+                  </button>
+                )}
+                {btProgress?.active && onStopProgressiveScan && (
+                  <button
+                    onClick={onStopProgressiveScan}
+                    className="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 font-bold text-xs transition"
+                  >
+                    Stop
+                  </button>
+                )}
                 <button
                   onClick={() => onRunBacktest("compare_suite")}
-                  disabled={btLoading}
+                  disabled={btLoading || btProgress?.active}
                   className="px-3.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 font-semibold text-xs transition"
-                  title="Test all strategies across 3k, 8k, and max bars in one click"
+                  title="Test all strategies across 1.5k, 3.5k, and 6k bars in one click"
                 >
                   {btLoading ? "Running..." : "1-Click Suite"}
                 </button>
                 <button
                   onClick={() => onRunBacktest("auto_scan")}
-                  disabled={btLoading}
+                  disabled={btLoading || btProgress?.active}
                   className="px-3.5 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-500/40 text-indigo-200 font-bold text-xs transition"
-                  title="Scan all 24 strategies across 3m, 5m, 15m using recency-weighted scoring"
+                  title="Scan all 34 strategies across 3m, 5m, 15m using recency-weighted scoring"
                 >
                   {btLoading ? "Scanning..." : "Auto-Scan (3m/5m/15m)"}
                 </button>
               </div>
             </div>
+
+            {btProgress && (btProgress.active || btProgress.phase === "done") && (
+              <div className="p-3 rounded-xl bg-slate-900/90 border border-emerald-500/35 space-y-2">
+                <div className="flex items-center justify-between text-xs font-mono">
+                  <span className="font-bold text-emerald-300">{btProgress.label}</span>
+                  <span className="font-bold text-white">{btProgress.pct}%</span>
+                </div>
+                <div className="w-full h-2.5 rounded-full bg-slate-950 border border-slate-800 overflow-hidden">
+                  <div
+                    className={`h-full transition-all duration-300 ${
+                      btProgress.phase === "candles" ? "bg-sky-500" : "bg-emerald-500"
+                    }`}
+                    style={{ width: `${Math.min(100, Math.max(2, btProgress.pct))}%` }}
+                  />
+                </div>
+                <div className="text-[11px] font-mono text-slate-400">{btProgress.detail}</div>
+              </div>
+            )}
 
             {btAutoScan && (
               <div className="p-3.5 rounded-xl bg-indigo-950/25 border border-indigo-500/35 space-y-3">
@@ -1653,7 +1703,29 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
             )}
 
             {btComparisons.length > 0 && (
-              <div className="overflow-x-auto">
+              <div className="space-y-2">
+                {onUseStrategiesOnly && (
+                  <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-slate-900/70 border border-slate-800">
+                    <span className="text-[11px] text-slate-300">
+                      Tested {btComparisons.length} strategies on <strong className="text-white">{btTimeframe}</strong> (ranked by Recency Score)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const winners = btComparisons
+                          .filter((c) => !c.decayingRecently && c.outOfSample?.netProfit > 0)
+                          .slice(0, 6)
+                          .map((c) => c.id as GoldStrategyId);
+                        const fallback = btComparisons.slice(0, 4).map((c) => c.id as GoldStrategyId);
+                        onUseStrategiesOnly(winners.length >= 2 ? winners : fallback);
+                      }}
+                      className="px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[10px]"
+                    >
+                      Apply Top Winners
+                    </button>
+                  </div>
+                )}
+                <div className="overflow-x-auto">
                 <table className="w-full text-xs font-mono">
                   <thead>
                     <tr className="text-slate-400 border-b border-slate-800 text-left">
@@ -1700,6 +1772,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                     ))}
                   </tbody>
                 </table>
+                </div>
               </div>
             )}
 

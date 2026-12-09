@@ -115,6 +115,14 @@ export default function GoldTradingPortalPage() {
   const [btComparisons, setBtComparisons] = useState<any[]>([]);
   const [btSuite, setBtSuite] = useState<any[]>([]);
   const [btAutoScan, setBtAutoScan] = useState<any>(null);
+  const [btProgress, setBtProgress] = useState<{
+    active: boolean;
+    phase: "candles" | "strategies" | "done";
+    pct: number;
+    label: string;
+    detail: string;
+  } | null>(null);
+  const btAbortRef = useRef(false);
   const [presets, setPresets] = useState<any[]>([]);
   const [presetNameInput, setPresetNameInput] = useState("");
   const [presetBusy, setPresetBusy] = useState(false);
@@ -592,6 +600,128 @@ export default function GoldTradingPortalPage() {
       }
     } finally {
       setBtLoading(false);
+    }
+  };
+
+  const runProgressiveDeepBacktest = async () => {
+    btAbortRef.current = false;
+    setBtComparisons([]);
+    setBtSuite([]);
+    setBtResult(null);
+    setBtAutoScan(null);
+
+    const targetBars = btCandlesLimit;
+    const datasetId = `ds_${btTimeframe}_${Date.now()}`;
+    let totalBars = 0;
+    let endTimeSec: number | undefined = undefined;
+    let fromDate = "";
+    let toDate = "";
+    let sourceLabel = "";
+
+    try {
+      setBtProgress({
+        active: true,
+        phase: "candles",
+        pct: 2,
+        label: `Loading ${btTimeframe} Candles`,
+        detail: `Starting chunked download (0 / ${targetBars.toLocaleString()} bars)...`,
+      });
+
+      const maxChunks = Math.ceil(targetBars / 5000) + 2;
+      for (let step = 0; step < maxChunks; step++) {
+        if (btAbortRef.current) {
+          setBtProgress(null);
+          showToast("err", "Deep scan stopped by user.");
+          return;
+        }
+        const res: Response = await fetch("/api/gold-portal/backtest-progressive", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "fetch_chunk",
+            datasetId,
+            timeframe: btTimeframe,
+            chunkSize: 5000,
+            endTimeSec,
+          }),
+        });
+        const d: any = await res.json();
+        if (!d.success) {
+          throw new Error(d.error || "Failed to load candle chunk");
+        }
+        totalBars = Number(d.totalBars || 0);
+        fromDate = d.fromDate || fromDate;
+        toDate = d.toDate || toDate;
+        sourceLabel = d.source || sourceLabel;
+        const pct = Math.min(100, Math.max(5, Math.round((totalBars / targetBars) * 100)));
+        setBtProgress({
+          active: true,
+          phase: "candles",
+          pct,
+          label: `Loading ${btTimeframe} Candles`,
+          detail: `${totalBars.toLocaleString()} / ${targetBars.toLocaleString()} bars (${fromDate} → ${toDate}) • ${sourceLabel}`,
+        });
+
+        if (totalBars >= targetBars || !d.hasMoreHistory || !d.oldestTimestamp) break;
+        if (endTimeSec !== undefined && Number(d.oldestTimestamp) >= endTimeSec) break;
+        endTimeSec = Number(d.oldestTimestamp) - 1;
+      }
+
+      if (totalBars < 120) {
+        throw new Error("Not enough candles loaded for backtesting.");
+      }
+
+      const collected: any[] = [];
+      for (let i = 0; i < ALL_GOLD_STRATEGIES.length; i++) {
+        if (btAbortRef.current) {
+          setBtProgress(null);
+          showToast("err", `Deep scan stopped after ${i}/${ALL_GOLD_STRATEGIES.length} strategies.`);
+          return;
+        }
+        const st = ALL_GOLD_STRATEGIES[i];
+        const pct = Math.round(((i + 1) / ALL_GOLD_STRATEGIES.length) * 100);
+        setBtProgress({
+          active: true,
+          phase: "strategies",
+          pct,
+          label: `Analyzing Strategy ${i + 1} / ${ALL_GOLD_STRATEGIES.length}`,
+          detail: `Testing ${st.name} on ${totalBars.toLocaleString()} ${btTimeframe} bars (${fromDate} → ${toDate})`,
+        });
+
+        const res = await fetch("/api/gold-portal/backtest-progressive", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "run_strategy",
+            datasetId,
+            strategyId: st.id,
+            frequency: config?.frequency || "BALANCED",
+            startingBalance: localDemo?.settings?.startingBalance || 10000,
+            leverage: localDemo?.settings?.leverage || 100,
+            riskPct: config?.riskPerTradePct || 1.0,
+            spreadUsd: localDemo?.settings?.spreadUsd ?? 0.25,
+            commissionPerLot: localDemo?.settings?.commissionPerLot ?? 6.0,
+            slippageUsd: localDemo?.settings?.slippageUsd ?? 0.08,
+          }),
+        });
+        const d = await res.json();
+        if (d.success && d.comparison) {
+          collected.push(d.comparison);
+          setBtComparisons([...collected].sort((a, b) => b.recencyScore - a.recencyScore));
+        }
+      }
+
+      setBtProgress({
+        active: false,
+        phase: "done",
+        pct: 100,
+        label: `Deep Scan Complete (${ALL_GOLD_STRATEGIES.length}/${ALL_GOLD_STRATEGIES.length})`,
+        detail: `Tested ${totalBars.toLocaleString()} ${btTimeframe} bars (${fromDate} → ${toDate}) • ${sourceLabel}`,
+      });
+      showToast("ok", `Deep Scan finished on ${totalBars.toLocaleString()} ${btTimeframe} bars!`);
+    } catch (err: any) {
+      setBtProgress(null);
+      showToast("err", err?.message || "Deep scan failed");
     }
   };
 
@@ -1668,7 +1798,12 @@ export default function GoldTradingPortalPage() {
             btComparisons={btComparisons}
             btSuite={btSuite}
             btAutoScan={btAutoScan}
+            btProgress={btProgress}
             onRunBacktest={runBacktest}
+            onRunProgressiveScan={runProgressiveDeepBacktest}
+            onStopProgressiveScan={() => {
+              btAbortRef.current = true;
+            }}
             onApplyAutoScan={async (scan) => {
               await updateConfig(
                 {
