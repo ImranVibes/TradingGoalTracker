@@ -1066,43 +1066,49 @@ export default function GoldTradingPortalPage() {
 
         {/* Account Connection + Bot Mode + Kill Switch */}
         <div className="flex items-center gap-2 flex-wrap">
-          {connected ? (
-            <div className="flex items-center gap-1.5">
-              <select
-                value={activeAccount?.ctidTraderAccountId || ""}
-                onChange={(e) => {
-                  const id = Number(e.target.value);
-                  const found = accounts.find((a) => a.ctidTraderAccountId === id);
-                  if (found) handleSelectAccount(found.ctidTraderAccountId, found.isLive);
-                }}
-                className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-100"
-              >
-                {accounts.map((acc) => (
-                  <option key={acc.ctidTraderAccountId} value={acc.ctidTraderAccountId}>
-                    {acc.isLive ? "LIVE" : "DEMO"} #{acc.traderLogin || acc.ctidTraderAccountId} ({acc.depositCurrency || "USD"})
-                  </option>
-                ))}
-              </select>
-              <button
-                onClick={handleDisconnect}
-                title="Disconnect cTrader"
-                className="p-1.5 rounded-lg bg-slate-900 hover:bg-rose-950/60 border border-slate-700 hover:border-rose-500/40 text-slate-400 hover:text-rose-300 transition"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          ) : (
-            <a
-              href="/api/ctrader/auth"
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs transition shadow-md shadow-amber-500/20"
-            >
-              <Link2 className="w-3.5 h-3.5" />
-              <span>Connect cTrader</span>
-            </a>
-          )}
-
-          {/* Exness Trader API Quick Toggle */}
           <div className="flex items-center gap-1 rounded-lg bg-slate-900 border border-slate-800 p-0.5">
+            <button
+              onClick={async () => {
+                let switched = false;
+                if (exnessInfo?.enabled) {
+                  await fetch("/api/gold-portal/exness", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ action: "toggle", enabled: false }),
+                  });
+                  switched = true;
+                }
+                if (mt5Info?.enabled) {
+                  await fetch("/api/gold-portal/mt5", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ action: "toggle", enabled: false }),
+                  });
+                  switched = true;
+                }
+                if (binanceInfo?.enabled) {
+                  await fetch("/api/gold-portal/binance", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ action: "toggle", enabled: false }),
+                  });
+                  switched = true;
+                }
+                if (switched) {
+                  showToast("ok", "Switched to Local Demo");
+                  refreshPortal(selectedTf);
+                }
+              }}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition ${
+                !exnessActive && !mt5Active
+                  ? "bg-amber-500 text-slate-950"
+                  : "text-slate-400 hover:text-white"
+              }`}
+              title="Trade safely on Local Demo Account"
+            >
+              Local Demo
+            </button>
+
             <button
               onClick={async () => {
                 if (exnessInfo?.hasCredentials || exnessInfo?.connected) {
@@ -1146,78 +1152,7 @@ export default function GoldTradingPortalPage() {
                 ⚙
               </button>
             )}
-          </div>
 
-          <div className="flex items-center gap-1 rounded-lg bg-slate-900 border border-slate-800 p-0.5">
-            <button
-              onClick={async () => {
-                if (binanceInfo?.enabled) {
-                  await fetch("/api/gold-portal/binance", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ action: "toggle", enabled: false }),
-                  });
-                  showToast("ok", "Switched to Local Demo (Binance live execution paused)");
-                  refreshPortal(selectedTf);
-                }
-              }}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition ${
-                !binanceActive && !connected
-                  ? "bg-amber-500 text-slate-950"
-                  : "text-slate-400 hover:text-white"
-              }`}
-              title="Trade safely on Local Demo Account"
-            >
-              Local Demo
-            </button>
-            <button
-              onClick={async () => {
-                if (binanceInfo?.hasCredentials || binanceInfo?.connected) {
-                  if (!binanceInfo.enabled) {
-                    await fetch("/api/gold-portal/binance", {
-                      method: "POST",
-                      headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify({ action: "toggle", enabled: true }),
-                    });
-                    showToast("ok", `Switched to ${binanceInfo.label} (XAUUSDT)`);
-                    refreshPortal(selectedTf);
-                  } else {
-                    setBnModalTab("account");
-                    setShowBinanceModal(true);
-                  }
-                } else {
-                  setBnModalTab("connect");
-                  setShowBinanceModal(true);
-                }
-              }}
-              className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition ${
-                binanceActive
-                  ? "bg-emerald-500 text-slate-950"
-                  : "text-amber-300 hover:text-amber-200"
-              }`}
-              title="Switch to Binance Futures XAUUSDT or open Binance Settings"
-            >
-              <Zap className="w-3 h-3" />
-              <span>
-                {binanceActive
-                  ? `Binance: $${binanceInfo.snapshot.balance.toFixed(2)}`
-                  : binanceInfo?.hasCredentials
-                  ? "Binance (Paused)"
-                  : "Connect Binance"}
-              </span>
-            </button>
-            {(binanceInfo?.connected || binanceInfo?.hasCredentials) && (
-              <button
-                onClick={() => {
-                  setBnModalTab("account");
-                  setShowBinanceModal(true);
-                }}
-                className="px-2 py-1 rounded-md text-[10px] font-mono text-slate-300 hover:text-white hover:bg-slate-800"
-                title="Open Binance XAUUSDT Settings & Controls"
-              >
-                ⚙
-              </button>
-            )}
             <button
               onClick={async () => {
                 if (mt5Info?.hasCredentials || mt5Info?.connected) {
