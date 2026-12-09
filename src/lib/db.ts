@@ -46,8 +46,14 @@ function getPool(): Pool {
   if (!pool) {
     pool = new Pool({
       connectionString: DB_URL,
-      connectionTimeoutMillis: 3000,
-      max: 10,
+      connectionTimeoutMillis: 15000,
+      idleTimeoutMillis: 30000,
+      max: 20,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10000,
+    });
+    pool.on("error", (err) => {
+      console.error("[DB Pool] Idle client error:", err?.message || err);
     });
   }
   return pool;

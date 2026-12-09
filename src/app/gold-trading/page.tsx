@@ -52,7 +52,20 @@ import type {
   CTraderPosition,
   GoldCandle,
 } from "@/lib/ctrader";
-import { ALL_GOLD_STRATEGIES, RECOMMENDED_SWING_STRATEGIES, RETIRED_STRATEGIES, STRATEGY_VERDICT_NOTE } from "@/lib/goldConstants";
+import {
+  ALL_GOLD_STRATEGIES,
+  RECOMMENDED_SWING_STRATEGIES,
+  RETIRED_STRATEGIES,
+  STRATEGY_VERDICT_NOTE,
+  type GoldTimeframe,
+} from "@/lib/goldConstants";
+import {
+  AUTO_SCAN_TIMEFRAMES,
+  buildAutoScanMatrixAndSummary,
+  targetBarsForYears,
+  type StrategyScanSummaryRow,
+  type StrategyTfScanCell,
+} from "@/lib/goldAutoScan";
 import type {
   BotExecutionMode,
   GoldAuditEntry,
@@ -128,6 +141,17 @@ export default function GoldTradingPortalPage() {
   const [presets, setPresets] = useState<any[]>([]);
   const [presetNameInput, setPresetNameInput] = useState("");
   const [presetBusy, setPresetBusy] = useState(false);
+  const [stratScanTfs, setStratScanTfs] = useState<GoldTimeframe[]>(["3m", "5m", "15m", "30m"]);
+  const [stratScanYears, setStratScanYears] = useState<1 | 2 | 3>(3);
+  const [stratScanMinWinRate, setStratScanMinWinRate] = useState<number>(50);
+  const [stratScanProgress, setStratScanProgress] = useState<{
+    active: boolean;
+    pct: number;
+    label: string;
+    detail: string;
+  } | null>(null);
+  const [stratScanSummary, setStratScanSummary] = useState<StrategyScanSummaryRow[]>([]);
+  const stratScanAbortRef = useRef(false);
 
   // Historical Chart State (5,000 - 10,000+ candles)
   const [chartCandles, setChartCandles] = useState<GoldCandle[]>([]);
@@ -613,7 +637,10 @@ export default function GoldTradingPortalPage() {
       .catch(() => {});
   }, [applySavedReport]);
 
-  const runBacktest = async (mode: "combined" | "compare_all" | "compare_suite" | "auto_scan") => {
+  const runBacktest = async (
+    mode: "combined" | "compare_all" | "compare_suite" | "auto_scan",
+    opts?: { frequency?: "BALANCED" | "AGGRESSIVE" | "CONSERVATIVE"; minConfirmingStrategies?: number }
+  ) => {
     setBtLoading(true);
     try {
       const res = await fetch("/api/gold-portal/backtest", {
@@ -623,7 +650,8 @@ export default function GoldTradingPortalPage() {
           mode,
           timeframe: btTimeframe,
           candleLimit: btCandlesLimit,
-          frequency: config?.frequency || "BALANCED",
+          frequency: opts?.frequency || config?.frequency || "BALANCED",
+          minConfirmingStrategies: opts?.minConfirmingStrategies ?? config?.minConfirmingStrategies ?? 1,
           strategies:
             btStrategy === "SELECTED"
               ? config?.strategiesByTimeframe?.[btTimeframe] ?? config?.enabledStrategies
@@ -712,7 +740,9 @@ export default function GoldTradingPortalPage() {
     }
   };
 
-  const runProgressiveDeepBacktest = async () => {
+  const runProgressiveDeepBacktest = async (opts?: {
+    frequency?: "BALANCED" | "AGGRESSIVE" | "CONSERVATIVE";
+  }) => {
     btAbortRef.current = false;
     setBtComparisons([]);
     setBtSuite([]);
@@ -804,7 +834,7 @@ export default function GoldTradingPortalPage() {
             action: "run_strategy",
             datasetId,
             strategyId: st.id,
-            frequency: config?.frequency || "BALANCED",
+            frequency: opts?.frequency || config?.frequency || "BALANCED",
             startingBalance: localDemo?.settings?.startingBalance || 10000,
             leverage: localDemo?.settings?.leverage || 100,
             riskPct: config?.riskPerTradePct || 1.0,
@@ -1157,6 +1187,158 @@ export default function GoldTradingPortalPage() {
     }
     showToast("ok", "KILL SWITCH TRIGGERED: Bot disarmed & open positions closed.");
     refreshPortal(selectedTf);
+  };
+
+  const runStrategyMatrixAutoScan = async () => {
+    if (stratScanTfs.length === 0) {
+      showToast("err", "Select at least 1 timeframe to scan.");
+      return;
+    }
+    stratScanAbortRef.current = false;
+    setStratScanSummary([]);
+    const allCells: StrategyTfScanCell[] = [];
+    const totalStages = stratScanTfs.length;
+
+    try {
+      for (let tfIdx = 0; tfIdx < totalStages; tfIdx++) {
+        if (stratScanAbortRef.current) {
+          setStratScanProgress(null);
+          showToast("err", "Strategy Auto-Scan stopped.");
+          return;
+        }
+        const tf = stratScanTfs[tfIdx];
+        const targetBars = targetBarsForYears(tf, stratScanYears);
+        const datasetId = `sscan_${tf}_${Date.now()}`;
+        let totalBars = 0;
+        let endTimeSec: number | undefined = undefined;
+        let fromDate = "";
+        let toDate = "";
+
+        const maxChunks = Math.ceil(targetBars / 5000) + 2;
+        for (let step = 0; step < maxChunks; step++) {
+          if (stratScanAbortRef.current) {
+            setStratScanProgress(null);
+            showToast("err", "Strategy Auto-Scan stopped.");
+            return;
+          }
+          const res: Response = await fetch("/api/gold-portal/backtest-progressive", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "fetch_chunk",
+              datasetId,
+              timeframe: tf,
+              chunkSize: 5000,
+              endTimeSec,
+            }),
+          });
+          const d: any = await res.json();
+          if (!d.success) throw new Error(d.error || `Failed loading ${tf} candles`);
+          totalBars = Number(d.totalBars || 0);
+          fromDate = d.fromDate || fromDate;
+          toDate = d.toDate || toDate;
+
+          const tfBase = (tfIdx / totalStages) * 100;
+          const loadPart = Math.min(1, totalBars / targetBars) * (35 / totalStages);
+          setStratScanProgress({
+            active: true,
+            pct: Math.min(99, Math.max(2, Math.round(tfBase + loadPart))),
+            label: `[${tfIdx + 1}/${totalStages}] Loading ${tf} (${stratScanYears}y)`,
+            detail: `${totalBars.toLocaleString()} / ${targetBars.toLocaleString()} bars (${fromDate} → ${toDate})`,
+          });
+
+          if (totalBars >= targetBars || !d.hasMoreHistory || !d.oldestTimestamp) break;
+          if (endTimeSec !== undefined && Number(d.oldestTimestamp) >= endTimeSec) break;
+          endTimeSec = Number(d.oldestTimestamp) - 1;
+        }
+
+        if (totalBars < 120) continue;
+
+        for (let i = 0; i < ALL_GOLD_STRATEGIES.length; i++) {
+          if (stratScanAbortRef.current) {
+            setStratScanProgress(null);
+            showToast("err", "Strategy Auto-Scan stopped.");
+            return;
+          }
+          const st = ALL_GOLD_STRATEGIES[i];
+          const tfBase = (tfIdx / totalStages) * 100 + 35 / totalStages;
+          const stratPart = ((i + 1) / ALL_GOLD_STRATEGIES.length) * (65 / totalStages);
+          setStratScanProgress({
+            active: true,
+            pct: Math.min(99, Math.round(tfBase + stratPart)),
+            label: `[${tfIdx + 1}/${totalStages}] ${tf}: Strategy ${i + 1}/${ALL_GOLD_STRATEGIES.length}`,
+            detail: `Testing ${st.name} on ${totalBars.toLocaleString()} ${tf} bars...`,
+          });
+
+          const res = await fetch("/api/gold-portal/backtest-progressive", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "run_strategy",
+              datasetId,
+              strategyId: st.id,
+              frequency: config?.frequency || "BALANCED",
+              startingBalance: localDemo?.settings?.startingBalance || 10000,
+              leverage: localDemo?.settings?.leverage || 100,
+              riskPct: config?.riskPerTradePct || 1.0,
+              spreadUsd: localDemo?.settings?.spreadUsd ?? 0.25,
+              commissionPerLot: localDemo?.settings?.commissionPerLot ?? 6.0,
+              slippageUsd: localDemo?.settings?.slippageUsd ?? 0.08,
+            }),
+          });
+          const d = await res.json();
+          if (d.success && d.comparison) {
+            const c = d.comparison;
+            allCells.push({
+              strategyId: st.id,
+              strategyName: st.name,
+              timeframe: tf,
+              trades: Number(c.overall?.totalTrades || 0),
+              winRate: Number(c.overall?.winRate || 0),
+              netProfit: Number(c.overall?.netProfit || 0),
+              oosNetProfit: Number(c.outOfSample?.netProfit || 0),
+              profitFactor: Number(c.overall?.profitFactor || 0),
+              recencyScore: Number(c.recencyScore || 0),
+              decayingRecently: Boolean(c.decayingRecently),
+              passed: false,
+            });
+          }
+        }
+      }
+
+      const { strategiesByTimeframe, enabledStrategies, summary } = buildAutoScanMatrixAndSummary(
+        allCells,
+        stratScanTfs,
+        stratScanMinWinRate
+      );
+      setStratScanSummary(summary);
+      setStratScanProgress({
+        active: false,
+        pct: 100,
+        label: `Auto-Scan Complete (${stratScanTfs.join(", ")})`,
+        detail: `${enabledStrategies.length} strategies qualified (>= ${stratScanMinWinRate}% win rate & positive recent OOS)`,
+      });
+
+      if (enabledStrategies.length > 0) {
+        await updateConfig(
+          {
+            enabledStrategies,
+            strategiesByTimeframe,
+            enabledTimeframes: stratScanTfs,
+          },
+          true
+        );
+        showToast(
+          "ok",
+          `Auto-Scan applied ${enabledStrategies.length} winning strategies across ${stratScanTfs.join("/")}!`
+        );
+      } else {
+        showToast("err", `No strategies met >= ${stratScanMinWinRate}% win rate + positive OOS. Try lowering min win rate.`);
+      }
+    } catch (err: any) {
+      setStratScanProgress(null);
+      showToast("err", err?.message || "Strategy Auto-Scan failed");
+    }
   };
 
   const applyRiskPreset = (pct: number) => {
@@ -2438,8 +2620,8 @@ export default function GoldTradingPortalPage() {
                       ).join(" + ")}
                     </span>
                   </div>
-                  <div className="grid grid-cols-7 gap-1">
-                    {(["1m", "5m", "15m", "30m", "1h", "4h", "1d"] as const).map((tf) => {
+                  <div className="grid grid-cols-8 gap-1">
+                    {(["1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d"] as const).map((tf) => {
                       const activeTfs =
                         config.enabledTimeframes && config.enabledTimeframes.length > 0
                           ? config.enabledTimeframes
@@ -2514,6 +2696,144 @@ export default function GoldTradingPortalPage() {
                           </button>
                         ))}
                       </div>
+                    </div>
+
+                    <div className="border-t border-slate-800/80 pt-2 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <div className="text-[11px] font-semibold text-indigo-200">
+                            Smart Strategy Auto-Scan (All {ALL_GOLD_STRATEGIES.length} Rules)
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            Slowly scans 1–3y history per timeframe and enables only winning strategies per TF
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {AUTO_SCAN_TIMEFRAMES.map((tf) => {
+                          const selected = stratScanTfs.includes(tf);
+                          return (
+                            <button
+                              key={tf}
+                              type="button"
+                              disabled={Boolean(stratScanProgress?.active)}
+                              onClick={() =>
+                                setStratScanTfs((prev) =>
+                                  prev.includes(tf) ? prev.filter((x) => x !== tf) : [...prev, tf]
+                                )
+                              }
+                              className={`px-2 py-1 rounded text-[10px] font-mono font-bold border transition ${
+                                selected
+                                  ? "bg-indigo-500/25 border-indigo-400 text-indigo-200"
+                                  : "bg-slate-950 border-slate-800 text-slate-500 hover:text-slate-300"
+                              }`}
+                            >
+                              {tf}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <select
+                          value={stratScanYears}
+                          disabled={Boolean(stratScanProgress?.active)}
+                          onChange={(e) => setStratScanYears(Number(e.target.value) as 1 | 2 | 3)}
+                          className="bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-[10px] font-mono text-white"
+                        >
+                          <option value={1}>Last 1 Year</option>
+                          <option value={2}>Last 2 Years</option>
+                          <option value={3}>Last 3 Years</option>
+                        </select>
+                        <select
+                          value={stratScanMinWinRate}
+                          disabled={Boolean(stratScanProgress?.active)}
+                          onChange={(e) => setStratScanMinWinRate(Number(e.target.value))}
+                          className="bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-[10px] font-mono text-emerald-300"
+                        >
+                          <option value={40}>Min Win Rate: 40%</option>
+                          <option value={45}>Min Win Rate: 45%</option>
+                          <option value={50}>Min Win Rate: 50%</option>
+                          <option value={55}>Min Win Rate: 55%</option>
+                          <option value={60}>Min Win Rate: 60%</option>
+                        </select>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={Boolean(stratScanProgress?.active)}
+                          onClick={runStrategyMatrixAutoScan}
+                          className="flex-1 py-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-400 disabled:opacity-50 text-white font-bold text-[11px] transition"
+                        >
+                          {stratScanProgress?.active
+                            ? `${stratScanProgress.pct}% Auto-Scanning...`
+                            : "Scan & Auto-Configure"}
+                        </button>
+                        {stratScanProgress?.active && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              stratScanAbortRef.current = true;
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-rose-500/20 border border-rose-500/40 text-rose-300 font-bold text-[10px]"
+                          >
+                            Stop
+                          </button>
+                        )}
+                      </div>
+                      {stratScanProgress && (
+                        <div className="p-2 rounded-lg bg-slate-950 border border-indigo-500/30 space-y-1">
+                          <div className="flex justify-between text-[10px] font-mono">
+                            <span className="text-indigo-200 font-semibold">{stratScanProgress.label}</span>
+                            <span className="text-white font-bold">{stratScanProgress.pct}%</span>
+                          </div>
+                          <div className="w-full h-1.5 rounded-full bg-slate-900 overflow-hidden">
+                            <div
+                              className="h-full bg-indigo-500 transition-all duration-300"
+                              style={{ width: `${Math.max(2, stratScanProgress.pct)}%` }}
+                            />
+                          </div>
+                          <div className="text-[9px] font-mono text-slate-400 truncate">{stratScanProgress.detail}</div>
+                        </div>
+                      )}
+                      {stratScanSummary.length > 0 && (
+                        <div className="max-h-48 overflow-y-auto border border-slate-800 rounded-lg bg-slate-950 p-1.5">
+                          <div className="text-[10px] font-bold text-slate-300 mb-1 px-1">
+                            Scan Summary (Trades, Win%, Profit & Selected TFs)
+                          </div>
+                          <table className="w-full text-[9px] font-mono">
+                            <thead>
+                              <tr className="text-slate-500 border-b border-slate-800 text-left">
+                                <th className="py-1 px-1">Strategy</th>
+                                <th className="py-1 px-1">Trd</th>
+                                <th className="py-1 px-1">Win%</th>
+                                <th className="py-1 px-1">Net$</th>
+                                <th className="py-1 px-1 text-right">Selected TFs</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {stratScanSummary.map((row) => (
+                                <tr key={row.strategyId} className="border-b border-slate-900">
+                                  <td className="py-1 px-1 font-sans text-slate-200 truncate max-w-[110px]">
+                                    {row.strategyName}
+                                  </td>
+                                  <td className="py-1 px-1 text-slate-300">{row.totalTrades}</td>
+                                  <td className="py-1 px-1 text-slate-300">{row.avgWinRate}%</td>
+                                  <td
+                                    className={`py-1 px-1 font-bold ${
+                                      row.totalNetProfit >= 0 ? "text-emerald-400" : "text-rose-400"
+                                    }`}
+                                  >
+                                    ${row.totalNetProfit}
+                                  </td>
+                                  <td className="py-1 px-1 text-right text-amber-300">
+                                    {row.passedTimeframes.length > 0 ? row.passedTimeframes.join(",") : "None"}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
                     </div>
 
                     <div className="border-t border-slate-800/80 pt-2 space-y-1.5">

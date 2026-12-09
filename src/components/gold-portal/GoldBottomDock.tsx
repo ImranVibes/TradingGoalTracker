@@ -70,8 +70,11 @@ interface GoldBottomDockProps {
     label: string;
     detail: string;
   } | null;
-  onRunBacktest: (mode: "combined" | "compare_all" | "compare_suite" | "auto_scan") => void;
-  onRunProgressiveScan?: () => void;
+  onRunBacktest: (
+    mode: "combined" | "compare_all" | "compare_suite" | "auto_scan",
+    opts?: { frequency?: "BALANCED" | "AGGRESSIVE" | "CONSERVATIVE"; minConfirmingStrategies?: number }
+  ) => void;
+  onRunProgressiveScan?: (opts?: { frequency?: "BALANCED" | "AGGRESSIVE" | "CONSERVATIVE" }) => void;
   onStopProgressiveScan?: () => void;
   onApplyAutoScan?: (scan: any) => void;
   onUseStrategiesOnly?: (strategyIds: GoldStrategyId[]) => void;
@@ -131,6 +134,9 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
   mt5Trades = [],
   mt5Forensics = null,
 }) => {
+  const [btMode, setBtMode] = useState<"combined" | "progressive_scan" | "auto_scan" | "compare_suite">("combined");
+  const [btFreq, setBtFreq] = useState<"BALANCED" | "AGGRESSIVE" | "CONSERVATIVE">("BALANCED");
+  const [btConfluence, setBtConfluence] = useState<number>(1);
   const [expandedSignalId, setExpandedSignalId] = useState<string | null>(null);
   const [signalFilter, setSignalFilter] = useState<"ALL" | "ACTIVE" | "BUY" | "SELL" | "FILTERED">("ALL");
   const [histDirFilter, setHistDirFilter] = useState<"ALL" | "BUY" | "SELL">("ALL");
@@ -1379,27 +1385,45 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
         {/* 5. BACKTESTER */}
         {dockTab === "backtest" && (
           <div className="space-y-4 text-xs">
-            <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-slate-900/70 border border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 p-3 rounded-xl bg-slate-900/70 border border-slate-800">
               <div className="flex items-center gap-2 flex-wrap">
                 <select
-                  value={btStrategy}
-                  onChange={(e) => setBtStrategy(e.target.value)}
-                  className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                  value={btMode}
+                  onChange={(e) => setBtMode(e.target.value as any)}
+                  className="bg-slate-950 border border-amber-500/40 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-amber-200"
+                  title="Choose backtest mode"
                 >
-                  <option value="SELECTED">All Enabled Strategies</option>
-                  {ALL_GOLD_STRATEGIES.map((s) => (
-                    <option key={s.id} value={s.id as GoldStrategyId}>{s.name}</option>
-                  ))}
+                  <option value="combined">Selected / Combined</option>
+                  <option value="progressive_scan">Compare All {ALL_GOLD_STRATEGIES.length} (0→100% Deep)</option>
+                  <option value="auto_scan">Multi-TF Auto-Scan (3m/5m/15m)</option>
+                  <option value="compare_suite">Bar-Depth Suite (1.5k / 3.5k / 6k)</option>
                 </select>
-                <select
-                  value={btTimeframe}
-                  onChange={(e) => setBtTimeframe(e.target.value as any)}
-                  className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
-                >
-                  {(["1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d"] as const).map((tf) => (
-                    <option key={tf} value={tf}>{tf}</option>
-                  ))}
-                </select>
+
+                {btMode === "combined" && (
+                  <select
+                    value={btStrategy}
+                    onChange={(e) => setBtStrategy(e.target.value)}
+                    className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                  >
+                    <option value="SELECTED">All Enabled Strategies</option>
+                    {ALL_GOLD_STRATEGIES.map((s) => (
+                      <option key={s.id} value={s.id as GoldStrategyId}>{s.name}</option>
+                    ))}
+                  </select>
+                )}
+
+                {btMode !== "auto_scan" && (
+                  <select
+                    value={btTimeframe}
+                    onChange={(e) => setBtTimeframe(e.target.value as any)}
+                    className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
+                  >
+                    {(["1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d"] as const).map((tf) => (
+                      <option key={tf} value={tf}>{tf}</option>
+                    ))}
+                  </select>
+                )}
+
                 <select
                   value={btCandlesLimit}
                   onChange={(e) => setBtCandlesLimit(Number(e.target.value))}
@@ -1411,35 +1435,56 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                   <option value={20000}>20,000 bars (Deep)</option>
                   <option value={35000}>35,000 bars (Multi-Year)</option>
                   <option value={50000}>50,000 bars (26y 1D / 1.4y 15m)</option>
-                  <option value={100000}>100,000 bars (Deep Scan ~3y 15m)</option>
+                  <option value={100000}>100,000 bars (~3y 15m)</option>
                   <option value={210000}>210,000 bars (Full 6y Intraday)</option>
                 </select>
-              </div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  onClick={() => onRunBacktest("combined")}
-                  disabled={btLoading || btProgress?.active}
-                  className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold text-xs transition"
+
+                <select
+                  value={btFreq}
+                  onChange={(e) => setBtFreq(e.target.value as any)}
+                  className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-sky-300"
+                  title="Signal Frequency"
                 >
-                  {btLoading ? "Running..." : "Run Backtest"}
-                </button>
-                <button
-                  onClick={() => onRunBacktest("compare_all")}
-                  disabled={btLoading || btProgress?.active}
-                  className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 font-semibold text-xs transition"
-                >
-                  Compare All {ALL_GOLD_STRATEGIES.length}
-                </button>
-                {onRunProgressiveScan && (
-                  <button
-                    onClick={onRunProgressiveScan}
-                    disabled={btLoading || btProgress?.active}
-                    className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-bold text-xs transition"
-                    title="Safely loads full chart in chunks (0-100%) and tests all 34 strategies one-by-one without timeouts"
+                  <option value="BALANCED">Balanced</option>
+                  <option value="AGGRESSIVE">Aggressive</option>
+                  <option value="CONSERVATIVE">Conservative</option>
+                </select>
+
+                {btMode === "combined" && (
+                  <select
+                    value={btConfluence}
+                    onChange={(e) => setBtConfluence(Number(e.target.value))}
+                    className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-emerald-300"
+                    title="Min Confirming Strategies"
                   >
-                    {btProgress?.active ? `${btProgress.pct}% Scanning...` : `Deep Scan (0→100%)`}
-                  </button>
+                    <option value={1}>1x Confirm</option>
+                    <option value={2}>2x Confluence</option>
+                    <option value={3}>3x Strict</option>
+                  </select>
                 )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => {
+                    if (btMode === "progressive_scan" && onRunProgressiveScan) {
+                      onRunProgressiveScan({ frequency: btFreq });
+                    } else {
+                      onRunBacktest(btMode === "progressive_scan" ? "compare_all" : btMode, {
+                        frequency: btFreq,
+                        minConfirmingStrategies: btConfluence,
+                      });
+                    }
+                  }}
+                  disabled={btLoading || btProgress?.active}
+                  className="px-4 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold text-xs transition"
+                >
+                  {btProgress?.active
+                    ? `${btProgress.pct}% Scanning...`
+                    : btLoading
+                    ? "Running..."
+                    : "Run Backtest"}
+                </button>
                 {btProgress?.active && onStopProgressiveScan && (
                   <button
                     onClick={onStopProgressiveScan}
@@ -1448,22 +1493,6 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                     Stop
                   </button>
                 )}
-                <button
-                  onClick={() => onRunBacktest("compare_suite")}
-                  disabled={btLoading || btProgress?.active}
-                  className="px-3.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 font-semibold text-xs transition"
-                  title="Test all strategies across 1.5k, 3.5k, and 6k bars in one click"
-                >
-                  {btLoading ? "Running..." : "1-Click Suite"}
-                </button>
-                <button
-                  onClick={() => onRunBacktest("auto_scan")}
-                  disabled={btLoading || btProgress?.active}
-                  className="px-3.5 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-500/40 text-indigo-200 font-bold text-xs transition"
-                  title="Scan all 34 strategies across 3m, 5m, 15m using recency-weighted scoring"
-                >
-                  {btLoading ? "Scanning..." : "Auto-Scan (3m/5m/15m)"}
-                </button>
               </div>
             </div>
 

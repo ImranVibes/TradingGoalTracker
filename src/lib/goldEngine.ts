@@ -2010,11 +2010,61 @@ export function analyzeGoldSignals(params: {
       requirement: `>= 1 enabled strategy >= ${minConfidence}% confidence`,
       explanation: "Requires a specific entry pattern (Sweep+FVG, OTE, Pullback, Cross, or Divergence).",
     },
+    {
+      id: "ema_fast_cross",
+      name: "EMA 9 / EMA 21 Momentum",
+      category: "Trend",
+      passedBuy: ema9 >= ema21,
+      passedSell: ema9 <= ema21,
+      currentValue: `EMA9 $${ema9.toFixed(1)} vs EMA21 $${ema21.toFixed(1)}`,
+      requirement: "EMA9 >= EMA21 for BUY | EMA9 <= EMA21 for SELL",
+      explanation: "Short-term momentum alignment confirms immediate trend direction.",
+    },
+    {
+      id: "ema_mid_structure",
+      name: "EMA 50 / EMA 200 Golden Structure",
+      category: "Trend",
+      passedBuy: ema50 >= ema200 || evalPrice >= ema50,
+      passedSell: ema50 <= ema200 || evalPrice <= ema50,
+      currentValue: `EMA50 $${ema50.toFixed(1)} vs EMA200 $${ema200.toFixed(1)}`,
+      requirement: "Price/EMA50 aligned with institutional EMA200",
+      explanation: "Medium-term institutional trend confirmation.",
+    },
+    {
+      id: "vwap_bias",
+      name: "Session VWAP Fair Value",
+      category: "Orderflow",
+      passedBuy: evalPrice >= vwap,
+      passedSell: evalPrice <= vwap,
+      currentValue: `$${evalPrice.toFixed(1)} vs VWAP $${vwap.toFixed(1)}`,
+      requirement: "Above VWAP for BUY | Below VWAP for SELL",
+      explanation: "Volume-Weighted Average Price shows whether buyers or sellers control the session.",
+    },
+    {
+      id: "macd_impulse",
+      name: "MACD Histogram Impulse",
+      category: "Momentum",
+      passedBuy: macdHist >= 0 && macdHist >= macdHistPrev,
+      passedSell: macdHist <= 0 && macdHist <= macdHistPrev,
+      currentValue: `Hist ${macdHist.toFixed(2)} (prev ${macdHistPrev.toFixed(2)})`,
+      requirement: "Expanding positive histogram for BUY | negative for SELL",
+      explanation: "Confirms momentum acceleration rather than fading into exhaustion.",
+    },
+    {
+      id: "bb_room",
+      name: "Bollinger Band Room (No Overextension)",
+      category: "Regime",
+      passedBuy: evalPrice <= bb.upper + atr * 0.25,
+      passedSell: evalPrice >= bb.lower - atr * 0.25,
+      currentValue: `BB $${bb.lower.toFixed(1)}–$${bb.upper.toFixed(1)}`,
+      requirement: "Not stretched beyond outer 2σ Bollinger Band",
+      explanation: "Prevents chasing vertical spikes far outside normal volatility.",
+    },
   ];
 
   let buyPassed = checks.filter((c) => c.passedBuy).length;
   let sellPassed = checks.filter((c) => c.passedSell).length;
-  const requiredCount = config.frequency === "AGGRESSIVE" ? 4 : config.frequency === "BALANCED" ? 5 : 6;
+  const requiredCount = config.frequency === "AGGRESSIVE" ? 7 : config.frequency === "BALANCED" ? 8 : 10;
 
   // Execution gate: require confluence count, and guard against weak entries on the wrong side of HTF S/R.
   // High-conviction signals (>= 78%) or multi-strategy confluence (>= 2) are allowed to break through S/R.
