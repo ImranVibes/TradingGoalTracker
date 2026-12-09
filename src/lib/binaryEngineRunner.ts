@@ -243,6 +243,7 @@ export interface BinaryEngineState {
   radarOpportunities: RadarOpportunity[];
   lastCandlesByKey: Record<string, DerivCandle[]>;
   activityLog: BinaryActivityLogEntry[];
+  logsClearedAt?: number;
 }
 
 const ALL_STRAT_IDS: BinaryStrategyId[] = ALL_BINARY_STRATEGIES.map((s) => s.id);
@@ -528,12 +529,14 @@ export async function saveBinaryEngineState(
           return out;
         };
 
+        const effectiveClearedAt = Math.max(state.logsClearedAt || 0, stored.logsClearedAt || 0);
         const merged = {
           ...stored,
           ...state,
-          activityLog: unionById(state.activityLog, stored.activityLog, 120).sort(
-            (a, b) => b.timestamp - a.timestamp
-          ),
+          logsClearedAt: effectiveClearedAt,
+          activityLog: unionById(state.activityLog, stored.activityLog, 120)
+            .filter((entry) => entry.timestamp > effectiveClearedAt)
+            .sort((a, b) => b.timestamp - a.timestamp),
           derivDemoClosedTrades: unionById(
             state.derivDemoClosedTrades,
             stored.derivDemoClosedTrades,

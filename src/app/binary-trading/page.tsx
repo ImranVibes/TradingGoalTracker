@@ -1910,14 +1910,20 @@ export default function BinaryTradingPage() {
                   </h3>
                   <button
                     type="button"
-                    onClick={() =>
-                      fetch("/api/binary/trade", {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ action: "clear_logs" }),
-                      }).then(() => fetchStatus(true))
-                    }
-                    className="text-[11px] text-slate-500 transition-colors hover:text-white"
+                    onClick={async () => {
+                      setActivityLog([]);
+                      try {
+                        const res = await fetch("/api/binary/trade", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ action: "clear_logs" }),
+                        });
+                        if (!res.ok) showToast("error", "Failed to clear decision feed");
+                      } catch {
+                        showToast("error", "Failed to clear decision feed");
+                      }
+                    }}
+                    className="text-[11px] text-slate-500 transition-colors hover:text-white cursor-pointer"
                   >
                     Clear
                   </button>

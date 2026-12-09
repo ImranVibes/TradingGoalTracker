@@ -52,10 +52,10 @@ export async function POST(req: NextRequest) {
     }
 
     if (data.action === "clear_logs") {
-      await waitForBinaryCycleIdle();
       const state = await getBinaryEngineState();
       state.activityLog = [];
-      await saveBinaryEngineState(state);
+      state.logsClearedAt = Date.now();
+      await saveBinaryEngineState(state, { replace: true });
       return NextResponse.json({ success: true });
     }
 
