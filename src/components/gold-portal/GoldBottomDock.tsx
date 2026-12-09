@@ -59,6 +59,10 @@ interface GoldBottomDockProps {
   btComparisons: any[];
   btSuite: any[];
   btAutoScan?: any;
+  savedReports?: any[];
+  activeReportId?: string | null;
+  onSelectSavedReport?: (report: any) => void;
+  onDeleteSavedReport?: (id: string) => void;
   btProgress?: {
     active: boolean;
     phase: "candles" | "strategies" | "done";
@@ -109,6 +113,10 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
   btComparisons,
   btSuite,
   btAutoScan,
+  savedReports = [],
+  activeReportId = null,
+  onSelectSavedReport,
+  onDeleteSavedReport,
   btProgress,
   onRunBacktest,
   onRunProgressiveScan,
@@ -1458,6 +1466,50 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                 </button>
               </div>
             </div>
+
+            {savedReports.length > 0 && (
+              <div className="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-1.5">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-semibold text-slate-300">
+                    Saved Backtest Reports ({savedReports.length}) — persists across refreshes
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {savedReports.map((rep: any) => {
+                    const isSelected = activeReportId === rep.id;
+                    return (
+                      <div
+                        key={rep.id}
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-mono transition ${
+                          isSelected
+                            ? "bg-amber-500/20 border-amber-500/50 text-amber-200"
+                            : "bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onSelectSavedReport?.(rep)}
+                          className="text-left"
+                          title={`${rep.fromDate || ""} → ${rep.toDate || ""} (${rep.dataSource || "Gold"})`}
+                        >
+                          {rep.label}
+                        </button>
+                        {onDeleteSavedReport && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteSavedReport(rep.id)}
+                            className="text-slate-500 hover:text-rose-400 ml-1"
+                            title="Delete saved report"
+                          >
+                            ✕
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {btProgress && (btProgress.active || btProgress.phase === "done") && (
               <div className="p-3 rounded-xl bg-slate-900/90 border border-emerald-500/35 space-y-2">

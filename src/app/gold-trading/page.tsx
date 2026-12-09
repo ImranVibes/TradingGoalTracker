@@ -115,6 +115,8 @@ export default function GoldTradingPortalPage() {
   const [btComparisons, setBtComparisons] = useState<any[]>([]);
   const [btSuite, setBtSuite] = useState<any[]>([]);
   const [btAutoScan, setBtAutoScan] = useState<any>(null);
+  const [savedReports, setSavedReports] = useState<any[]>([]);
+  const [activeReportId, setActiveReportId] = useState<string | null>(null);
   const [btProgress, setBtProgress] = useState<{
     active: boolean;
     phase: "candles" | "strategies" | "done";
@@ -540,6 +542,59 @@ export default function GoldTradingPortalPage() {
     return () => clearInterval(id);
   }, [fetchFullNews]);
 
+  const applySavedReport = useCallback((rep: any) => {
+    if (!rep) return;
+    setActiveReportId(rep.id || null);
+    if (rep.mode === "auto_scan" && rep.autoScan) {
+      setBtAutoScan(rep.autoScan);
+      setBtSuite([]);
+      setBtComparisons([]);
+      setBtResult(null);
+    } else if (rep.mode === "compare_suite" && rep.suite) {
+      setBtSuite(rep.suite);
+      setBtComparisons([]);
+      setBtResult(null);
+      setBtAutoScan(null);
+    } else if ((rep.mode === "compare_all" || rep.mode === "progressive_scan") && rep.comparisons) {
+      setBtComparisons(rep.comparisons);
+      setBtSuite([]);
+      setBtResult(null);
+      setBtAutoScan(null);
+    } else if (rep.result) {
+      setBtResult(rep.result);
+      setBtComparisons([]);
+      setBtSuite([]);
+      setBtAutoScan(null);
+    }
+  }, []);
+
+  const persistBacktestReport = useCallback(async (payload: {
+    mode: "combined" | "compare_all" | "compare_suite" | "auto_scan" | "progressive_scan";
+    timeframe: string;
+    candleCount: number;
+    fromDate: string;
+    toDate: string;
+    dataSource?: string;
+    label: string;
+    result?: any;
+    comparisons?: any[];
+    suite?: any[];
+    autoScan?: any;
+  }) => {
+    try {
+      const r = await fetch("/api/gold-portal/backtest-reports", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "save", ...payload }),
+      });
+      const d = await r.json();
+      if (d?.success && Array.isArray(d.reports)) {
+        setSavedReports(d.reports);
+        if (d.saved?.id) setActiveReportId(d.saved.id);
+      }
+    } catch {}
+  }, []);
+
   useEffect(() => {
     fetch("/api/gold-portal/presets", { cache: "no-store" })
       .then((r) => r.json())
@@ -547,7 +602,16 @@ export default function GoldTradingPortalPage() {
         if (d?.success && Array.isArray(d.presets)) setPresets(d.presets);
       })
       .catch(() => {});
-  }, []);
+    fetch("/api/gold-portal/backtest-reports", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d?.success && Array.isArray(d.reports) && d.reports.length > 0) {
+          setSavedReports(d.reports);
+          applySavedReport(d.reports[0]);
+        }
+      })
+      .catch(() => {});
+  }, [applySavedReport]);
 
   const runBacktest = async (mode: "combined" | "compare_all" | "compare_suite" | "auto_scan") => {
     setBtLoading(true);
@@ -582,21 +646,66 @@ export default function GoldTradingPortalPage() {
         setBtSuite([]);
         setBtComparisons([]);
         setBtResult(null);
+        const firstTf = data.tfResults?.[0];
+        void persistBacktestReport({
+          mode: "auto_scan",
+          timeframe: (data.scannedTimeframes || ["3m", "5m", "15m"]).join("/"),
+          candleCount: firstTf?.candleCount || 0,
+          fromDate: firstTf?.fromDate || "",
+          toDate: firstTf?.toDate || "",
+          dataSource: firstTf?.source,
+          label: `Auto-Scan (${(data.scannedTimeframes || []).join("/")}) • ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`,
+          autoScan: data,
+        });
       } else if (mode === "compare_suite") {
         setBtSuite(data.suite || []);
         setBtComparisons([]);
         setBtResult(null);
         setBtAutoScan(null);
+        const lastBlock = (data.suite || [])[(data.suite || []).length - 1];
+        void persistBacktestReport({
+          mode: "compare_suite",
+          timeframe: btTimeframe,
+          candleCount: lastBlock?.barCount || 0,
+          fromDate: lastBlock?.fromDate || "",
+          toDate: lastBlock?.toDate || "",
+          dataSource: data.dataSource,
+          label: `${btTimeframe} Suite (${(lastBlock?.barCount || 0).toLocaleString()} bars)`,
+          suite: data.suite || [],
+        });
       } else if (mode === "compare_all") {
         setBtComparisons(data.comparisons || []);
         setBtSuite([]);
         setBtResult(null);
         setBtAutoScan(null);
+        void persistBacktestReport({
+          mode: "compare_all",
+          timeframe: btTimeframe,
+          candleCount: data.candleCount || 0,
+          fromDate: data.fromDate || "",
+          toDate: data.toDate || "",
+          dataSource: data.dataSource,
+          label: `${btTimeframe} Compare 34 (${Number(data.candleCount || 0).toLocaleString()} bars)`,
+          comparisons: data.comparisons || [],
+        });
       } else {
-        setBtResult(data.result || (data.overall ? data : null));
+        const resObj = data.result || (data.overall ? data : null);
+        setBtResult(resObj);
         setBtComparisons([]);
         setBtSuite([]);
         setBtAutoScan(null);
+        if (resObj) {
+          void persistBacktestReport({
+            mode: "combined",
+            timeframe: btTimeframe,
+            candleCount: resObj.candleCount || 0,
+            fromDate: resObj.fromDate || "",
+            toDate: resObj.toDate || "",
+            dataSource: data.dataSource,
+            label: `${btTimeframe} ${btStrategy === "SELECTED" ? "Combined" : btStrategy} (${Number(resObj.candleCount || 0).toLocaleString()} bars)`,
+            result: resObj,
+          });
+        }
       }
     } finally {
       setBtLoading(false);
@@ -718,7 +827,18 @@ export default function GoldTradingPortalPage() {
         label: `Deep Scan Complete (${ALL_GOLD_STRATEGIES.length}/${ALL_GOLD_STRATEGIES.length})`,
         detail: `Tested ${totalBars.toLocaleString()} ${btTimeframe} bars (${fromDate} → ${toDate}) • ${sourceLabel}`,
       });
-      showToast("ok", `Deep Scan finished on ${totalBars.toLocaleString()} ${btTimeframe} bars!`);
+      const sortedCollected = [...collected].sort((a, b) => b.recencyScore - a.recencyScore);
+      void persistBacktestReport({
+        mode: "progressive_scan",
+        timeframe: btTimeframe,
+        candleCount: totalBars,
+        fromDate,
+        toDate,
+        dataSource: sourceLabel,
+        label: `${btTimeframe} Deep Scan (${totalBars.toLocaleString()} bars)`,
+        comparisons: sortedCollected,
+      });
+      showToast("ok", `Deep Scan finished & saved (${totalBars.toLocaleString()} ${btTimeframe} bars)!`);
     } catch (err: any) {
       setBtProgress(null);
       showToast("err", err?.message || "Deep scan failed");
@@ -1798,6 +1918,21 @@ export default function GoldTradingPortalPage() {
             btComparisons={btComparisons}
             btSuite={btSuite}
             btAutoScan={btAutoScan}
+            savedReports={savedReports}
+            activeReportId={activeReportId}
+            onSelectSavedReport={applySavedReport}
+            onDeleteSavedReport={async (id) => {
+              const r = await fetch("/api/gold-portal/backtest-reports", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ action: "delete", id }),
+              });
+              const d = await r.json();
+              if (d?.success && Array.isArray(d.reports)) {
+                setSavedReports(d.reports);
+                if (activeReportId === id) setActiveReportId(null);
+              }
+            }}
             btProgress={btProgress}
             onRunBacktest={runBacktest}
             onRunProgressiveScan={runProgressiveDeepBacktest}
