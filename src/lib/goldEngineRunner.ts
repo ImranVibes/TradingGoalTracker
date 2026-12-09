@@ -56,6 +56,14 @@ import {
   Mt5GoldSnapshot,
   placeMt5GoldMarketOrder,
 } from "@/lib/goldMt5";
+import {
+  amendExnessGoldSLTP,
+  closeExnessGoldPosition,
+  getExnessGoldSnapshot,
+  getExnessGoldTrades,
+  getGoldExnessConfig,
+  placeExnessGoldMarketOrder,
+} from "@/lib/goldExness";
 import { fetchGoldFeed, getLastGoldFeedMeta } from "@/lib/goldFeed";
 import { reconcileBrokerPositions } from "@/lib/goldReconcile";
 import { evaluateGoldGuards, currentSessionBucket, DEFAULT_GOLD_GUARDS } from "@/lib/goldGuards";
@@ -201,12 +209,26 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
     const accessToken = await getValidAccessToken();
     const active = await getActiveSelection();
     const binanceCfg = await getGoldBinanceConfig();
+    const exnessCfg = await getGoldExnessConfig();
     const mt5Cfg = await getGoldMt5Config();
 
     let snapshot = null;
     let binanceSnap: BinanceGoldSnapshot | null = null;
+    let exnessSnap: Mt5GoldSnapshot | null = null;
     let mt5Snap: Mt5GoldSnapshot | null = null;
     let candles: GoldCandle[] = [];
+
+    if (exnessCfg?.enabled && exnessCfg.apiKey && exnessCfg.accountId) {
+      try {
+        exnessSnap = await getExnessGoldSnapshot(exnessCfg);
+      } catch (err: any) {
+        void notifyGoldError({
+          accountMode: exnessCfg.isDemo ? `${exnessCfg.label} (Exness Demo)` : exnessCfg.label,
+          action: "Account Sync (Exness API)",
+          error: err?.message || "Failed to fetch Exness snapshot",
+        });
+      }
+    }
 
     if (mt5Cfg?.enabled && mt5Cfg.login && mt5Cfg.server) {
       try {
@@ -223,9 +245,11 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       }
     }
 
+    const activeBrokerSnap = exnessSnap || mt5Snap;
+
     // Broker is the source of truth: adopt orphans, drop ghosts after a bridge/terminal restart.
-    if (mt5Snap) {
-      const brokerPositions = (mt5Snap.positions || []).map((p: any) => ({
+    if (activeBrokerSnap) {
+      const brokerPositions = (activeBrokerSnap.positions || []).map((p: any) => ({
         positionId: p.positionId,
         symbol: String(p.symbol || ""),
         side: String(p.side || ""),
@@ -260,7 +284,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       }
     }
 
-    if (!mt5Snap && binanceCfg?.enabled && binanceCfg.apiKey) {
+    if (!activeBrokerSnap && binanceCfg?.enabled && binanceCfg.apiKey) {
       try {
         binanceSnap = await getBinanceGoldSnapshot(binanceCfg);
       } catch (err: any) {
@@ -302,7 +326,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       candles = fallbackCandles;
     }
 
-    const brokerPrice = mt5Snap?.spot?.mid || binanceSnap?.spot?.mid || snapshot?.spot?.mid;
+    const brokerPrice = activeBrokerSnap?.spot?.mid || binanceSnap?.spot?.mid || snapshot?.spot?.mid;
     if (!brokerPrice && candles.length === 0) {
       // Never tick demo SL/TP or auto-trade on a synthetic fallback price.
       console.warn("[GoldWorker] No gold price source available this cycle — skipping analysis and demo tick");
@@ -319,14 +343,16 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
     }
 
     const livePrice = brokerPrice || candles[candles.length - 1]?.close || 2650;
-    const isMt5Live = Boolean(mt5Cfg?.enabled && mt5Snap);
-    const isBinanceLive = !isMt5Live && Boolean(binanceCfg?.enabled && binanceSnap);
-    const isCTraderLive = !isMt5Live && !isBinanceLive && Boolean(accessToken && active && snapshot);
+    const isExnessLive = Boolean(exnessCfg?.enabled && exnessSnap);
+    const isMt5Live = !isExnessLive && Boolean(mt5Cfg?.enabled && mt5Snap);
+    const isSpotBrokerLive = isExnessLive || isMt5Live;
+    const isBinanceLive = !isSpotBrokerLive && Boolean(binanceCfg?.enabled && binanceSnap);
+    const isCTraderLive = !isSpotBrokerLive && !isBinanceLive && Boolean(accessToken && active && snapshot);
 
     // Always process Local Demo ticks (SL / TP1 / TP2 / TP3 / Break-Even / Trailing)
     const demoPreMetrics = computeDemoAccountMetrics(localDemo, livePrice);
-    const equity = isMt5Live
-      ? mt5Snap!.equity
+    const equity = isSpotBrokerLive
+      ? activeBrokerSnap!.equity
       : isBinanceLive
       ? binanceSnap!.equity
       : isCTraderLive
@@ -464,14 +490,14 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         (session === "LONDON" && config.allowLondonSession) ||
         ((session === "NEW_YORK" || session === "NY_OVERLAP") && config.allowNySession);
 
-      // Track live MT5, Binance & cTrader position closes & MFE/MAE (for Forensics, Wicked-Out Re-Entry & Rolling Auto-Throttle)
-      if (isMt5Live || isBinanceLive || isCTraderLive) {
+      // Track live Exness/MT5, Binance & cTrader position closes & MFE/MAE (for Forensics, Wicked-Out Re-Entry & Rolling Auto-Throttle)
+      if (isSpotBrokerLive || isBinanceLive || isCTraderLive) {
         const prevLiveList = state.lastLivePositions || [];
         const journal = state.liveTradeJournal || [];
         const curLiveList =
-          isMt5Live && mt5Snap
-            ? mt5Snap.positions.map((p) => {
-                const id = `mt5_${p.positionId}`;
+          isSpotBrokerLive && activeBrokerSnap
+            ? activeBrokerSnap.positions.map((p) => {
+                const id = `${isExnessLive ? "exn" : "mt5"}_${p.positionId}`;
                 const prev = prevLiveList.find((x) => x.id === id);
                 const jEntry = journal.find(
                   (j) => j.side === p.side && Math.abs(j.entryPrice - p.entryPrice) <= 3.5 && now - j.entryTime < 24 * 3600_000
@@ -808,9 +834,10 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         }
       }
 
-      // MT5 Position Management: Break-Even, Progressive Trailing Stop & Opposite-Flow Early Exit
-      if (isMt5Live && mt5Snap && mt5Cfg) {
-        for (const pos of mt5Snap.positions) {
+      // Exness / MT5 Position Management: Break-Even, Progressive Trailing Stop & Opposite-Flow Early Exit
+      if (isSpotBrokerLive && activeBrokerSnap) {
+        const brokerTag = isExnessLive ? "Exness" : "MT5";
+        for (const pos of activeBrokerSnap.positions) {
           if (!pos.stopLoss || !livePrice) continue;
           const jEntry = (state.liveTradeJournal || []).find(
             (j) => j.side === pos.side && Math.abs(j.entryPrice - pos.entryPrice) <= 3.5 && now - j.entryTime < 24 * 3600_000
@@ -825,12 +852,16 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
             const early = detectOppositeFlowEarlyExit({ side: pos.side, candles, unrealizedR: curR });
             if (early.shouldExit) {
               try {
-                await closeMt5GoldPosition(mt5Cfg, pos.positionId, 100);
+                if (isExnessLive && exnessCfg) {
+                  await closeExnessGoldPosition(exnessCfg, pos.positionId, 100);
+                } else if (mt5Cfg) {
+                  await closeMt5GoldPosition(mt5Cfg, pos.positionId, 100);
+                }
                 state.auditLog.unshift({
-                  id: `mt5oe_${pos.positionId}_${now}`,
+                  id: `oe_${pos.positionId}_${now}`,
                   timestamp: now,
                   type: "SLTP_MANAGE",
-                  message: `[MT5] ${early.reason} (#${pos.positionId})`,
+                  message: `[${brokerTag}] ${early.reason} (#${pos.positionId})`,
                 });
                 continue;
               } catch {}
@@ -856,12 +887,16 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
 
           if (nextSl !== undefined) {
             try {
-              await amendMt5GoldSLTP(mt5Cfg, pos.positionId, nextSl, pos.takeProfit);
+              if (isExnessLive && exnessCfg) {
+                await amendExnessGoldSLTP(exnessCfg, pos.positionId, nextSl, pos.takeProfit);
+              } else if (mt5Cfg) {
+                await amendMt5GoldSLTP(mt5Cfg, pos.positionId, nextSl, pos.takeProfit);
+              }
               state.auditLog.unshift({
-                id: `mt5sl_${pos.positionId}_${now}`,
+                id: `sl_${pos.positionId}_${now}`,
                 timestamp: now,
                 type: "SLTP_MANAGE",
-                message: `[MT5] Moved SL -> $${nextSl} (#${pos.positionId}, ${curR.toFixed(2)}R)`,
+                message: `[${brokerTag}] Moved SL -> $${nextSl} (#${pos.positionId}, ${curR.toFixed(2)}R)`,
               });
             } catch {}
           }
@@ -915,15 +950,15 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       }
       if (topSignal && topSignal.id !== state.lastSignalId) {
         const cooldownMs = config.cooldownMinutes * 60 * 1000;
-        const spread = isMt5Live
-          ? mt5Snap?.spot?.spread ?? 0.25
+        const spread = isSpotBrokerLive
+          ? activeBrokerSnap?.spot?.spread ?? 0.25
           : isBinanceLive
           ? binanceSnap?.spot?.spread ?? 0.25
           : isCTraderLive
           ? snapshot?.spot?.spread ?? 0.3
           : localDemo.settings.spreadUsd;
-        const openCount = isMt5Live
-          ? mt5Snap!.positions.length
+        const openCount = isSpotBrokerLive
+          ? activeBrokerSnap!.positions.length
           : isBinanceLive
           ? binanceSnap!.positions.length
           : isCTraderLive
@@ -973,8 +1008,8 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         ) {
           blockReason = `Binance spread ($${binanceSnap.spot.spread.toFixed(2)}) > max ($${config.maxSpreadUsd.toFixed(2)})`;
         } else {
-          const openList = isMt5Live && mt5Snap
-            ? mt5Snap.positions
+          const openList = isSpotBrokerLive && activeBrokerSnap
+            ? activeBrokerSnap.positions
             : isBinanceLive && binanceSnap
             ? binanceSnap.positions
             : isCTraderLive && snapshot
@@ -994,25 +1029,31 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
           }
         }
 
-        if (!blockReason && isMt5Live && mt5Snap && mt5Cfg) {
-          const marginUsagePct = mt5Snap.equity > 0 ? (mt5Snap.marginUsed / mt5Snap.equity) * 100 : 0;
-          if ((mt5Cfg.maxMarginUsagePct ?? 35) > 0 && marginUsagePct >= (mt5Cfg.maxMarginUsagePct ?? 35)) {
-            blockReason = `MT5 Margin usage (${marginUsagePct.toFixed(1)}%) >= cap (${mt5Cfg.maxMarginUsagePct ?? 35}%)`;
+        if (!blockReason && isSpotBrokerLive && activeBrokerSnap) {
+          const activeCap = isExnessLive ? exnessCfg?.maxMarginUsagePct ?? 35 : mt5Cfg?.maxMarginUsagePct ?? 35;
+          const brokerTag = isExnessLive ? "Exness" : "MT5";
+          const marginUsagePct = activeBrokerSnap.equity > 0 ? (activeBrokerSnap.marginUsed / activeBrokerSnap.equity) * 100 : 0;
+          if (activeCap > 0 && marginUsagePct >= activeCap) {
+            blockReason = `${brokerTag} Margin usage (${marginUsagePct.toFixed(1)}%) >= cap (${activeCap}%)`;
           } else {
-            // Realised P&L and the loss streak come from the broker's own deals: the floating P&L
-            // alone said "fine" on the morning after a losing day.
-            const liveDeals = (await getMt5GoldTrades(mt5Cfg, 2)) as unknown as Mt5Deal[];
-            const liveDailyPnl = realizedPnlSince(liveDeals, Date.now() - 24 * 60 * 60 * 1000) + mt5Snap.unrealizedPnl;
+            const liveDeals = (
+              isExnessLive && exnessCfg
+                ? await getExnessGoldTrades(exnessCfg, 2)
+                : mt5Cfg
+                ? await getMt5GoldTrades(mt5Cfg, 2)
+                : []
+            ) as unknown as Mt5Deal[];
+            const liveDailyPnl = realizedPnlSince(liveDeals, Date.now() - 24 * 60 * 60 * 1000) + activeBrokerSnap.unrealizedPnl;
             const cb = evaluateLiveCircuitBreaker({
-              equity: mt5Snap.equity,
-              balance: mt5Snap.balance,
+              equity: activeBrokerSnap.equity,
+              balance: activeBrokerSnap.balance,
               dailyPnl: liveDailyPnl,
               consecutiveLosses: consecutiveLosses(liveDeals),
               maxDailyLossPct: config.maxDailyLossPct,
               maxDrawdownPct: localDemo.settings.maxDrawdownPct,
               maxConsecutiveLosses: localDemo.settings.maxConsecutiveLosses,
             });
-            if (cb.blocked) blockReason = cb.reason || "MT5 circuit breaker triggered";
+            if (cb.blocked) blockReason = cb.reason || `${brokerTag} circuit breaker triggered`;
           }
         } else if (!blockReason && isBinanceLive && binanceSnap && binanceCfg) {
           if (
@@ -1043,7 +1084,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
             maxDrawdownPct: localDemo.settings.maxDrawdownPct,
           });
           if (cb.blocked) blockReason = cb.reason || "cTrader circuit breaker triggered";
-        } else if (!blockReason && !isMt5Live && !isCTraderLive && !isBinanceLive) {
+        } else if (!blockReason && !isSpotBrokerLive && !isCTraderLive && !isBinanceLive) {
           if (demoPreMetrics.dailyPnl <= -(localDemo.balance * (config.maxDailyLossPct / 100))) {
             blockReason = `Daily loss limit (${config.maxDailyLossPct}%) reached`;
           } else if (demoPreMetrics.drawdownPct >= localDemo.settings.maxDrawdownPct) {
@@ -1062,7 +1103,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
                 strategyLabel: topSignal.strategyLabel,
                 strategyId: topSignal.strategy,
                 closedTrades:
-                  isMt5Live || isBinanceLive || isCTraderLive ? state.liveStrategyTrades || [] : localDemo.closedTrades,
+                  isSpotBrokerLive || isBinanceLive || isCTraderLive ? state.liveStrategyTrades || [] : localDemo.closedTrades,
               })
             : { sizeMultiplier: 1.0, paused: false, recentWinRate: 50, sampleCount: 0, statusLabel: "Off" };
 
@@ -1118,7 +1159,12 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
             type: "RISK_GUARD",
             message: `Blocked ${topSignal.side} (${topSignal.strategyLabel}): ${blockReason}`,
           });
-        } else if (isMt5Live && mt5Cfg && mt5Snap) {
+        } else if (isSpotBrokerLive && activeBrokerSnap) {
+          const activeLabel = isExnessLive ? exnessCfg?.label || "Exness" : mt5Cfg?.label || "MT5";
+          const activeIsDemo = isExnessLive ? Boolean(exnessCfg?.isDemo) : Boolean(mt5Cfg?.isDemo);
+          const brokerModeTag = isExnessLive
+            ? activeIsDemo ? `${activeLabel} (Exness Demo)` : `${activeLabel} (Exness LIVE)`
+            : activeIsDemo ? `${activeLabel} (MT5 Demo)` : `${activeLabel} (MT5 LIVE)`;
           try {
             const dynMult =
               (config.dynamicSizingEnabled === false
@@ -1139,20 +1185,33 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
             }
             let execRes: Awaited<ReturnType<typeof placeMt5GoldMarketOrder>>;
             try {
-              execRes = await placeMt5GoldMarketOrder(mt5Cfg, {
-                side: topSignal.side,
-                lots: mt5Lots,
-                stopLossPrice: topSignal.stopLoss,
-                takeProfitPrice: topSignal.tp2,
-                cid,
-                comment: `Auto:${topSignal.strategy}`,
-              });
+              execRes =
+                isExnessLive && exnessCfg
+                  ? await placeExnessGoldMarketOrder(exnessCfg, {
+                      side: topSignal.side,
+                      lots: mt5Lots,
+                      stopLossPrice: topSignal.stopLoss,
+                      takeProfitPrice: topSignal.tp2,
+                      cid,
+                      comment: `Auto:${topSignal.strategy}`,
+                    })
+                  : await placeMt5GoldMarketOrder(mt5Cfg!, {
+                      side: topSignal.side,
+                      lots: mt5Lots,
+                      stopLossPrice: topSignal.stopLoss,
+                      takeProfitPrice: topSignal.tp2,
+                      cid,
+                      comment: `Auto:${topSignal.strategy}`,
+                    });
             } finally {
               await releaseGoldLock(lockOwner);
             }
             // The fill must be selectable again at the broker before it is called executed.
             if (execRes.confirmed === false) {
-              const recheck = await getMt5GoldSnapshot(mt5Cfg).catch(() => null);
+              const recheck =
+                isExnessLive && exnessCfg
+                  ? await getExnessGoldSnapshot(exnessCfg).catch(() => null)
+                  : await getMt5GoldSnapshot(mt5Cfg!).catch(() => null);
               const found = (recheck?.positions || []).find(
                 (p) => Number(p.positionId) === Number(execRes.ticket)
               );
@@ -1193,7 +1252,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
             });
             const liveJournal = state.liveTradeJournal || [];
             liveJournal.unshift({
-              id: `mt5j_${now}`,
+              id: `${isExnessLive ? "exnj" : "mt5j"}_${now}`,
               side: topSignal.side,
               entryTime: now,
               entryPrice: execRes.price || livePrice,
@@ -1209,7 +1268,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
               maeR: 0,
             });
             state.liveTradeJournal = liveJournal.slice(0, 100);
-            autoActionMsg = `Auto-executed (${mt5Cfg.label}) ${topSignal.side} ${execRes.lots} lots @ $${execRes.price || livePrice}`;
+            autoActionMsg = `Auto-executed (${activeLabel}) ${topSignal.side} ${execRes.lots} lots @ $${execRes.price || livePrice}`;
             state.auditLog.unshift({
               id: `mord_${now}`,
               timestamp: now,
@@ -1217,7 +1276,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
               message: `${autoActionMsg} (${topSignal.strategyLabel}, ${topSignal.confidence}%)`,
             });
             void notifyGoldTradeOpened({
-              accountMode: mt5Cfg.isDemo ? `${mt5Cfg.label} (MT5 Demo)` : `${mt5Cfg.label} (MT5 LIVE)`,
+              accountMode: brokerModeTag,
               side: topSignal.side,
               lots: execRes.lots,
               entryPrice: execRes.price || livePrice,
@@ -1226,8 +1285,8 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
               tp1: topSignal.tp1,
               tp3: topSignal.tp3,
               strategy: topSignal.strategyLabel,
-              balance: mt5Snap.balance,
-              equity: mt5Snap.equity,
+              balance: activeBrokerSnap.balance,
+              equity: activeBrokerSnap.equity,
               riskUsd: Number((execRes.lots * topSignal.slDistance * 100).toFixed(2)),
               riskPct: config.riskPerTradePct,
             });
@@ -1237,13 +1296,13 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
               id: `merr_${now}`,
               timestamp: now,
               type: "RISK_GUARD",
-              message: `MT5 auto-order failed: ${errMsg}`,
+              message: `${isExnessLive ? "Exness" : "MT5"} auto-order failed: ${errMsg}`,
             });
             void notifyGoldError({
-              accountMode: mt5Cfg.isDemo ? `${mt5Cfg.label} (MT5 Demo)` : mt5Cfg.label,
-              action: `Auto-Order ${topSignal.side} ${mt5Snap.symbol}`,
+              accountMode: brokerModeTag,
+              action: `Auto-Order ${topSignal.side} ${activeBrokerSnap.symbol}`,
               error: errMsg,
-              details: `Strategy: ${topSignal.strategyLabel} (${topSignal.confidence}%) | Equity: $${mt5Snap.equity}`,
+              details: `Strategy: ${topSignal.strategyLabel} (${topSignal.confidence}%) | Equity: $${activeBrokerSnap.equity}`,
             });
           }
         } else if (isBinanceLive && binanceCfg && binanceSnap) {
@@ -1486,6 +1545,8 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
 
     const rawBinanceTrades =
       isBinanceLive && binanceCfg ? await getBinanceGoldTrades(binanceCfg).catch(() => []) : [];
+    const rawExnessTrades =
+      isExnessLive && exnessCfg ? await getExnessGoldTrades(exnessCfg).catch(() => []) : [];
     const rawMt5Trades =
       isMt5Live && mt5Cfg ? await getMt5GoldTrades(mt5Cfg).catch(() => []) : [];
     const journalList = state.liveTradeJournal || [];
@@ -1574,6 +1635,8 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
 
     const binanceTrades = enrichLiveTrades(rawBinanceTrades, "Binance Live", "Executed on Binance Futures");
     const binanceForensics = buildLiveTradeForensics(binanceTrades as any);
+    const exnessTrades = enrichLiveTrades(rawExnessTrades, exnessCfg?.label || "Exness", "Executed on Exness Trader API");
+    const exnessForensics = buildLiveTradeForensics(exnessTrades as any);
     const mt5Trades = enrichLiveTrades(rawMt5Trades, mt5Cfg?.label || "MT5", "Executed on MetaTrader 5");
     const mt5Forensics = buildLiveTradeForensics(mt5Trades as any);
 
@@ -1608,6 +1671,21 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         snapshot: binanceSnap,
         trades: binanceTrades,
         forensics: binanceForensics,
+      },
+      exness: {
+        connected: isExnessLive,
+        hasCredentials: Boolean(exnessCfg?.apiKey && exnessCfg?.accountId),
+        enabled: Boolean(exnessCfg?.enabled),
+        isDemo: Boolean(exnessCfg?.isDemo),
+        label: exnessCfg?.label || "Exness API",
+        accountId: exnessCfg?.accountId || "",
+        gatewayUrl: exnessCfg?.gatewayUrl || "https://api.exness.com",
+        accessPoint: exnessCfg?.accessPoint || "",
+        symbol: exnessSnap?.symbol || exnessCfg?.symbol || "XAUUSD",
+        leverage: exnessSnap?.leverage ?? 200,
+        snapshot: exnessSnap,
+        trades: exnessTrades,
+        forensics: exnessForensics,
       },
       mt5: {
         connected: isMt5Live,

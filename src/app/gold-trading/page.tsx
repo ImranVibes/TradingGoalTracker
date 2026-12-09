@@ -29,6 +29,7 @@ import {
   Volume2,
   VolumeX,
   Bell,
+  Key,
 } from "lucide-react";
 import {
   announceGoldOrder,
@@ -193,6 +194,17 @@ export default function GoldTradingPortalPage() {
   const [mt5BridgeToken, setMt5BridgeToken] = useState("");
   const [mt5ModalFeedback, setMt5ModalFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [mt5Busy, setMt5Busy] = useState(false);
+  const [exnessInfo, setExnessInfo] = useState<any>(null);
+  const [showExnessModal, setShowExnessModal] = useState(false);
+  const [exnApiKey, setExnApiKey] = useState("");
+  const [exnSecretKey, setExnSecretKey] = useState("");
+  const [exnAccountId, setExnAccountId] = useState("");
+  const [exnGatewayUrl, setExnGatewayUrl] = useState("https://api.exness.com");
+  const [exnSymbol, setExnSymbol] = useState("XAUUSD");
+  const [exnLabel, setExnLabel] = useState("Exness Gold");
+  const [exnIsDemo, setExnIsDemo] = useState(true);
+  const [exnModalFeedback, setExnModalFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [exnBusy, setExnBusy] = useState(false);
   const [bnModalTab, setBnModalTab] = useState<"account" | "connect">("account");
   const [bnSizeUnit, setBnSizeUnit] = useState<"XAU" | "USD">("XAU");
   const [bnUsdAmount, setBnUsdAmount] = useState(100);
@@ -379,6 +391,7 @@ export default function GoldTradingPortalPage() {
         if (e.overview) setOverview(e.overview);
         if (e.news) setNewsState(e.news);
         if (e.localDemo) setLocalDemo(e.localDemo);
+        if (e.exness) setExnessInfo(e.exness);
         if (e.mt5) setMt5Info(e.mt5);
         if (e.binance) {
           setBinanceInfo(e.binance);
@@ -593,6 +606,36 @@ export default function GoldTradingPortalPage() {
         } else {
           showToast("err", data.error || "Order rejected");
         }
+      } else if (exnessInfo?.connected && exnessInfo?.enabled) {
+        const res = await fetch("/api/gold-portal/exness", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "order",
+            cid: `m-${side}-${lots}-${Math.round(slDist * 10)}-${Math.round(tpDist * 10)}-${Math.floor(Date.now() / 15000)}`,
+            source: "manual",
+            side,
+            lots,
+            slDistance: slDist,
+            tpDistance: tpDist,
+            strategy: comment.startsWith("Sig:") ? comment.replace("Sig:", "") : "Manual",
+            entryPrice: liveBid,
+          }),
+        });
+        const data = await res.json();
+        if (data.success && data.confirmed === false) {
+          const msg = `${side} ${data.lots} lots sent to Exness, waiting for final confirmation. Refresh before retrying.`;
+          showToast("err", msg);
+          refreshPortal(selectedTf);
+        } else if (data.success) {
+          const msg = `${side} ${data.lots} lots ${exnessInfo.symbol || "XAUUSD"} filled on ${exnessInfo.label} @ $${Number(data.price || 0).toFixed(2)}`;
+          showToast("ok", msg);
+          triggerOrderVoice("placed", side, `manual_open_${side}`);
+          triggerBrowserNotification("Exness Order Filled", msg);
+          refreshPortal(selectedTf);
+        } else {
+          showToast("err", data.error || "Exness order rejected");
+        }
       } else if (mt5Info?.connected && mt5Info?.enabled) {
         const res = await fetch("/api/gold-portal/mt5", {
           method: "POST",
@@ -725,6 +768,20 @@ export default function GoldTradingPortalPage() {
         } else {
           showToast("err", data.error || "Failed to close position");
         }
+      } else if (exnessInfo?.connected && exnessInfo?.enabled) {
+        const res = await fetch("/api/gold-portal/exness", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "close", positionId: pos.positionId, closePct }),
+        });
+        const data = await res.json();
+        if (data.success) {
+          showToast("ok", `Closed ${closePct}% of Exness #${pos.positionId}`);
+          triggerOrderVoice("closed", pos.side, `closed_${pos.positionId}`);
+          refreshPortal(selectedTf);
+        } else {
+          showToast("err", data.error || "Failed to close Exness position");
+        }
       } else if (mt5Info?.connected && mt5Info?.enabled) {
         const res = await fetch("/api/gold-portal/mt5", {
           method: "POST",
@@ -776,7 +833,9 @@ export default function GoldTradingPortalPage() {
   };
 
   const amendPosition = async (pos: CTraderPosition, newSl?: number, newTp?: number) => {
-    const url = mt5Active
+    const url = exnessActive
+      ? "/api/gold-portal/exness"
+      : mt5Active
       ? "/api/gold-portal/mt5"
       : binanceActive
       ? "/api/gold-portal/binance"
@@ -839,52 +898,69 @@ export default function GoldTradingPortalPage() {
     setOrderLots(lots);
   };
 
-  const mt5Active = Boolean(mt5Info?.connected && mt5Info?.enabled && mt5Info?.snapshot);
-  const binanceActive = !mt5Active && Boolean(binanceInfo?.connected && binanceInfo?.enabled && binanceInfo?.snapshot);
-  const liveBid = mt5Active
+  const exnessActive = Boolean(exnessInfo?.connected && exnessInfo?.enabled && exnessInfo?.snapshot);
+  const mt5Active = !exnessActive && Boolean(mt5Info?.connected && mt5Info?.enabled && mt5Info?.snapshot);
+  const binanceActive = !exnessActive && !mt5Active && Boolean(binanceInfo?.connected && binanceInfo?.enabled && binanceInfo?.snapshot);
+  const liveBid = exnessActive
+    ? exnessInfo.snapshot.spot.bid || telemetry?.price || 0
+    : mt5Active
     ? mt5Info.snapshot.spot.bid || telemetry?.price || 0
     : binanceActive
     ? binanceInfo.snapshot.spot.bid || telemetry?.price || 0
     : snapshot?.spot?.bid || localDemo?.metrics?.bid || telemetry?.price || 0;
-  const liveAsk = mt5Active
+  const liveAsk = exnessActive
+    ? exnessInfo.snapshot.spot.ask || telemetry?.price || 0
+    : mt5Active
     ? mt5Info.snapshot.spot.ask || telemetry?.price || 0
     : binanceActive
     ? binanceInfo.snapshot.spot.ask || telemetry?.price || 0
     : snapshot?.spot?.ask || localDemo?.metrics?.ask || telemetry?.price || 0;
-  const liveSpread = mt5Active
+  const liveSpread = exnessActive
+    ? exnessInfo.snapshot.spot.spread ?? 0.25
+    : mt5Active
     ? mt5Info.snapshot.spot.spread ?? 0.25
     : binanceActive
     ? binanceInfo.snapshot.spot.spread ?? 0.2
     : snapshot?.spot?.spread ?? localDemo?.metrics?.spread ?? 0.25;
-  const equity = mt5Active
+  const equity = exnessActive
+    ? exnessInfo.snapshot.equity ?? 0
+    : mt5Active
     ? mt5Info.snapshot.equity ?? 0
     : binanceActive
     ? binanceInfo.snapshot.equity ?? 0
     : connected
     ? snapshot?.equity ?? 0
     : localDemo?.metrics?.equity ?? 10000;
-  const balanceVal = mt5Active
+  const balanceVal = exnessActive
+    ? exnessInfo.snapshot.balance ?? 0
+    : mt5Active
     ? mt5Info.snapshot.balance ?? 0
     : binanceActive
     ? binanceInfo.snapshot.balance ?? 0
     : connected
     ? snapshot?.balance ?? 0
     : localDemo?.metrics?.balance ?? 10000;
-  const freeMarginVal = mt5Active
+  const freeMarginVal = exnessActive
+    ? exnessInfo.snapshot.freeMargin ?? 0
+    : mt5Active
     ? mt5Info.snapshot.freeMargin ?? 0
     : binanceActive
     ? binanceInfo.snapshot.freeMargin ?? 0
     : connected
     ? snapshot?.freeMargin ?? 0
     : localDemo?.metrics?.freeMargin ?? 10000;
-  const leverageVal = mt5Active
+  const leverageVal = exnessActive
+    ? exnessInfo?.leverage ?? 200
+    : mt5Active
     ? mt5Info?.leverage ?? 100
     : binanceActive
     ? binanceInfo?.leverage ?? 50
     : connected
     ? snapshot?.leverage ?? 500
     : localDemo?.metrics?.leverage ?? 100;
-  const positions: CTraderPosition[] = mt5Active
+  const positions: CTraderPosition[] = exnessActive
+    ? exnessInfo.snapshot.positions || []
+    : mt5Active
     ? mt5Info.snapshot.positions || []
     : binanceActive
     ? binanceInfo.snapshot.positions || []
@@ -1024,6 +1100,53 @@ export default function GoldTradingPortalPage() {
               <span>Connect cTrader</span>
             </a>
           )}
+
+          {/* Exness Trader API Quick Toggle */}
+          <div className="flex items-center gap-1 rounded-lg bg-slate-900 border border-slate-800 p-0.5">
+            <button
+              onClick={async () => {
+                if (exnessInfo?.hasCredentials || exnessInfo?.connected) {
+                  if (!exnessInfo.enabled) {
+                    await fetch("/api/gold-portal/exness", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ action: "toggle", enabled: true }),
+                    });
+                    showToast("ok", `Switched to ${exnessInfo.label || "Exness API"}`);
+                    refreshPortal(selectedTf);
+                  } else {
+                    setShowExnessModal(true);
+                  }
+                } else {
+                  setShowExnessModal(true);
+                }
+              }}
+              className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition ${
+                exnessActive
+                  ? "bg-amber-500 text-slate-950"
+                  : "text-amber-300 hover:text-amber-200"
+              }`}
+              title="Connect Exness Trader API (API Key + Secret Key)"
+            >
+              <Key className="w-3 h-3" />
+              <span>
+                {exnessActive
+                  ? `Exness: $${exnessInfo.snapshot.balance.toFixed(2)}`
+                  : exnessInfo?.hasCredentials
+                  ? "Exness (Paused)"
+                  : "Connect Exness"}
+              </span>
+            </button>
+            {(exnessInfo?.connected || exnessInfo?.hasCredentials) && (
+              <button
+                onClick={() => setShowExnessModal(true)}
+                className="px-2 py-1 rounded-md text-[10px] font-mono text-slate-300 hover:text-white hover:bg-slate-800"
+                title="Open Exness API Settings & Controls"
+              >
+                ⚙
+              </button>
+            )}
+          </div>
 
           <div className="flex items-center gap-1 rounded-lg bg-slate-900 border border-slate-800 p-0.5">
             <button
@@ -1279,7 +1402,11 @@ export default function GoldTradingPortalPage() {
           </div>
           <div
             className={`text-sm font-mono font-bold mt-1 ${
-              mt5Active
+              exnessActive
+                ? exnessInfo?.isDemo
+                  ? "text-amber-300"
+                  : "text-emerald-400"
+                : mt5Active
                 ? mt5Info?.isDemo
                   ? "text-indigo-300"
                   : "text-emerald-400"
@@ -1292,7 +1419,11 @@ export default function GoldTradingPortalPage() {
                 : "text-amber-300"
             }`}
           >
-            {mt5Active
+            {exnessActive
+              ? exnessInfo?.isDemo
+                ? "EXNESS DEMO"
+                : "EXNESS LIVE"
+              : mt5Active
               ? mt5Info?.isDemo
                 ? "MT5 DEMO"
                 : "MT5 LIVE"
@@ -1590,9 +1721,9 @@ export default function GoldTradingPortalPage() {
             binanceActive={binanceActive}
             binanceTrades={binanceInfo?.trades || []}
             binanceForensics={binanceInfo?.forensics || null}
-            mt5Active={mt5Active}
-            mt5Trades={mt5Info?.trades || []}
-            mt5Forensics={mt5Info?.forensics || null}
+            mt5Active={exnessActive || mt5Active}
+            mt5Trades={exnessActive ? exnessInfo?.trades || [] : mt5Info?.trades || []}
+            mt5Forensics={exnessActive ? exnessInfo?.forensics || null : mt5Info?.forensics || null}
           />
         </div>
 
@@ -1645,6 +1776,20 @@ export default function GoldTradingPortalPage() {
                   >
                     Link cTrader
                   </a>
+                </div>
+              )}
+              {exnessActive && (
+                <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 flex items-center justify-between gap-2">
+                  <span>
+                    Trading <strong>{exnessInfo?.label || "Exness API"}</strong> ({exnessInfo?.symbol || "XAUUSD"})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowExnessModal(true)}
+                    className="px-2 py-1 rounded bg-amber-500 text-slate-950 font-bold text-[10px] shrink-0"
+                  >
+                    Controls
+                  </button>
                 </div>
               )}
               {mt5Active && (
@@ -1788,7 +1933,21 @@ export default function GoldTradingPortalPage() {
                       onChange={(e) => setOrderLots(Math.max(binanceActive ? 0.001 : 0.01, Number(e.target.value) || 0.01))}
                       className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm font-mono text-white"
                     />
-                    {mt5Active && (
+                    {exnessActive && (
+                <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 flex items-center justify-between gap-2">
+                  <span>
+                    Trading <strong>{exnessInfo?.label || "Exness API"}</strong> ({exnessInfo?.symbol || "XAUUSD"})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowExnessModal(true)}
+                    className="px-2 py-1 rounded bg-amber-500 text-slate-950 font-bold text-[10px] shrink-0"
+                  >
+                    Controls
+                  </button>
+                </div>
+              )}
+              {mt5Active && (
                 <div className="p-2.5 rounded-xl bg-indigo-500/10 border border-indigo-500/30 text-[11px] text-indigo-200 flex items-center justify-between gap-2">
                   <span>
                     Trading <strong>{mt5Info?.label || "MT5"}</strong> ({mt5Info?.symbol || "XAUUSD"})
@@ -3453,6 +3612,243 @@ export default function GoldTradingPortalPage() {
                 className="w-full mt-2 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs transition disabled:opacity-50"
               >
                 Resume saved account (no password needed)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Exness Trader API Modal */}
+      {showExnessModal && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-[#0d1424] border border-slate-800 rounded-2xl max-w-lg w-full p-5 space-y-4 text-xs shadow-2xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Key className="w-4 h-4 text-amber-400" />
+                <h3 className="text-sm font-bold text-white">Exness Trader API</h3>
+              </div>
+              <button
+                onClick={() => setShowExnessModal(false)}
+                className="text-slate-400 hover:text-white text-sm font-bold"
+              >
+                ✕
+              </button>
+            </div>
+
+            {exnModalFeedback && (
+              <div
+                className={`p-2.5 rounded-lg border text-[11px] ${
+                  exnModalFeedback.type === "ok"
+                    ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                    : "bg-rose-500/10 border-rose-500/30 text-rose-300"
+                }`}
+              >
+                {exnModalFeedback.text}
+              </div>
+            )}
+
+            {(exnessInfo?.connected || exnessInfo?.hasCredentials) && (
+              <div className="p-3 rounded-xl bg-slate-900/80 border border-slate-800 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="font-bold text-white">{exnessInfo.label}</div>
+                    <div className="text-[11px] text-slate-400 font-mono">
+                      Account #{exnessInfo.accountId} • {exnessInfo.symbol || "XAUUSD"} • {exnessInfo.accessPoint || exnessInfo.gatewayUrl}
+                    </div>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                      exnessInfo.connected && exnessInfo.enabled
+                        ? "bg-emerald-500/20 text-emerald-300"
+                        : "bg-amber-500/20 text-amber-300"
+                    }`}
+                  >
+                    {exnessInfo.connected ? (exnessInfo.enabled ? "ACTIVE" : "PAUSED") : "OFFLINE"}
+                  </span>
+                </div>
+
+                {exnessInfo.snapshot && (
+                  <div className="grid grid-cols-3 gap-2 font-mono text-[11px]">
+                    <div className="p-2 rounded bg-slate-950 border border-slate-800">
+                      <div className="text-slate-400">Balance</div>
+                      <div className="text-white font-bold">${exnessInfo.snapshot.balance?.toFixed(2)}</div>
+                    </div>
+                    <div className="p-2 rounded bg-slate-950 border border-slate-800">
+                      <div className="text-slate-400">Equity</div>
+                      <div className="text-emerald-300 font-bold">${exnessInfo.snapshot.equity?.toFixed(2)}</div>
+                    </div>
+                    <div className="p-2 rounded bg-slate-950 border border-slate-800">
+                      <div className="text-slate-400">Free Margin</div>
+                      <div className="text-sky-300 font-bold">${exnessInfo.snapshot.freeMargin?.toFixed(2)}</div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await fetch("/api/gold-portal/exness", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ action: "toggle", enabled: !exnessInfo.enabled }),
+                      });
+                      if (res.ok) {
+                        setExnModalFeedback({
+                          type: "ok",
+                          text: exnessInfo.enabled ? "Exness API paused." : "Exness API execution resumed!",
+                        });
+                        refreshPortal(selectedTf);
+                      }
+                    }}
+                    className="flex-1 py-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-semibold"
+                  >
+                    {exnessInfo.enabled ? "Pause Exness" : "Resume Exness"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await fetch("/api/gold-portal/exness", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ action: "disconnect" }),
+                      });
+                      setExnModalFeedback({ type: "ok", text: "Exness API disconnected." });
+                      refreshPortal(selectedTf);
+                    }}
+                    className="px-3 py-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 font-semibold"
+                  >
+                    Disconnect
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-3">
+              <div className="p-2.5 rounded-lg bg-slate-900/70 border border-slate-800 text-[11px] text-slate-300">
+                Uses Ed25519 request signing (EXN-API-KEY / EXN-SIGN) and Access Point discovery per Exness Trader API docs. Secret key is encrypted at rest.
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] text-slate-400 mb-1">Account ID</label>
+                  <input
+                    type="text"
+                    value={exnAccountId}
+                    onChange={(e) => setExnAccountId(e.target.value)}
+                    placeholder="31000302298"
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 font-mono text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-slate-400 mb-1">Gateway Host (DNS Widget)</label>
+                  <input
+                    type="text"
+                    value={exnGatewayUrl}
+                    onChange={(e) => setExnGatewayUrl(e.target.value)}
+                    placeholder="https://api.exness.com"
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 font-mono text-white"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[10px] text-slate-400 mb-1">API Key (exnsk-...)</label>
+                <input
+                  type="text"
+                  value={exnApiKey}
+                  onChange={(e) => setExnApiKey(e.target.value)}
+                  placeholder="exnsk-..."
+                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 font-mono text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] text-slate-400 mb-1">Secret Key (128-char hex or PKCS#8 PEM)</label>
+                <input
+                  type="password"
+                  value={exnSecretKey}
+                  onChange={(e) => setExnSecretKey(e.target.value)}
+                  placeholder="128 hex chars from Exness Key Management"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 font-mono text-white"
+                />
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="block text-[10px] text-slate-400 mb-1">Gold Symbol</label>
+                  <input
+                    type="text"
+                    value={exnSymbol}
+                    onChange={(e) => setExnSymbol(e.target.value)}
+                    placeholder="XAUUSD"
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 font-mono text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-slate-400 mb-1">Label</label>
+                  <input
+                    type="text"
+                    value={exnLabel}
+                    onChange={(e) => setExnLabel(e.target.value)}
+                    placeholder="Exness Gold"
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-slate-400 mb-1">Mode</label>
+                  <select
+                    value={exnIsDemo ? "demo" : "live"}
+                    onChange={(e) => setExnIsDemo(e.target.value === "demo")}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 text-white"
+                  >
+                    <option value="demo">Demo</option>
+                    <option value="live">Live</option>
+                  </select>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={exnBusy}
+                onClick={async () => {
+                  setExnBusy(true);
+                  setExnModalFeedback(null);
+                  try {
+                    const res = await fetch("/api/gold-portal/exness", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        action: "connect",
+                        apiKey: exnApiKey.trim(),
+                        secretKey: exnSecretKey.trim(),
+                        accountId: exnAccountId.trim(),
+                        gatewayUrl: exnGatewayUrl.trim() || "https://api.exness.com",
+                        symbol: exnSymbol.trim() || "XAUUSD",
+                        label: exnLabel.trim() || "Exness Gold",
+                        isDemo: exnIsDemo,
+                      }),
+                    });
+                    const d = await res.json();
+                    if (d.success) {
+                      setExnModalFeedback({
+                        type: "ok",
+                        text: `Connected Exness #${d.connection?.accountId} • ${d.connection?.symbol} • $${d.snapshot?.balance?.toFixed(2) ?? "0.00"}`,
+                      });
+                      setExnSecretKey("");
+                      refreshPortal(selectedTf);
+                    } else {
+                      setExnModalFeedback({ type: "err", text: d.error || "Exness connection failed" });
+                    }
+                  } catch (err: any) {
+                    setExnModalFeedback({ type: "err", text: err?.message || "Exness connection failed" });
+                  } finally {
+                    setExnBusy(false);
+                  }
+                }}
+                className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition disabled:opacity-50"
+              >
+                {exnBusy ? "Connecting & Discovering Access Point..." : "Connect Exness API"}
               </button>
             </div>
           </div>

@@ -8,9 +8,10 @@
  */
 import type { GoldCandle } from "./ctrader";
 import { fetchFallbackGoldCandles } from "./ctrader";
+import { getExnessGoldCandles, getGoldExnessConfig } from "./goldExness";
 import { getMt5GoldCandles, getGoldMt5Config } from "./goldMt5";
 
-export type GoldFeedSource = "MT5_BROKER" | "BINANCE_XAUUSDT";
+export type GoldFeedSource = "EXNESS_API" | "MT5_BROKER" | "BINANCE_XAUUSDT";
 
 export interface GoldFeedResult {
   candles: GoldCandle[];
@@ -28,8 +29,32 @@ export function getLastGoldFeedMeta() {
   return lastFeedMeta;
 }
 
-/** Broker candles when MT5 is connected; otherwise the exchange proxy, clearly labelled. */
+/** Broker candles when Exness API or MT5 is connected; otherwise the exchange proxy, clearly labelled. */
 export async function fetchGoldFeed(timeframe: string, limit = 500): Promise<GoldFeedResult> {
+  const exnessCfg = await getGoldExnessConfig().catch(() => null);
+  let exnessErrMsg: string | null = null;
+
+  if (exnessCfg?.enabled && exnessCfg.apiKey && exnessCfg.accountId) {
+    try {
+      const candles = await getExnessGoldCandles(exnessCfg, timeframe, limit);
+      if (candles.length > 20) {
+        const last = candles[candles.length - 1];
+        const staleMs = Math.abs(Date.now() - last.time * 1000);
+        lastFeedMeta = { source: "EXNESS_API", spreadUsd: null, at: Date.now() };
+        return {
+          candles,
+          source: "EXNESS_API",
+          symbol: exnessCfg.symbol || "XAUUSD",
+          spreadUsd: null,
+          staleMs,
+          error: null,
+        };
+      }
+    } catch (err: any) {
+      exnessErrMsg = `Exness API feed unavailable: ${err?.message || "unknown error"}`;
+    }
+  }
+
   const mt5Cfg = await getGoldMt5Config().catch(() => null);
 
   if (mt5Cfg?.enabled && mt5Cfg.login && mt5Cfg.server) {
@@ -71,6 +96,6 @@ export async function fetchGoldFeed(timeframe: string, limit = 500): Promise<Gol
     symbol: "XAUUSDT",
     spreadUsd: null,
     staleMs: null,
-    error: mt5Cfg?.enabled ? "MT5 account not configured" : "MT5 disabled",
+    error: exnessErrMsg || (mt5Cfg?.enabled ? "MT5 account not configured" : "Broker feed disabled"),
   };
 }

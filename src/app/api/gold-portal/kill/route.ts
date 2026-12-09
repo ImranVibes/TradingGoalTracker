@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getGoldMt5Config, getMt5GoldSnapshot, closeMt5GoldPosition } from "@/lib/goldMt5";
+import { getGoldExnessConfig, getExnessGoldSnapshot, closeExnessGoldPosition } from "@/lib/goldExness";
 import { getGoldPortalConfig, saveGoldPortalConfig, getGoldEngineState, saveGoldEngineState } from "@/lib/goldEngine";
 import { sendGoldTelegramMessage } from "@/lib/goldTelegram";
 
@@ -23,6 +24,23 @@ export async function POST(req: NextRequest) {
     const closed: Array<{ ticket: string; ok: boolean; error?: string }> = [];
 
     if (flatten) {
+      const exnessCfg = await getGoldExnessConfig().catch(() => null);
+      if (exnessCfg?.enabled && exnessCfg.apiKey && exnessCfg.accountId) {
+        try {
+          const snap = await getExnessGoldSnapshot(exnessCfg);
+          for (const p of snap.positions || []) {
+            try {
+              await closeExnessGoldPosition(exnessCfg, Number(p.positionId), 100);
+              closed.push({ ticket: `exn_${p.positionId}`, ok: true });
+            } catch (err: any) {
+              closed.push({ ticket: `exn_${p.positionId}`, ok: false, error: err?.message || "close failed" });
+            }
+          }
+        } catch (err: any) {
+          closed.push({ ticket: "exness_snapshot", ok: false, error: err?.message || "snapshot failed" });
+        }
+      }
+
       const mt5Cfg = await getGoldMt5Config().catch(() => null);
       if (mt5Cfg?.enabled && mt5Cfg.login && mt5Cfg.server) {
         try {

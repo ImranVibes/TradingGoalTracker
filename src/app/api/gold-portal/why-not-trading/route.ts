@@ -92,14 +92,16 @@ export async function GET() {
         id: "feed",
         label: "Price feed",
         value:
-          feedMeta?.source === "MT5_BROKER"
+          feedMeta?.source === "EXNESS_API"
+            ? "Exness API (XAUUSD)"
+            : feedMeta?.source === "MT5_BROKER"
             ? "MT5 broker (XAUUSD)"
             : feedMeta?.source === "BINANCE_XAUUSDT"
             ? "Binance proxy (XAUUSDT)"
             : "Unknown",
-        passed: feedMeta?.source === "MT5_BROKER",
+        passed: feedMeta?.source === "EXNESS_API" || feedMeta?.source === "MT5_BROKER",
         hint:
-          feedMeta?.source === "MT5_BROKER"
+          feedMeta?.source === "EXNESS_API" || feedMeta?.source === "MT5_BROKER"
             ? undefined
             : "Signals are computed on an exchange proxy, not the instrument you trade.",
       },

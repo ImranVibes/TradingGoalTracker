@@ -44,9 +44,11 @@ export async function GET(req: NextRequest) {
           newestTimestamp: feed.candles[feed.candles.length - 1]?.time ?? null,
           hasMoreHistory: false,
           source:
-            feed.source === "MT5_BROKER"
-              ? "MT5 Broker (XAUUSD)"
-              : "Binance Futures (XAUUSDT) - exchange proxy",
+            feed.source === "EXNESS_API"
+              ? `Exness API (${feed.symbol})`
+              : feed.source === "MT5_BROKER"
+                ? "MT5 Broker (XAUUSD)"
+                : "Binance Futures (XAUUSDT) - exchange proxy",
           feedSource: feed.source,
           feedError: feed.error,
         });
