@@ -324,7 +324,7 @@ export const DEFAULT_BINARY_CONFIG: BinaryBotConfig = {
 
   calibrationMinWinRate: 60,
   minPayoutPct: 80,
-  allowedTimeframes: ["1m", "2m", "3m", "5m"],
+  allowedTimeframes: ["1m", "2m", "3m", "5m", "15m"],
   tradeMarketScope: "ALL",
   autoSessionScope: false,
   tradingSessions: ["ASIA", "LONDON", "NEW_YORK"],
@@ -722,7 +722,7 @@ export async function executeBinaryTradeNow(params: {
     const support = await getDerivRiseFallSupport(params.symbol);
     const maxAllowedMinutes = Math.max(
       1,
-      ...(config.allowedTimeframes || ["1m", "2m", "3m", "5m"]).map((tf) =>
+      ...(config.allowedTimeframes || ["1m", "2m", "3m", "5m", "15m"]).map((tf) =>
         timeframeToMinutes(tf)
       )
     );
@@ -1534,7 +1534,7 @@ export async function runBinaryEngineCycle(
 
     const nowMs = Date.now();
     const { scope: effectiveScope, force15mForForex } = getEffectiveTradeScope(config);
-    const allowedTfSet = new Set<BinaryTimeframe>(config.allowedTimeframes || ["1m", "2m", "3m", "5m"]);
+    const allowedTfSet = new Set<BinaryTimeframe>(config.allowedTimeframes || ["1m", "2m", "3m", "5m", "15m"]);
     if (force15mForForex) {
       allowedTfSet.add("15m");
     }
@@ -2153,7 +2153,7 @@ export async function runBinaryEngineCycle(
           const nextStake = computeNextStake(config, state, bestOpp.symbol, bankroll);
           const maxAllowedMinutes = Math.max(
             1,
-            ...(config.allowedTimeframes || ["1m", "2m", "3m", "5m"]).map((tf) =>
+            ...(config.allowedTimeframes || ["1m", "2m", "3m", "5m", "15m"]).map((tf) =>
               timeframeToMinutes(tf)
             )
           );
