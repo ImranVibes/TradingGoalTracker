@@ -30,9 +30,9 @@ export interface GoldExecutionGuards {
 export const DEFAULT_GOLD_GUARDS: GoldExecutionGuards = {
   maxSpreadUsd: 0.9,
   maxQuoteAgeSec: 30,
-  maxExposureUsd: 500,
+  maxExposureUsd: 10000,
   maxOpenPositions: 1,
-  maxRiskPerTradeUsd: 5,
+  maxRiskPerTradeUsd: 20,
   session: {
     allowAsian: false,
     allowLondon: true,

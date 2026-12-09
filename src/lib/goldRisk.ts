@@ -56,11 +56,11 @@ export const DEFAULT_GOLD_RISK: GoldRiskSettings = {
   maxQuoteAgeSec: 30,
   maxCandleAgeMin: 20,
   maxOpenPositions: 1,
-  maxExposureUsd: 500,
-  maxRiskPerTradeUsd: 5,
+  maxExposureUsd: 10000,
+  maxRiskPerTradeUsd: 20,
   minRewardRisk: 1.2,
-  minFreeMarginPct: 25,
-  minMarginLevelPct: 300,
+  minFreeMarginPct: 0,
+  minMarginLevelPct: 100,
   maxDailyLossPct: 4,
   maxConsecutiveLosses: 4,
   rejectStreakLimit: 5,
@@ -81,6 +81,10 @@ export async function getGoldRiskSettings(): Promise<GoldRiskSettings> {
     ...(saved || {}),
     session: { ...DEFAULT_GOLD_RISK.session, ...((saved?.session as GoldSessionWindow) || {}) },
   };
+  // Auto-upgrade legacy broken defaults that blocked even 0.01 lot Gold ($3,700+ notional)
+  if (merged.maxExposureUsd === 500) merged.maxExposureUsd = DEFAULT_GOLD_RISK.maxExposureUsd;
+  if (merged.minFreeMarginPct === 25) merged.minFreeMarginPct = DEFAULT_GOLD_RISK.minFreeMarginPct;
+  if (merged.minMarginLevelPct === 300) merged.minMarginLevelPct = DEFAULT_GOLD_RISK.minMarginLevelPct;
   return merged;
 }
 
