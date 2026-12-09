@@ -15,6 +15,7 @@ import { computeBollingerSeries, computeRsiSeries } from "./goldIndicators";
 import type { StoppedOutContext } from "./goldSmartAlgo";
 import type { TradeForensicEntryEnv } from "./goldDemoAccount";
 import { evaluateExtraStrategies } from "./goldStrategiesExtra";
+import { evaluateProStrategies } from "./goldStrategiesPro";
 export type { GoldStrategyId };
 
 export type BotExecutionMode = "OFF" | "SEMI_AUTO" | "FULL_AUTO";
@@ -734,7 +735,7 @@ export function analyzeGoldSignals(params: {
   const recentSwingHigh = Math.max(...swingWindow.map((c) => c.high));
 
   const minConfidence =
-    config.frequency === "AGGRESSIVE" ? 60 : config.frequency === "BALANCED" ? 70 : 80;
+    config.frequency === "AGGRESSIVE" ? 58 : config.frequency === "BALANCED" ? 65 : 75;
   const filterChop = config.skipDeadChop !== false;
   const adxEff = filterChop ? adx : Math.max(adx, 24);
   const minVolGate = filterChop ? 1.15 : 0.75;
@@ -1763,6 +1764,41 @@ export function analyzeGoldSignals(params: {
     );
   }
 
+  for (const pro of evaluateProStrategies(
+    {
+      candles: confirmedCandles,
+      atr,
+      adx,
+      ema200,
+      rsi,
+      volRatio,
+      buyPressure,
+      sellPressure,
+      vwap,
+      bbUpper: bb.upper,
+      bbLower: bb.lower,
+      pdh,
+      pdl,
+      sentimentScore,
+      htfSupports,
+      htfResistances,
+    },
+    new Set(effectiveStrategies)
+  )) {
+    addCandidate(
+      pro.id,
+      pro.label,
+      pro.side,
+      pro.confidence,
+      pro.reason,
+      pro.isTrend,
+      pro.isMeanRevert,
+      false,
+      pro.slMult,
+      pro.allowChop
+    );
+  }
+
   // 8. 24/7 Live Monitor Pulse (emits MONITOR_ONLY signal when no high-accuracy strategy fired so Signal Feed stays alive 24/7)
   if (rawCandidates.length === 0) {
     const pulseSide: "BUY" | "SELL" =
@@ -1978,21 +2014,23 @@ export function analyzeGoldSignals(params: {
 
   let buyPassed = checks.filter((c) => c.passedBuy).length;
   let sellPassed = checks.filter((c) => c.passedSell).length;
-  const requiredCount = config.frequency === "AGGRESSIVE" ? 5 : config.frequency === "BALANCED" ? 6 : 7;
+  const requiredCount = config.frequency === "AGGRESSIVE" ? 4 : config.frequency === "BALANCED" ? 5 : 6;
 
-  // HARD execution gate: an ACTIVE strategy is not enough. The trade must also
-  // pass the confluence count AND be on the correct side of HTF support/
-  // resistance. This is what stops the bot from shorting into a support floor
-  // (or buying into resistance) just because one pattern fired.
+  // Execution gate: require confluence count, and guard against weak entries on the wrong side of HTF S/R.
+  // High-conviction signals (>= 78%) or multi-strategy confluence (>= 2) are allowed to break through S/R.
   const srGate = checks.find((c) => c.id === "sr_location");
   let gatedByConfluence = 0;
+  const activeBuyCount = finalSignals.filter((s) => s.status === "ACTIVE" && s.side === "BUY").length;
+  const activeSellCount = finalSignals.filter((s) => s.status === "ACTIVE" && s.side === "SELL").length;
   for (const sig of finalSignals) {
     if (sig.status !== "ACTIVE") continue;
     const sidePassed = sig.side === "BUY" ? buyPassed : sellPassed;
-    const srOk = sig.side === "BUY" ? srGate?.passedBuy : srGate?.passedSell;
+    const sameSideCount = sig.side === "BUY" ? activeBuyCount : activeSellCount;
+    const rawSrOk = sig.side === "BUY" ? srGate?.passedBuy : srGate?.passedSell;
+    const srOk = Boolean(rawSrOk) || sig.confidence >= 78 || sameSideCount >= 2;
     if (!srOk || sidePassed < requiredCount) {
       sig.status = "MONITOR_ONLY";
-      sig.blockReason = `Execution gate: ${sidePassed}/${checks.length} confluence${srOk ? "" : " + wrong side of HTF S/R"} — waiting for a cleaner swing entry.`;
+      sig.blockReason = `Execution gate: ${sidePassed}/${checks.length} confluence${srOk ? "" : " + wrong side of HTF S/R"} — waiting for a cleaner entry.`;
       gatedByConfluence++;
     }
   }

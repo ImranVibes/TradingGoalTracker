@@ -22,7 +22,17 @@ export type GoldStrategyId =
   | "PIVOT_LEVEL_FADE"
   | "VOLUME_CLIMAX"
   | "ADX_DI_CROSS"
-  | "ENGULFING_LEVEL";
+  | "ENGULFING_LEVEL"
+  | "SR_BOUNCE_ZONE"
+  | "ORDER_BLOCK_RETEST"
+  | "WEEKLY_HL_SWEEP"
+  | "DOUBLE_TOP_BOTTOM"
+  | "TRENDLINE_BREAK_RETEST"
+  | "PINBAR_AT_SR"
+  | "INSIDE_BAR_BREAKOUT"
+  | "ROUND_NUMBER_SWEEP"
+  | "LONDON_FIX_REVERSAL"
+  | "DXY_INVERSE_CONFLUENCE";
 
 export const ALL_GOLD_STRATEGIES: {
   id: GoldStrategyId;
@@ -124,6 +134,16 @@ export const ALL_GOLD_STRATEGIES: {
   { id: "VOLUME_CLIMAX", name: "Volume Climax Exhaustion", category: "Orderflow", desc: "2.3x+ volume climax with a rejection wick and close back through the range (non-repaint)" },
   { id: "ADX_DI_CROSS", name: "ADX +DI/-DI Expansion", category: "Trend", desc: "Directional index cross while ADX expands above 20, aligned with EMA200 (non-repaint)" },
   { id: "ENGULFING_LEVEL", name: "Engulfing at Key Level", category: "Liquidity", desc: "Engulfing bar at a round number or prior-day extreme with orderflow confirmation (non-repaint)" },
+  { id: "SR_BOUNCE_ZONE", name: "Multi-Touch S/R Bounce", category: "Liquidity", desc: "2+ touch horizontal Support/Resistance zone rejection with orderflow & close confirmation (non-repaint)" },
+  { id: "ORDER_BLOCK_RETEST", name: "Supply/Demand Order Block", category: "ICT / SMC", desc: "Unmitigated institutional Order Block retest after >= 1.4x ATR displacement (non-repaint)" },
+  { id: "WEEKLY_HL_SWEEP", name: "Weekly High/Low Sweep", category: "Liquidity", desc: "Fades stop-hunt wicks beyond the 7-day Weekly High/Low with close back inside (non-repaint)" },
+  { id: "DOUBLE_TOP_BOTTOM", name: "Double Top / Bottom (M/W)", category: "ICT / SMC", desc: "Two-peak / two-trough reversal structure with confirmed neckline break (non-repaint)" },
+  { id: "TRENDLINE_BREAK_RETEST", name: "Trendline Break & Retest", category: "Breakout", desc: "Dynamic swing-pivot trendline breakout with momentum & volume confirmation (non-repaint)" },
+  { id: "PINBAR_AT_SR", name: "Pin Bar / Hammer at S/R", category: "Liquidity", desc: ">= 60% rejection wick Pin Bar / Shooting Star rejecting key swing S/R (non-repaint)" },
+  { id: "INSIDE_BAR_BREAKOUT", name: "Inside Bar Compression Break", category: "Breakout", desc: "Tight inside-bar consolidation breakout with >= 1.2x volume expansion (non-repaint)" },
+  { id: "ROUND_NUMBER_SWEEP", name: "Round Number ($25/$50) Sweep", category: "Liquidity", desc: "Liquidity sweep & reclaim around major $25/$50/$100 psychological Gold levels (non-repaint)" },
+  { id: "LONDON_FIX_REVERSAL", name: "London Gold Fix Reversal", category: "Orderflow", desc: "LBMA Fix (10:30 & 15:00 UTC) liquidity spike reversal with orderflow confirmation (non-repaint)" },
+  { id: "DXY_INVERSE_CONFLUENCE", name: "USD/Macro Inverse Confluence", category: "Trend", desc: "Trades Gold breakouts/pullbacks aligned with HTF macro & USD inverse bias (non-repaint)" },
 ];
 
 export type GoldTimeframe = "1m" | "3m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d";
