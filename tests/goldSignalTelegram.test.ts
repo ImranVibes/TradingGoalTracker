@@ -45,6 +45,24 @@ test("BUY and SELL signal formatting contains only clean trade fields", () => {
   });
   assert.ok(sell.includes("🔴 SELL SIGNAL"));
   assert.ok(!sell.includes("TP2"));
+
+  const edited = formatTelegramSignalMessage({
+    side: "BUY",
+    entryLow: 4200.5,
+    entryHigh: 4201.0,
+    initialSl: 4196.0,
+    currentSl: 4201.5,
+    tp1: 4204.0,
+    tp2: 4207.0,
+    tp3: 4212.0,
+    tpTargetsCount: 3,
+    rrRatio: 2.5,
+    status: "TP1_HIT",
+    tp1Hit: true,
+  });
+  assert.ok(edited.includes("🎯 TP1 HIT"));
+  assert.ok(edited.includes("4201.50 (was 4196.00)"));
+  assert.ok(edited.includes("• TP1: 4204.00 ✅"));
 });
 
 test("virtual trailing stop moves monotonically (BUY up only, SELL down only)", () => {

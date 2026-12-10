@@ -489,9 +489,34 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       }
     }
 
+    let secondaryTgAnalysis: ReturnType<typeof analyzeGoldSignals> | null =
+      combinedSignals.length > analysis.signals.length
+        ? { ...analysis, signals: combinedSignals }
+        : null;
+    if (!secondaryTgAnalysis) {
+      const compTf = timeframe === "15m" ? "5m" : "15m";
+      try {
+        const compCandles = (await fetchGoldFeed(compTf, 240)).candles;
+        if (compCandles.length >= 55) {
+          secondaryTgAnalysis = analyzeGoldSignals({
+            candles: compCandles,
+            h1Candles,
+            h4Candles,
+            d1Candles,
+            macro,
+            weekdayStats: seasonality?.weekdays || null,
+            config: { ...config, timeframe: compTf },
+            equity,
+            currentPrice: livePrice,
+          });
+        }
+      } catch {}
+    }
+
     await processTelegramSignalTick({
       livePrice,
       analysis,
+      secondaryAnalysis: secondaryTgAnalysis,
       newsLocked: Boolean(newsLockout.isLocked),
     }).catch((err) => {
       console.error("[goldSignalTelegram] tick error:", err?.message || err);

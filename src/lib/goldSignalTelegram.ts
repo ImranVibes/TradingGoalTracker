@@ -1,6 +1,8 @@
 import { getSettingValue, setSettingValue } from "./db";
 import { DEFAULT_BINARY_TELEGRAM_BOT_TOKEN } from "./binaryTelegram";
 import type { analyzeGoldSignals, MarketCondition } from "./goldEngine";
+import { formatTelegramSignalMessage } from "./goldSignalTelegramCore";
+export { formatTelegramSignalMessage };
 
 export const DEFAULT_GOLD_SIGNAL_CHANNEL_ID = "-1005820529343";
 export const GOLD_TG_SIGNAL_CONFIG_KEY = "gold_tg_signal_config_v1";
@@ -10,6 +12,7 @@ export interface GoldTelegramSignalConfig {
   channelId: string;
   autoSignalsEnabled: boolean;
   autoUpdatesEnabled: boolean;
+  multiTimeframeScan: boolean;
   allowBuy: boolean;
   allowSell: boolean;
   entryZoneDistance: number; // e.g. 0.50 USD
@@ -47,6 +50,7 @@ export const DEFAULT_GOLD_TG_SIGNAL_CONFIG: GoldTelegramSignalConfig = {
   channelId: DEFAULT_GOLD_SIGNAL_CHANNEL_ID,
   autoSignalsEnabled: true,
   autoUpdatesEnabled: true,
+  multiTimeframeScan: true,
   allowBuy: true,
   allowSell: true,
   entryZoneDistance: 0.5,
@@ -230,43 +234,7 @@ export async function saveGoldTelegramSignalState(state: GoldTelegramSignalState
   await setSettingValue(GOLD_TG_SIGNAL_STATE_KEY, trimmed);
 }
 
-/**
- * Pure formatter producing the exact clean Telegram signal requested by the user:
- * NO signal ID, NO strategy name, NO timeframe, NO confidence %, NO analysis.
- */
-export function formatTelegramSignalMessage(sig: {
-  side: "BUY" | "SELL";
-  entryLow: number;
-  entryHigh: number;
-  initialSl: number;
-  tp1: number;
-  tp2?: number | null;
-  tp3?: number | null;
-  tpTargetsCount: 1 | 2 | 3;
-  rrRatio: number;
-}): string {
-  const header = sig.side === "BUY" ? "🟢 BUY SIGNAL" : "🔴 SELL SIGNAL";
-  const tpLines: string[] = [`• TP1: ${sig.tp1.toFixed(2)}`];
-  if (sig.tpTargetsCount >= 2 && sig.tp2 !== null && sig.tp2 !== undefined) {
-    tpLines.push(`• TP2: ${sig.tp2.toFixed(2)}`);
-  }
-  if (sig.tpTargetsCount >= 3 && sig.tp3 !== null && sig.tp3 !== undefined) {
-    tpLines.push(`• TP3: ${sig.tp3.toFixed(2)}`);
-  }
-
-  return [
-    header,
-    "",
-    `📍 Entry Zone: ${sig.entryLow.toFixed(2)} – ${sig.entryHigh.toFixed(2)}`,
-    "",
-    `🛑 Stop Loss: ${sig.initialSl.toFixed(2)}`,
-    "",
-    "🎯 Take Profit:",
-    ...tpLines,
-    "",
-    `⚖️ Risk/Reward: 1:${Number(sig.rrRatio.toFixed(1))}`,
-  ].join("\n");
-}
+// Signal formatter is imported from ./goldSignalTelegramCore to keep a single source of truth.
 
 export function priceDeltaToPips(deltaPrice: number, pipSize = 0.1): number {
   const safePip = Math.max(0.001, pipSize);
@@ -604,13 +572,26 @@ export function evaluateVirtualSignalTrailing(
  * Main lifecycle tick called by goldEngineRunner on every cycle.
  * 100% independent of broker balance, open positions, or trade execution.
  */
+async function editSignalCardIfPresent(
+  cfg: GoldTelegramSignalConfig,
+  sig: TelegramTrackedSignal
+): Promise<void> {
+  if (!cfg.autoUpdatesEnabled || !sig.telegramMessageId) return;
+  await sendChannelTelegramRaw({
+    channelId: cfg.channelId,
+    text: formatTelegramSignalMessage(sig),
+    editMessageId: sig.telegramMessageId,
+  }).catch(() => {});
+}
+
 export async function processTelegramSignalTick(params: {
   livePrice: number;
   analysis: ReturnType<typeof analyzeGoldSignals>;
+  secondaryAnalysis?: ReturnType<typeof analyzeGoldSignals> | null;
   newsLocked: boolean;
   now?: number;
 }): Promise<void> {
-  const { livePrice, analysis, newsLocked } = params;
+  const { livePrice, analysis, secondaryAnalysis, newsLocked } = params;
   const now = params.now ?? Date.now();
   if (!Number.isFinite(livePrice) || livePrice <= 0) return;
 
@@ -629,6 +610,7 @@ export async function processTelegramSignalTick(params: {
         state.completedSignals.unshift(sig);
         dirty = true;
         if (cfg.autoUpdatesEnabled) {
+          await editSignalCardIfPresent(cfg, sig);
           await deliverOrQueue(
             state,
             cfg.channelId,
@@ -651,6 +633,7 @@ export async function processTelegramSignalTick(params: {
         state.completedSignals.unshift(sig);
         dirty = true;
         if (cfg.autoUpdatesEnabled) {
+          await editSignalCardIfPresent(cfg, sig);
           const reason = hitSlBeforeEntry
             ? "price invalidated setup beyond Stop Loss before entry"
             : `price moved more than $${cfg.invalidationDistanceUsd.toFixed(2)} away from entry zone`;
@@ -699,6 +682,7 @@ export async function processTelegramSignalTick(params: {
       state.completedSignals.unshift(sig);
       dirty = true;
       if (cfg.autoUpdatesEnabled) {
+        await editSignalCardIfPresent(cfg, sig);
         const sign = sig.netPips >= 0 ? "+" : "";
         const emoji = sig.netPips > 1 ? "🔒" : Math.abs(sig.netPips) <= 1 ? "⚖️" : "🛑";
         const label =
@@ -736,6 +720,7 @@ export async function processTelegramSignalTick(params: {
       sig.status = "TP1_HIT";
       dirty = true;
       if (cfg.autoUpdatesEnabled) {
+        await editSignalCardIfPresent(cfg, sig);
         const pips = priceDeltaToPips(Math.abs(sig.tp1 - (sig.filledPrice ?? sig.entryMid)), cfg.pipSize);
         await deliverOrQueue(
           state,
@@ -749,6 +734,7 @@ export async function processTelegramSignalTick(params: {
       sig.status = "TP2_HIT";
       dirty = true;
       if (cfg.autoUpdatesEnabled) {
+        await editSignalCardIfPresent(cfg, sig);
         const pips = priceDeltaToPips(Math.abs(sig.tp2 - (sig.filledPrice ?? sig.entryMid)), cfg.pipSize);
         await deliverOrQueue(
           state,
@@ -763,6 +749,7 @@ export async function processTelegramSignalTick(params: {
       state.completedSignals.unshift(sig);
       dirty = true;
       if (cfg.autoUpdatesEnabled) {
+        await editSignalCardIfPresent(cfg, sig);
         await deliverOrQueue(
           state,
           cfg.channelId,
@@ -806,6 +793,7 @@ export async function processTelegramSignalTick(params: {
       dirty = true;
 
       if (cfg.autoUpdatesEnabled && cfg.trailingNotifyEnabled) {
+        await editSignalCardIfPresent(cfg, sig);
         const prefix =
           trail.eventKind === "BREAKEVEN"
             ? "⚖️ Breakeven Reached"
@@ -841,12 +829,16 @@ export async function processTelegramSignalTick(params: {
     const newsOk = cfg.allowDuringHighImpactNews || !newsLocked;
 
     if (condAllowed && cooldownOk && dailyCapOk && newsOk) {
-      const candidate = analysis.signals.find((s) => {
-        if (s.id.startsWith("MONITOR_") || s.status !== "ACTIVE") return false;
-        if (s.side === "BUY" && !cfg.allowBuy) return false;
-        if (s.side === "SELL" && !cfg.allowSell) return false;
-        return true;
-      });
+      const pickActive = (src?: ReturnType<typeof analyzeGoldSignals> | null) =>
+        src?.signals.find((s) => {
+          if (s.id.startsWith("MONITOR_") || s.status !== "ACTIVE") return false;
+          if (s.side === "BUY" && !cfg.allowBuy) return false;
+          if (s.side === "SELL" && !cfg.allowSell) return false;
+          return true;
+        });
+      const candidate =
+        pickActive(analysis) ||
+        (cfg.multiTimeframeScan ? pickActive(secondaryAnalysis) : undefined);
 
       if (candidate) {
         // Prevent duplicate signals for same side while one is already active/pending

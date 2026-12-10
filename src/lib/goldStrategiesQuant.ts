@@ -297,7 +297,7 @@ export function evaluateQuantStrategies(
           score += Math.max(0, 10 - age * 0.4);
           // OB bonus: opposite-color c0 with strong impulse c1
           if (c0.close < c0.open && Math.abs(c1.close - c1.open) >= atr * 0.9) score += 20;
-          if (score >= 55 && (!bestFvg || score > bestFvg.score)) {
+          if (score >= 65 && (!bestFvg || score > bestFvg.score)) {
             bestFvg = { side: "BUY", score, bottom: c0.high, top: c2.low, age };
           }
         }
@@ -314,7 +314,7 @@ export function evaluateQuantStrategies(
           if (cLast.close < ema200) score += 20;
           score += Math.max(0, 10 - age * 0.4);
           if (c0.close > c0.open && Math.abs(c1.close - c1.open) >= atr * 0.9) score += 20;
-          if (score >= 55 && (!bestFvg || score > bestFvg.score)) {
+          if (score >= 65 && (!bestFvg || score > bestFvg.score)) {
             bestFvg = { side: "SELL", score, bottom: c2.high, top: c0.low, age };
           }
         }
@@ -385,8 +385,8 @@ export function evaluateQuantStrategies(
     const high15 = Math.max(...prior15.map((c) => c.high));
     const low15 = Math.min(...prior15.map((c) => c.low));
 
-    if (wasCompressed && kalmanFlat && curRange >= atr * 1.05 && volRatio >= 1.05) {
-      if (cLast.close > high15 && cLast.close > cLast.open) {
+    if (wasCompressed && kalmanFlat && curRange >= atr * 1.1 && volRatio >= 1.25) {
+      if (cLast.close > high15 && cLast.close > cLast.open && cLast.close > ema200) {
         out.push({
           id: "SQUEEZE_KALMAN_BREAK",
           label: "Kalman Squeeze Breakout",
@@ -398,7 +398,7 @@ export function evaluateQuantStrategies(
           slMult: 1.3,
           allowChop: true,
         });
-      } else if (cLast.close < low15 && cLast.close < cLast.open) {
+      } else if (cLast.close < low15 && cLast.close < cLast.open && cLast.close < ema200) {
         out.push({
           id: "SQUEEZE_KALMAN_BREAK",
           label: "Kalman Squeeze Breakout",

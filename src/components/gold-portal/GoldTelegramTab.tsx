@@ -23,6 +23,7 @@ export default function GoldTelegramTab() {
     channelId: "-1005820529343",
     autoSignalsEnabled: true,
     autoUpdatesEnabled: true,
+    multiTimeframeScan: true,
     allowBuy: true,
     allowSell: true,
     entryZoneDistance: 0.5,
@@ -241,6 +242,7 @@ export default function GoldTelegramTab() {
             {[
               ["autoSignalsEnabled", "Auto Signal Publishing"],
               ["autoUpdatesEnabled", "Auto Signal Updates"],
+              ["multiTimeframeScan", "Scan 5m + 15m (Multi-TF)"],
               ["allowBuy", "Allow BUY Signals"],
               ["allowSell", "Allow SELL Signals"],
               ["allowDuringHighImpactNews", "Allow During High News"],

@@ -4,6 +4,7 @@ export interface GoldTelegramSignalConfig {
   channelId: string;
   autoSignalsEnabled: boolean;
   autoUpdatesEnabled: boolean;
+  multiTimeframeScan: boolean;
   allowBuy: boolean;
   allowSell: boolean;
   entryZoneDistance: number;
@@ -39,6 +40,7 @@ export const DEFAULT_GOLD_TG_SIGNAL_CONFIG: GoldTelegramSignalConfig = {
   channelId: DEFAULT_GOLD_SIGNAL_CHANNEL_ID,
   autoSignalsEnabled: true,
   autoUpdatesEnabled: true,
+  multiTimeframeScan: true,
   allowBuy: true,
   allowSell: true,
   entryZoneDistance: 0.5,
@@ -147,27 +149,50 @@ export function formatTelegramSignalMessage(sig: {
   entryLow: number;
   entryHigh: number;
   initialSl: number;
+  currentSl?: number;
   tp1: number;
   tp2?: number | null;
   tp3?: number | null;
   tpTargetsCount: 1 | 2 | 3;
   rrRatio: number;
+  status?: TelegramSignalStatus;
+  tp1Hit?: boolean;
+  tp2Hit?: boolean;
+  tp3Hit?: boolean;
+  netPips?: number;
 }): string {
-  const header = sig.side === "BUY" ? "🟢 BUY SIGNAL" : "🔴 SELL SIGNAL";
-  const tpLines: string[] = [`• TP1: ${sig.tp1.toFixed(2)}`];
+  const baseHeader = sig.side === "BUY" ? "🟢 BUY SIGNAL" : "🔴 SELL SIGNAL";
+  let statusBadge = "";
+  if (sig.status === "TP3_HIT") statusBadge = " • 🏆 FULL TARGET";
+  else if (sig.status === "TP2_HIT") statusBadge = " • 🎯 TP2 HIT";
+  else if (sig.status === "TP1_HIT") statusBadge = " • 🎯 TP1 HIT";
+  else if (sig.status === "SL_HIT") {
+    const pips = sig.netPips ?? 0;
+    const sign = pips >= 0 ? "+" : "";
+    statusBadge = ` • ${pips > 1 ? "🔒 LOCKED" : "🛑 CLOSED"} (${sign}${pips.toFixed(1)} Pips)`;
+  } else if (sig.status === "EXPIRED") statusBadge = " • ⏰ EXPIRED";
+  else if (sig.status === "CANCELLED") statusBadge = " • 🚫 CANCELLED";
+
+  const slVal = sig.currentSl !== undefined ? sig.currentSl : sig.initialSl;
+  const slChanged = Math.abs(slVal - sig.initialSl) >= 0.01;
+  const slLine = slChanged
+    ? `🛑 Stop Loss: ${slVal.toFixed(2)} (was ${sig.initialSl.toFixed(2)})`
+    : `🛑 Stop Loss: ${slVal.toFixed(2)}`;
+
+  const tpLines: string[] = [`• TP1: ${sig.tp1.toFixed(2)}${sig.tp1Hit ? " ✅" : ""}`];
   if (sig.tpTargetsCount >= 2 && sig.tp2 !== null && sig.tp2 !== undefined) {
-    tpLines.push(`• TP2: ${sig.tp2.toFixed(2)}`);
+    tpLines.push(`• TP2: ${sig.tp2.toFixed(2)}${sig.tp2Hit ? " ✅" : ""}`);
   }
   if (sig.tpTargetsCount >= 3 && sig.tp3 !== null && sig.tp3 !== undefined) {
-    tpLines.push(`• TP3: ${sig.tp3.toFixed(2)}`);
+    tpLines.push(`• TP3: ${sig.tp3.toFixed(2)}${sig.tp3Hit ? " ✅" : ""}`);
   }
 
   return [
-    header,
+    `${baseHeader}${statusBadge}`,
     "",
     `📍 Entry Zone: ${sig.entryLow.toFixed(2)} – ${sig.entryHigh.toFixed(2)}`,
     "",
-    `🛑 Stop Loss: ${sig.initialSl.toFixed(2)}`,
+    slLine,
     "",
     "🎯 Take Profit:",
     ...tpLines,
