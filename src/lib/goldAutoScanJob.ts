@@ -1,0 +1,312 @@
+import { getSettingValue, setSettingValue } from "./db";
+import { fetchPaginatedGoldCandles, SUPPORTED_TIMEFRAMES } from "./goldData";
+import { ALL_GOLD_STRATEGIES, GoldStrategyId, GoldTimeframe } from "./goldConstants";
+import { runGoldBacktestAsync } from "./goldBacktester";
+import { getGoldPortalConfig, saveGoldPortalConfig, type SignalFrequencyMode } from "./goldEngine";
+import {
+  buildAutoScanMatrixAndSummary,
+  targetBarsForYears,
+  type StrategyScanSummaryRow,
+  type StrategyTfScanCell,
+} from "./goldAutoScan";
+import type { GoldCandle } from "./ctrader";
+
+export const GOLD_AUTOSCAN_JOB_KEY = "gold_autoscan_job_v1";
+
+export interface GoldAutoScanJobState {
+  jobId: string;
+  status: "IDLE" | "RUNNING" | "COMPLETED" | "STOPPED" | "FAILED";
+  pct: number;
+  label: string;
+  detail: string;
+  timeframes: GoldTimeframe[];
+  years: 1 | 2 | 3;
+  minWinRate: number;
+  summary: StrategyScanSummaryRow[];
+  appliedTimeframes: GoldTimeframe[];
+  appliedStrategies: GoldStrategyId[];
+  error: string | null;
+  startedAt: number | null;
+  updatedAt: number;
+  completedAt: number | null;
+}
+
+const DEFAULT_JOB_STATE: GoldAutoScanJobState = {
+  jobId: "",
+  status: "IDLE",
+  pct: 0,
+  label: "",
+  detail: "",
+  timeframes: ["3m", "5m", "15m", "30m"],
+  years: 1,
+  minWinRate: 65,
+  summary: [],
+  appliedTimeframes: [],
+  appliedStrategies: [],
+  error: null,
+  startedAt: null,
+  updatedAt: 0,
+  completedAt: null,
+};
+
+const g = globalThis as unknown as {
+  __goldAutoScanJobAbort?: boolean;
+  __goldAutoScanRunningId?: string | null;
+};
+
+export async function getAutoScanJobState(): Promise<GoldAutoScanJobState> {
+  const saved = await getSettingValue<Partial<GoldAutoScanJobState>>(GOLD_AUTOSCAN_JOB_KEY);
+  const merged: GoldAutoScanJobState = {
+    ...DEFAULT_JOB_STATE,
+    ...(saved || {}),
+    timeframes: Array.isArray(saved?.timeframes) ? saved.timeframes : DEFAULT_JOB_STATE.timeframes,
+    summary: Array.isArray(saved?.summary) ? saved.summary : [],
+    appliedTimeframes: Array.isArray(saved?.appliedTimeframes) ? saved.appliedTimeframes : [],
+    appliedStrategies: Array.isArray(saved?.appliedStrategies) ? saved.appliedStrategies : [],
+  };
+  // If container restarted while a previous job was RUNNING, mark it cleanly as FAILED so user knows
+  if (merged.status === "RUNNING" && g.__goldAutoScanRunningId !== merged.jobId) {
+    merged.status = "FAILED";
+    merged.error = "Server restarted during scan — please start Auto-Scan again.";
+    await setSettingValue(GOLD_AUTOSCAN_JOB_KEY, merged).catch(() => {});
+  }
+  return merged;
+}
+
+async function persistJob(state: GoldAutoScanJobState) {
+  state.updatedAt = Date.now();
+  await setSettingValue(GOLD_AUTOSCAN_JOB_KEY, state).catch(() => {});
+}
+
+export async function stopAutoScanJob(): Promise<GoldAutoScanJobState> {
+  g.__goldAutoScanJobAbort = true;
+  const cur = await getAutoScanJobState();
+  if (cur.status === "RUNNING") {
+    cur.status = "STOPPED";
+    cur.label = "Auto-Scan stopped";
+    cur.detail = "Stopped by user";
+    g.__goldAutoScanRunningId = null;
+    await persistJob(cur);
+  }
+  return cur;
+}
+
+export async function startAutoScanJob(params: {
+  timeframes: GoldTimeframe[];
+  years: 1 | 2 | 3;
+  minWinRate: number;
+  frequency?: SignalFrequencyMode;
+  startingBalance?: number;
+  leverage?: number;
+  riskPct?: number;
+  spreadUsd?: number;
+  commissionPerLot?: number;
+  slippageUsd?: number;
+}): Promise<GoldAutoScanJobState> {
+  const validTfs = params.timeframes.filter((tf) => SUPPORTED_TIMEFRAMES.includes(tf));
+  if (validTfs.length === 0) {
+    throw new Error("Select at least 1 valid timeframe to scan.");
+  }
+
+  const jobId = `asj_${Date.now()}`;
+  g.__goldAutoScanJobAbort = false;
+  g.__goldAutoScanRunningId = jobId;
+
+  const job: GoldAutoScanJobState = {
+    jobId,
+    status: "RUNNING",
+    pct: 2,
+    label: `Starting Auto-Scan (${validTfs.join(", ")})`,
+    detail: `Preparing ${params.years}y candle scan at >= ${params.minWinRate}% win rate...`,
+    timeframes: validTfs,
+    years: params.years,
+    minWinRate: params.minWinRate,
+    summary: [],
+    appliedTimeframes: [],
+    appliedStrategies: [],
+    error: null,
+    startedAt: Date.now(),
+    updatedAt: Date.now(),
+    completedAt: null,
+  };
+  await persistJob(job);
+
+  // Run detached in background so page refreshes or browser closes never interrupt it
+  void runAutoScanJobWorker(job, params);
+  return job;
+}
+
+async function runAutoScanJobWorker(
+  job: GoldAutoScanJobState,
+  params: {
+    timeframes: GoldTimeframe[];
+    years: 1 | 2 | 3;
+    minWinRate: number;
+    frequency?: SignalFrequencyMode;
+    startingBalance?: number;
+    leverage?: number;
+    riskPct?: number;
+    spreadUsd?: number;
+    commissionPerLot?: number;
+    slippageUsd?: number;
+  }
+) {
+  try {
+    const savedCfg = await getGoldPortalConfig();
+    const frequency = (params.frequency || savedCfg.frequency || "BALANCED") as SignalFrequencyMode;
+    const startingBalance = Number(params.startingBalance || 10000);
+    const leverage = Number(params.leverage || 100);
+    const riskPct = Number(params.riskPct || savedCfg.riskPerTradePct || 1.0);
+    const spreadUsd = Number(params.spreadUsd ?? 0.25);
+    const commissionPerLot = Number(params.commissionPerLot ?? 6.0);
+    const slippageUsd = Number(params.slippageUsd ?? 0.08);
+
+    const allCells: StrategyTfScanCell[] = [];
+    const totalStages = job.timeframes.length;
+
+    for (let tfIdx = 0; tfIdx < totalStages; tfIdx++) {
+      if (g.__goldAutoScanJobAbort || g.__goldAutoScanRunningId !== job.jobId) {
+        job.status = "STOPPED";
+        await persistJob(job);
+        return;
+      }
+
+      const tf = job.timeframes[tfIdx];
+      const targetBars = targetBarsForYears(tf, job.years);
+      const mergedMap = new Map<number, GoldCandle>();
+      let endTimeSec: number | undefined = undefined;
+      let fromDate = "";
+      let toDate = "";
+
+      const maxChunks = Math.ceil(targetBars / 5000) + 2;
+      for (let step = 0; step < maxChunks; step++) {
+        if (g.__goldAutoScanJobAbort || g.__goldAutoScanRunningId !== job.jobId) {
+          job.status = "STOPPED";
+          await persistJob(job);
+          return;
+        }
+
+        const chunk = await fetchPaginatedGoldCandles({
+          timeframe: tf,
+          targetCount: tf === "1d" ? 8000 : 5000,
+          endTimeSec,
+        });
+        for (const c of chunk.candles) mergedMap.set(c.time, c);
+        const totalBars = mergedMap.size;
+
+        const times = Array.from(mergedMap.keys()).sort((a, b) => a - b);
+        if (times.length > 0) {
+          fromDate = new Date(times[0] * 1000).toISOString().slice(0, 10);
+          toDate = new Date(times[times.length - 1] * 1000).toISOString().slice(0, 10);
+        }
+
+        const tfBase = (tfIdx / totalStages) * 100;
+        const loadPart = Math.min(1, totalBars / targetBars) * (35 / totalStages);
+        job.pct = Math.min(99, Math.max(2, Math.round(tfBase + loadPart)));
+        job.label = `[${tfIdx + 1}/${totalStages}] Loading ${tf} (${job.years}y)`;
+        job.detail = `${totalBars.toLocaleString()} / ${targetBars.toLocaleString()} bars (${fromDate} → ${toDate})`;
+        await persistJob(job);
+
+        if (totalBars >= targetBars || !chunk.hasMoreHistory || chunk.candles.length === 0 || times.length === 0) {
+          break;
+        }
+        const oldest = times[0];
+        if (endTimeSec !== undefined && oldest >= endTimeSec) break;
+        endTimeSec = oldest - 1;
+      }
+
+      const candles = Array.from(mergedMap.values()).sort((a, b) => a.time - b.time);
+      if (candles.length < 120) continue;
+
+      for (let i = 0; i < ALL_GOLD_STRATEGIES.length; i++) {
+        if (g.__goldAutoScanJobAbort || g.__goldAutoScanRunningId !== job.jobId) {
+          job.status = "STOPPED";
+          await persistJob(job);
+          return;
+        }
+
+        const st = ALL_GOLD_STRATEGIES[i];
+        const tfBase = (tfIdx / totalStages) * 100 + 35 / totalStages;
+        const stratPart = ((i + 1) / ALL_GOLD_STRATEGIES.length) * (65 / totalStages);
+        job.pct = Math.min(99, Math.round(tfBase + stratPart));
+        job.label = `[${tfIdx + 1}/${totalStages}] ${tf}: Strategy ${i + 1}/${ALL_GOLD_STRATEGIES.length}`;
+        job.detail = `Testing ${st.name} on ${candles.length.toLocaleString()} ${tf} bars...`;
+        await persistJob(job);
+
+        const res = await runGoldBacktestAsync(
+          candles,
+          {
+            strategies: [st.id],
+            timeframe: tf,
+            frequency,
+            startingBalance,
+            leverage,
+            riskPct,
+            spreadUsd,
+            commissionPerLot,
+            slippageUsd,
+            candleLimit: candles.length,
+            configOverrides: {
+              skipDeadChop: savedCfg.skipDeadChop,
+              dayOfWeekBiasEnabled: savedCfg.dayOfWeekBiasEnabled,
+              atrSlMultiplier: savedCfg.atrSlMultiplier,
+              defaultRrRatio: savedCfg.defaultRrRatio,
+              maxLots: savedCfg.maxLots,
+              minConfirmingStrategies: 1,
+            },
+          },
+          { yieldEvery: 400, deadlineMs: Date.now() + 120_000 }
+        );
+
+        allCells.push({
+          strategyId: st.id,
+          strategyName: st.name,
+          timeframe: tf,
+          trades: Number(res.overall?.totalTrades || 0),
+          winRate: Number(res.overall?.winRate || 0),
+          netProfit: Number(res.overall?.netProfit || 0),
+          oosNetProfit: Number(res.outOfSample?.netProfit || 0),
+          profitFactor: Number(res.overall?.profitFactor || 0),
+          recencyScore: Number(res.recencyScore || 0),
+          decayingRecently: Boolean(res.decayingRecently),
+          passed: false,
+        });
+      }
+    }
+
+    const { strategiesByTimeframe, enabledStrategies, summary } = buildAutoScanMatrixAndSummary(
+      allCells,
+      job.timeframes,
+      job.minWinRate
+    );
+
+    const activeTfs = Object.keys(strategiesByTimeframe) as GoldTimeframe[];
+    await saveGoldPortalConfig({
+      strategiesByTimeframe,
+      enabledStrategies: enabledStrategies.length > 0 ? enabledStrategies : savedCfg.enabledStrategies,
+      enabledTimeframes: activeTfs.length > 0 ? activeTfs : savedCfg.enabledTimeframes,
+      timeframe: activeTfs[0] || savedCfg.timeframe,
+    });
+
+    job.status = "COMPLETED";
+    job.pct = 100;
+    job.summary = summary;
+    job.appliedTimeframes = activeTfs;
+    job.appliedStrategies = enabledStrategies;
+    job.completedAt = Date.now();
+    job.label = "Auto-Scan Complete";
+    job.detail =
+      enabledStrategies.length > 0
+        ? `Auto-selected ${enabledStrategies.length} winning strategies across ${activeTfs.join(", ")} (>= ${job.minWinRate}% WR)`
+        : `No strategies met >= ${job.minWinRate}% win rate across ${job.timeframes.join(", ")}`;
+    g.__goldAutoScanRunningId = null;
+    await persistJob(job);
+  } catch (err: any) {
+    job.status = "FAILED";
+    job.error = err?.message || "Strategy Auto-Scan failed";
+    job.label = "Auto-Scan Failed";
+    job.detail = job.error || "";
+    g.__goldAutoScanRunningId = null;
+    await persistJob(job);
+  }
+}

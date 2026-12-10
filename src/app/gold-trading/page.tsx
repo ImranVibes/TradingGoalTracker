@@ -1190,6 +1190,64 @@ export default function GoldTradingPortalPage() {
     refreshPortal(selectedTf);
   };
 
+  const syncAutoScanJob = useCallback(async (fromPoll = false) => {
+    try {
+      const res = await fetch("/api/gold-portal/auto-scan-job", { cache: "no-store" });
+      const d = await res.json();
+      const job = d?.job;
+      if (!d?.success || !job || job.status === "IDLE") return;
+
+      if (Array.isArray(job.summary) && job.summary.length > 0) {
+        setStratScanSummary(job.summary);
+      }
+
+      if (job.status === "RUNNING") {
+        setStratScanProgress({
+          active: true,
+          pct: Number(job.pct || 2),
+          label: job.label || "Auto-Scanning...",
+          detail: job.detail || "",
+        });
+      } else if (job.status === "COMPLETED") {
+        setStratScanProgress({
+          active: false,
+          pct: 100,
+          label: job.label || "Auto-Scan Complete",
+          detail: job.detail || "",
+        });
+        if (fromPoll) {
+          refreshPortal(selectedTf);
+          showToast(
+            "ok",
+            job.appliedStrategies?.length > 0
+              ? `Auto-Scan applied ${job.appliedStrategies.length} winning strategies across ${(job.appliedTimeframes || []).join("/")}!`
+              : job.detail || "Auto-Scan complete."
+          );
+        }
+      } else if (job.status === "STOPPED") {
+        setStratScanProgress(null);
+        if (fromPoll) showToast("err", "Strategy Auto-Scan stopped.");
+      } else if (job.status === "FAILED") {
+        setStratScanProgress(null);
+        if (fromPoll) showToast("err", job.error || "Strategy Auto-Scan failed.");
+      }
+    } catch {
+      // silent retry on next poll
+    }
+  }, [refreshPortal, selectedTf, showToast]);
+
+  useEffect(() => {
+    void syncAutoScanJob(false);
+  }, [syncAutoScanJob]);
+
+  useEffect(() => {
+    if (!stratScanProgress?.active) return;
+    const id = setInterval(() => {
+      void syncAutoScanJob(true);
+    }, 2000);
+    return () => clearInterval(id);
+  }, [stratScanProgress?.active, syncAutoScanJob]);
+
   const runStrategyMatrixAutoScan = async () => {
     if (stratScanTfs.length === 0) {
       showToast("err", "Select at least 1 timeframe to scan.");
@@ -1197,145 +1255,34 @@ export default function GoldTradingPortalPage() {
     }
     stratScanAbortRef.current = false;
     setStratScanSummary([]);
-    const allCells: StrategyTfScanCell[] = [];
-    const totalStages = stratScanTfs.length;
+    setStratScanProgress({
+      active: true,
+      pct: 2,
+      label: `Starting Auto-Scan (${stratScanTfs.join(", ")})`,
+      detail: "Launching background server scan (continues even if you refresh)...",
+    });
 
     try {
-      for (let tfIdx = 0; tfIdx < totalStages; tfIdx++) {
-        if (stratScanAbortRef.current) {
-          setStratScanProgress(null);
-          showToast("err", "Strategy Auto-Scan stopped.");
-          return;
-        }
-        const tf = stratScanTfs[tfIdx];
-        const targetBars = targetBarsForYears(tf, stratScanYears);
-        const datasetId = `sscan_${tf}_${Date.now()}`;
-        let totalBars = 0;
-        let endTimeSec: number | undefined = undefined;
-        let fromDate = "";
-        let toDate = "";
-
-        const maxChunks = Math.ceil(targetBars / 5000) + 2;
-        for (let step = 0; step < maxChunks; step++) {
-          if (stratScanAbortRef.current) {
-            setStratScanProgress(null);
-            showToast("err", "Strategy Auto-Scan stopped.");
-            return;
-          }
-          const res: Response = await fetch("/api/gold-portal/backtest-progressive", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              action: "fetch_chunk",
-              datasetId,
-              timeframe: tf,
-              chunkSize: 5000,
-              endTimeSec,
-            }),
-          });
-          const d: any = await res.json();
-          if (!d.success) throw new Error(d.error || `Failed loading ${tf} candles`);
-          totalBars = Number(d.totalBars || 0);
-          fromDate = d.fromDate || fromDate;
-          toDate = d.toDate || toDate;
-
-          const tfBase = (tfIdx / totalStages) * 100;
-          const loadPart = Math.min(1, totalBars / targetBars) * (35 / totalStages);
-          setStratScanProgress({
-            active: true,
-            pct: Math.min(99, Math.max(2, Math.round(tfBase + loadPart))),
-            label: `[${tfIdx + 1}/${totalStages}] Loading ${tf} (${stratScanYears}y)`,
-            detail: `${totalBars.toLocaleString()} / ${targetBars.toLocaleString()} bars (${fromDate} → ${toDate})`,
-          });
-
-          if (totalBars >= targetBars || !d.hasMoreHistory || !d.oldestTimestamp) break;
-          if (endTimeSec !== undefined && Number(d.oldestTimestamp) >= endTimeSec) break;
-          endTimeSec = Number(d.oldestTimestamp) - 1;
-        }
-
-        if (totalBars < 120) continue;
-
-        for (let i = 0; i < ALL_GOLD_STRATEGIES.length; i++) {
-          if (stratScanAbortRef.current) {
-            setStratScanProgress(null);
-            showToast("err", "Strategy Auto-Scan stopped.");
-            return;
-          }
-          const st = ALL_GOLD_STRATEGIES[i];
-          const tfBase = (tfIdx / totalStages) * 100 + 35 / totalStages;
-          const stratPart = ((i + 1) / ALL_GOLD_STRATEGIES.length) * (65 / totalStages);
-          setStratScanProgress({
-            active: true,
-            pct: Math.min(99, Math.round(tfBase + stratPart)),
-            label: `[${tfIdx + 1}/${totalStages}] ${tf}: Strategy ${i + 1}/${ALL_GOLD_STRATEGIES.length}`,
-            detail: `Testing ${st.name} on ${totalBars.toLocaleString()} ${tf} bars...`,
-          });
-
-          const res = await fetch("/api/gold-portal/backtest-progressive", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              action: "run_strategy",
-              datasetId,
-              strategyId: st.id,
-              frequency: config?.frequency || "BALANCED",
-              startingBalance: localDemo?.settings?.startingBalance || 10000,
-              leverage: localDemo?.settings?.leverage || 100,
-              riskPct: config?.riskPerTradePct || 1.0,
-              spreadUsd: localDemo?.settings?.spreadUsd ?? 0.25,
-              commissionPerLot: localDemo?.settings?.commissionPerLot ?? 6.0,
-              slippageUsd: localDemo?.settings?.slippageUsd ?? 0.08,
-            }),
-          });
-          const d = await res.json();
-          if (d.success && d.comparison) {
-            const c = d.comparison;
-            allCells.push({
-              strategyId: st.id,
-              strategyName: st.name,
-              timeframe: tf,
-              trades: Number(c.overall?.totalTrades || 0),
-              winRate: Number(c.overall?.winRate || 0),
-              netProfit: Number(c.overall?.netProfit || 0),
-              oosNetProfit: Number(c.outOfSample?.netProfit || 0),
-              profitFactor: Number(c.overall?.profitFactor || 0),
-              recencyScore: Number(c.recencyScore || 0),
-              decayingRecently: Boolean(c.decayingRecently),
-              passed: false,
-            });
-          }
-        }
-      }
-
-      const { strategiesByTimeframe, enabledStrategies, summary } = buildAutoScanMatrixAndSummary(
-        allCells,
-        stratScanTfs,
-        stratScanMinWinRate
-      );
-      setStratScanSummary(summary);
-      setStratScanProgress({
-        active: false,
-        pct: 100,
-        label: `Auto-Scan Complete (${stratScanTfs.join(", ")})`,
-        detail: `${enabledStrategies.length} strategies qualified (>= ${stratScanMinWinRate}% win rate & positive recent OOS)`,
+      const res = await fetch("/api/gold-portal/auto-scan-job", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "start",
+          timeframes: stratScanTfs,
+          years: stratScanYears,
+          minWinRate: stratScanMinWinRate,
+          frequency: config?.frequency || "BALANCED",
+          startingBalance: localDemo?.settings?.startingBalance || 10000,
+          leverage: localDemo?.settings?.leverage || 100,
+          riskPct: config?.riskPerTradePct || 1.0,
+          spreadUsd: localDemo?.settings?.spreadUsd ?? 0.25,
+          commissionPerLot: localDemo?.settings?.commissionPerLot ?? 6.0,
+          slippageUsd: localDemo?.settings?.slippageUsd ?? 0.08,
+        }),
       });
-
-      if (enabledStrategies.length > 0) {
-        await updateConfig(
-          {
-            enabledStrategies,
-            strategiesByTimeframe,
-            enabledTimeframes: stratScanTfs,
-          },
-          true
-        );
-        showToast(
-          "ok",
-          `Auto-Scan applied ${enabledStrategies.length} winning strategies across ${stratScanTfs.join("/")}!`
-        );
-      } else {
-        showToast("err", `No strategies met >= ${stratScanMinWinRate}% win rate + positive OOS. Try lowering min win rate.`);
-      }
+      const d = await res.json();
+      if (!d?.success) throw new Error(d?.error || "Failed to start Strategy Auto-Scan");
+      showToast("ok", "Strategy Auto-Scan started in background — safe to refresh!");
     } catch (err: any) {
       setStratScanProgress(null);
       showToast("err", err?.message || "Strategy Auto-Scan failed");
@@ -2801,8 +2748,14 @@ export default function GoldTradingPortalPage() {
                         {stratScanProgress?.active && (
                           <button
                             type="button"
-                            onClick={() => {
+                            onClick={async () => {
                               stratScanAbortRef.current = true;
+                              await fetch("/api/gold-portal/auto-scan-job", {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({ action: "stop" }),
+                              }).catch(() => {});
+                              setStratScanProgress(null);
                             }}
                             className="px-2.5 py-1.5 rounded-lg bg-rose-500/20 border border-rose-500/40 text-rose-300 font-bold text-[10px]"
                           >
