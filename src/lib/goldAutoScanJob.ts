@@ -1,7 +1,7 @@
 import { getSettingValue, setSettingValue } from "./db";
 import { fetchPaginatedGoldCandles, SUPPORTED_TIMEFRAMES } from "./goldData";
 import { ALL_GOLD_STRATEGIES, GoldStrategyId, GoldTimeframe } from "./goldConstants";
-import { runGoldBacktestAsync } from "./goldBacktester";
+import { runMultiStrategyScanAsync } from "./goldBacktester";
 import { getGoldPortalConfig, saveGoldPortalConfig, type SignalFrequencyMode } from "./goldEngine";
 import {
   buildAutoScanMatrixAndSummary,
@@ -230,71 +230,77 @@ async function runAutoScanJobWorker(
       mergedMap.clear();
       if (candles.length < 120) continue;
 
-      for (let i = 0; i < ALL_GOLD_STRATEGIES.length; i++) {
+      const remainingStrategies = ALL_GOLD_STRATEGIES.filter(
+        (st) => !doneKeys.has(`${tf}:${st.id}`)
+      );
+      if (remainingStrategies.length > 0) {
+        const tfBase = (tfIdx / totalStages) * 100 + 35 / totalStages;
+        const tfSpan = 65 / totalStages;
+        job.pct = Math.min(99, Math.round(tfBase));
+        job.label = `[${tfIdx + 1}/${totalStages}] ${tf}: Scanning all ${remainingStrategies.length} strategies`;
+        job.detail = `Evaluating ${candles.length.toLocaleString()} ${tf} bars in single-pass mode...`;
+        await persistJob(job);
+
+        const summaries = await runMultiStrategyScanAsync(
+          candles,
+          {
+            strategies: remainingStrategies.map((s) => s.id),
+            timeframe: tf,
+            frequency,
+            startingBalance,
+            leverage,
+            riskPct,
+            spreadUsd,
+            commissionPerLot,
+            slippageUsd,
+            candleLimit: candles.length,
+            configOverrides: {
+              skipDeadChop: savedCfg.skipDeadChop,
+              dayOfWeekBiasEnabled: savedCfg.dayOfWeekBiasEnabled,
+              atrSlMultiplier: savedCfg.atrSlMultiplier,
+              defaultRrRatio: savedCfg.defaultRrRatio,
+              maxLots: savedCfg.maxLots,
+              minConfirmingStrategies: 1,
+            },
+          },
+          {
+            yieldEvery: 250,
+            onProgress: async (barIdx, totalBars) => {
+              if (g.__goldAutoScanJobAbort || g.__goldAutoScanRunningId !== job.jobId) return;
+              const frac = totalBars > 0 ? barIdx / totalBars : 0;
+              job.pct = Math.min(99, Math.round(tfBase + frac * tfSpan));
+              job.detail = `Scanned ${barIdx.toLocaleString()} / ${totalBars.toLocaleString()} ${tf} bars across ${remainingStrategies.length} strategies`;
+              await persistJob(job);
+            },
+          }
+        );
+
         if (g.__goldAutoScanJobAbort || g.__goldAutoScanRunningId !== job.jobId) {
           job.status = "STOPPED";
           await persistJob(job);
           return;
         }
 
-        const st = ALL_GOLD_STRATEGIES[i];
-        if (doneKeys.has(`${tf}:${st.id}`)) continue;
-
-        const tfBase = (tfIdx / totalStages) * 100 + 35 / totalStages;
-        const stratPart = ((i + 1) / ALL_GOLD_STRATEGIES.length) * (65 / totalStages);
-        job.pct = Math.min(99, Math.round(tfBase + stratPart));
-        job.label = `[${tfIdx + 1}/${totalStages}] ${tf}: Strategy ${i + 1}/${ALL_GOLD_STRATEGIES.length}`;
-        job.detail = `Testing ${st.name} on ${candles.length.toLocaleString()} ${tf} bars...`;
-        await persistJob(job);
-
-        try {
-          const res = await runGoldBacktestAsync(
-            candles,
-            {
-              strategies: [st.id],
-              timeframe: tf,
-              frequency,
-              startingBalance,
-              leverage,
-              riskPct,
-              spreadUsd,
-              commissionPerLot,
-              slippageUsd,
-              candleLimit: candles.length,
-              configOverrides: {
-                skipDeadChop: savedCfg.skipDeadChop,
-                dayOfWeekBiasEnabled: savedCfg.dayOfWeekBiasEnabled,
-                atrSlMultiplier: savedCfg.atrSlMultiplier,
-                defaultRrRatio: savedCfg.defaultRrRatio,
-                maxLots: savedCfg.maxLots,
-                minConfirmingStrategies: 1,
-              },
-            },
-            { yieldEvery: 250, deadlineMs: Date.now() + 90_000 }
-          );
-
-          const cell: StrategyTfScanCell = {
+        for (const st of remainingStrategies) {
+          const s = summaries[st.id];
+          if (!s) continue;
+          allCells.push({
             strategyId: st.id,
             strategyName: st.name,
             timeframe: tf,
-            trades: Number(res.overall?.totalTrades || 0),
-            winRate: Number(res.overall?.winRate || 0),
-            netProfit: Number(res.overall?.netProfit || 0),
-            oosNetProfit: Number(res.outOfSample?.netProfit || 0),
-            profitFactor: Number(res.overall?.profitFactor || 0),
-            recencyScore: Number(res.recencyScore || 0),
-            decayingRecently: Boolean(res.decayingRecently),
+            trades: s.trades,
+            winRate: s.winRate,
+            netProfit: s.netProfit,
+            oosNetProfit: s.oosNetProfit,
+            profitFactor: s.profitFactor,
+            recencyScore: s.recencyScore,
+            decayingRecently: s.decayingRecently,
             passed: false,
-          };
-          allCells.push(cell);
+          });
           doneKeys.add(`${tf}:${st.id}`);
-          job.cells = allCells;
-        } catch (stratErr: any) {
-          console.warn(`[AutoScan] Skipping ${st.id} on ${tf}:`, stratErr?.message || stratErr);
         }
-
-        // Yield briefly so Coolify healthcheck & live trading worker never starve
-        await new Promise((r) => setTimeout(r, 20));
+        job.cells = allCells;
+        await persistJob(job);
       }
       candles.length = 0;
     }
