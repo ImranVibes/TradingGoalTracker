@@ -1,0 +1,308 @@
+export const DEFAULT_GOLD_SIGNAL_CHANNEL_ID = "-1005820529343";
+
+export interface GoldTelegramSignalConfig {
+  channelId: string;
+  autoSignalsEnabled: boolean;
+  autoUpdatesEnabled: boolean;
+  allowBuy: boolean;
+  allowSell: boolean;
+  entryZoneDistance: number;
+  slMethod: "ATR_STRUCTURE" | "FIXED_PIPS";
+  slAtrMultiplier: number;
+  fixedSlPips: number;
+  tpTargetsCount: 1 | 2 | 3;
+  tp1Rr: number;
+  tp2Rr: number;
+  tp3Rr: number;
+  maxSignalsPerDay: number;
+  minMinutesBetweenSignals: number;
+  allowDuringHighImpactNews: boolean;
+  allowedMarketConditions: string[];
+  signalExpiryMinutes: number;
+  invalidationDistanceUsd: number;
+  pipSize: number;
+  trailingEnabled: boolean;
+  trailingStartPips: number;
+  trailingDistancePips: number;
+  trailingNotifyEnabled: boolean;
+  breakevenEnabled: boolean;
+  breakevenTriggerPips: number;
+  profitLockEnabled: boolean;
+  profitLockTriggerPips: number;
+  profitLockOffsetPips: number;
+  dailyReportEnabled: boolean;
+  weeklyReportEnabled: boolean;
+  monthlyReportEnabled: boolean;
+}
+
+export const DEFAULT_GOLD_TG_SIGNAL_CONFIG: GoldTelegramSignalConfig = {
+  channelId: DEFAULT_GOLD_SIGNAL_CHANNEL_ID,
+  autoSignalsEnabled: true,
+  autoUpdatesEnabled: true,
+  allowBuy: true,
+  allowSell: true,
+  entryZoneDistance: 0.5,
+  slMethod: "ATR_STRUCTURE",
+  slAtrMultiplier: 1.35,
+  fixedSlPips: 40,
+  tpTargetsCount: 3,
+  tp1Rr: 1.0,
+  tp2Rr: 1.8,
+  tp3Rr: 2.5,
+  maxSignalsPerDay: 12,
+  minMinutesBetweenSignals: 15,
+  allowDuringHighImpactNews: false,
+  allowedMarketConditions: ["ALL"],
+  signalExpiryMinutes: 60,
+  invalidationDistanceUsd: 8.0,
+  pipSize: 0.1,
+  trailingEnabled: true,
+  trailingStartPips: 25,
+  trailingDistancePips: 15,
+  trailingNotifyEnabled: true,
+  breakevenEnabled: true,
+  breakevenTriggerPips: 15,
+  profitLockEnabled: true,
+  profitLockTriggerPips: 35,
+  profitLockOffsetPips: 12,
+  dailyReportEnabled: true,
+  weeklyReportEnabled: true,
+  monthlyReportEnabled: true,
+};
+
+export type TelegramSignalStatus =
+  | "PENDING_ENTRY"
+  | "ACTIVE"
+  | "TP1_HIT"
+  | "TP2_HIT"
+  | "TP3_HIT"
+  | "SL_HIT"
+  | "EXPIRED"
+  | "CANCELLED";
+
+export interface TelegramTrackedSignal {
+  id: string;
+  side: "BUY" | "SELL";
+  entryLow: number;
+  entryHigh: number;
+  entryMid: number;
+  filledPrice: number | null;
+  filledAt: number | null;
+  initialSl: number;
+  currentSl: number;
+  tp1: number;
+  tp2: number | null;
+  tp3: number | null;
+  tpTargetsCount: 1 | 2 | 3;
+  rrRatio: number;
+  status: TelegramSignalStatus;
+  tp1Hit: boolean;
+  tp2Hit: boolean;
+  tp3Hit: boolean;
+  breakevenMoved: boolean;
+  profitLocked: boolean;
+  trailingActive: boolean;
+  bestPrice: number;
+  createdAt: number;
+  expiresAt: number;
+  closedAt: number | null;
+  closePrice: number | null;
+  netPips: number;
+  outcome: "WIN" | "LOSS" | "BREAKEVEN" | "NONE";
+  telegramMessageId: number | null;
+  conditionAtCreation: string;
+}
+
+export interface SignalPnlReportStats {
+  periodLabel: string;
+  totalSignals: number;
+  wins: number;
+  losses: number;
+  breakevens: number;
+  winRate: number;
+  winningPips: number;
+  losingPips: number;
+  netPips: number;
+  avgWinPips: number;
+  avgLossPips: number;
+}
+
+export function normalizeChannelId(raw?: string | null): string {
+  const trimmed = String(raw || "").trim();
+  return trimmed || DEFAULT_GOLD_SIGNAL_CHANNEL_ID;
+}
+
+export function priceDeltaToPips(deltaPrice: number, pipSize = 0.1): number {
+  const safePip = Math.max(0.001, pipSize);
+  return Number((deltaPrice / safePip).toFixed(1));
+}
+
+export function pipsToPriceDelta(pips: number, pipSize = 0.1): number {
+  const safePip = Math.max(0.001, pipSize);
+  return Number((pips * safePip).toFixed(2));
+}
+
+export function formatTelegramSignalMessage(sig: {
+  side: "BUY" | "SELL";
+  entryLow: number;
+  entryHigh: number;
+  initialSl: number;
+  tp1: number;
+  tp2?: number | null;
+  tp3?: number | null;
+  tpTargetsCount: 1 | 2 | 3;
+  rrRatio: number;
+}): string {
+  const header = sig.side === "BUY" ? "🟢 BUY SIGNAL" : "🔴 SELL SIGNAL";
+  const tpLines: string[] = [`• TP1: ${sig.tp1.toFixed(2)}`];
+  if (sig.tpTargetsCount >= 2 && sig.tp2 !== null && sig.tp2 !== undefined) {
+    tpLines.push(`• TP2: ${sig.tp2.toFixed(2)}`);
+  }
+  if (sig.tpTargetsCount >= 3 && sig.tp3 !== null && sig.tp3 !== undefined) {
+    tpLines.push(`• TP3: ${sig.tp3.toFixed(2)}`);
+  }
+
+  return [
+    header,
+    "",
+    `📍 Entry Zone: ${sig.entryLow.toFixed(2)} – ${sig.entryHigh.toFixed(2)}`,
+    "",
+    `🛑 Stop Loss: ${sig.initialSl.toFixed(2)}`,
+    "",
+    "🎯 Take Profit:",
+    ...tpLines,
+    "",
+    `⚖️ Risk/Reward: 1:${Number(sig.rrRatio.toFixed(1))}`,
+  ].join("\n");
+}
+
+export function computeSignalPnlStats(
+  completedSignals: TelegramTrackedSignal[],
+  periodLabel: string,
+  fromMs?: number,
+  toMs?: number
+): SignalPnlReportStats {
+  const filtered = completedSignals.filter((s) => {
+    if (s.outcome === "NONE") return false;
+    const t = s.closedAt || s.createdAt;
+    if (fromMs !== undefined && t < fromMs) return false;
+    if (toMs !== undefined && t > toMs) return false;
+    return true;
+  });
+
+  let wins = 0;
+  let losses = 0;
+  let breakevens = 0;
+  let winningPips = 0;
+  let losingPips = 0;
+
+  for (const s of filtered) {
+    if (s.outcome === "WIN" && s.netPips > 0) {
+      wins += 1;
+      winningPips += s.netPips;
+    } else if (s.outcome === "LOSS" && s.netPips < 0) {
+      losses += 1;
+      losingPips += Math.abs(s.netPips);
+    } else {
+      breakevens += 1;
+    }
+  }
+
+  const totalSignals = filtered.length;
+  const netPips = Number((winningPips - losingPips).toFixed(1));
+  const winRate = totalSignals > 0 ? Number(((wins / totalSignals) * 100).toFixed(2)) : 0;
+  const avgWinPips = wins > 0 ? Number((winningPips / wins).toFixed(1)) : 0;
+  const avgLossPips = losses > 0 ? Number((losingPips / losses).toFixed(1)) : 0;
+
+  return {
+    periodLabel,
+    totalSignals,
+    wins,
+    losses,
+    breakevens,
+    winRate,
+    winningPips: Number(winningPips.toFixed(1)),
+    losingPips: Number(losingPips.toFixed(1)),
+    netPips,
+    avgWinPips,
+    avgLossPips,
+  };
+}
+
+export function formatTelegramPerformanceReport(
+  title: string,
+  stats: SignalPnlReportStats
+): string {
+  const winStr = `+${Math.round(stats.winningPips).toLocaleString("en-US")}`;
+  const lossStr = `-${Math.round(stats.losingPips).toLocaleString("en-US")}`;
+  const netSign = stats.netPips >= 0 ? "+" : "";
+  const netStr = `${netSign}${Math.round(stats.netPips).toLocaleString("en-US")}`;
+
+  return [
+    `📊 ${title}`,
+    "",
+    `🟢 Winning Pips: ${winStr}`,
+    `🔴 Losing Pips: ${lossStr}`,
+    "",
+    `💰 Net Profit: ${netStr} Pips`,
+    "",
+    `✅ Wins: ${stats.wins}`,
+    `❌ Losses: ${stats.losses}`,
+    `⚖️ Breakeven: ${stats.breakevens}`,
+    "",
+    `🎯 Win Rate: ${stats.winRate.toFixed(2)}%`,
+  ].join("\n");
+}
+
+export function evaluateVirtualSignalTrailing(
+  sig: TelegramTrackedSignal,
+  livePrice: number,
+  cfg: GoldTelegramSignalConfig
+): {
+  newSl: number;
+  prevSl: number;
+  eventKind: "BREAKEVEN" | "PROFIT_LOCK" | "TRAILING" | null;
+} {
+  const entry = sig.filledPrice ?? sig.entryMid;
+  const prevSl = sig.currentSl;
+  let candidateSl = prevSl;
+  let eventKind: "BREAKEVEN" | "PROFIT_LOCK" | "TRAILING" | null = null;
+
+  const profitPrice = sig.side === "BUY" ? livePrice - entry : entry - livePrice;
+  const profitPips = priceDeltaToPips(profitPrice, cfg.pipSize);
+
+  if (cfg.breakevenEnabled && !sig.breakevenMoved && profitPips >= cfg.breakevenTriggerPips) {
+    candidateSl = entry;
+    eventKind = "BREAKEVEN";
+  }
+
+  if (cfg.profitLockEnabled && !sig.profitLocked && profitPips >= cfg.profitLockTriggerPips) {
+    const lockDelta = pipsToPriceDelta(cfg.profitLockOffsetPips, cfg.pipSize);
+    const lockSl = sig.side === "BUY" ? entry + lockDelta : entry - lockDelta;
+    if ((sig.side === "BUY" && lockSl > candidateSl) || (sig.side === "SELL" && lockSl < candidateSl)) {
+      candidateSl = lockSl;
+      eventKind = "PROFIT_LOCK";
+    }
+  }
+
+  if (cfg.trailingEnabled && profitPips >= cfg.trailingStartPips) {
+    const trailDist = pipsToPriceDelta(cfg.trailingDistancePips, cfg.pipSize);
+    const trailSl = sig.side === "BUY" ? livePrice - trailDist : livePrice + trailDist;
+    if ((sig.side === "BUY" && trailSl > candidateSl) || (sig.side === "SELL" && trailSl < candidateSl)) {
+      if (Math.abs(trailSl - prevSl) >= cfg.pipSize) {
+        candidateSl = trailSl;
+        eventKind = "TRAILING";
+      }
+    }
+  }
+
+  candidateSl = Number(candidateSl.toFixed(2));
+  if (sig.side === "BUY" && candidateSl <= prevSl) {
+    return { newSl: prevSl, prevSl, eventKind: null };
+  }
+  if (sig.side === "SELL" && candidateSl >= prevSl) {
+    return { newSl: prevSl, prevSl, eventKind: null };
+  }
+
+  return { newSl: candidateSl, prevSl, eventKind };
+}

@@ -36,6 +36,7 @@ import {
   saveLocalDemoAccount,
 } from "@/lib/goldDemoAccount";
 import { notifyGoldError, notifyGoldTradeClosed, notifyGoldTradeOpened } from "@/lib/goldTelegram";
+import { processTelegramSignalTick } from "@/lib/goldSignalTelegram";
 import {
   amendBinanceGoldSLTP,
   BinanceGoldSnapshot,
@@ -487,6 +488,14 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         });
       }
     }
+
+    await processTelegramSignalTick({
+      livePrice,
+      analysis,
+      newsLocked: Boolean(newsLockout.isLocked),
+    }).catch((err) => {
+      console.error("[goldSignalTelegram] tick error:", err?.message || err);
+    });
 
     let autoActionMsg: string | null = null;
     if (config.mode === "FULL_AUTO") {
