@@ -841,8 +841,8 @@ export async function processTelegramSignalTick(params: {
     const newsOk = cfg.allowDuringHighImpactNews || !newsLocked;
 
     if (condAllowed && cooldownOk && dailyCapOk && newsOk) {
-      const candidate = analysis.signals.find((s: { id: string; side: "BUY" | "SELL" }) => {
-        if (s.id.startsWith("MONITOR_")) return false;
+      const candidate = analysis.signals.find((s) => {
+        if (s.id.startsWith("MONITOR_") || s.status !== "ACTIVE") return false;
         if (s.side === "BUY" && !cfg.allowBuy) return false;
         if (s.side === "SELL" && !cfg.allowSell) return false;
         return true;
@@ -858,45 +858,57 @@ export async function processTelegramSignalTick(params: {
           const entryHigh = Number((entryMid + halfZone).toFixed(2));
 
           const atr = Math.max(0.5, analysis.overview.atr || 2.5);
+          const useSignalLevels = cfg.slMethod === "ATR_STRUCTURE" && candidate.stopLoss > 0;
           const slDist =
             cfg.slMethod === "FIXED_PIPS"
               ? Math.max(cfg.pipSize * 5, pipsToPriceDelta(cfg.fixedSlPips, cfg.pipSize))
-              : Math.max(1.2, Number((atr * cfg.slAtrMultiplier).toFixed(2)));
+              : useSignalLevels
+                ? Math.max(0.5, Math.abs(entryMid - candidate.stopLoss))
+                : Math.max(1.2, Number((atr * cfg.slAtrMultiplier).toFixed(2)));
 
-          const initialSl = Number(
-            (candidate.side === "BUY" ? entryMid - slDist : entryMid + slDist).toFixed(2)
-          );
-          const tp1 = Number(
-            (candidate.side === "BUY"
-              ? entryMid + slDist * cfg.tp1Rr
-              : entryMid - slDist * cfg.tp1Rr
-            ).toFixed(2)
-          );
+          const initialSl = useSignalLevels
+            ? Number(candidate.stopLoss.toFixed(2))
+            : Number((candidate.side === "BUY" ? entryMid - slDist : entryMid + slDist).toFixed(2));
+          const tp1 =
+            useSignalLevels && candidate.tp1 > 0
+              ? Number(candidate.tp1.toFixed(2))
+              : Number(
+                  (candidate.side === "BUY"
+                    ? entryMid + slDist * cfg.tp1Rr
+                    : entryMid - slDist * cfg.tp1Rr
+                  ).toFixed(2)
+                );
           const tp2 =
             cfg.tpTargetsCount >= 2
-              ? Number(
-                  (candidate.side === "BUY"
-                    ? entryMid + slDist * cfg.tp2Rr
-                    : entryMid - slDist * cfg.tp2Rr
-                  ).toFixed(2)
-                )
+              ? useSignalLevels && candidate.tp2 > 0
+                ? Number(candidate.tp2.toFixed(2))
+                : Number(
+                    (candidate.side === "BUY"
+                      ? entryMid + slDist * cfg.tp2Rr
+                      : entryMid - slDist * cfg.tp2Rr
+                    ).toFixed(2)
+                  )
               : null;
           const tp3 =
             cfg.tpTargetsCount >= 3
-              ? Number(
-                  (candidate.side === "BUY"
-                    ? entryMid + slDist * cfg.tp3Rr
-                    : entryMid - slDist * cfg.tp3Rr
-                  ).toFixed(2)
-                )
+              ? useSignalLevels && candidate.tp3 > 0
+                ? Number(candidate.tp3.toFixed(2))
+                : Number(
+                    (candidate.side === "BUY"
+                      ? entryMid + slDist * cfg.tp3Rr
+                      : entryMid - slDist * cfg.tp3Rr
+                    ).toFixed(2)
+                  )
               : null;
 
           const rrRatio =
-            cfg.tpTargetsCount === 3
-              ? cfg.tp3Rr
-              : cfg.tpTargetsCount === 2
-                ? cfg.tp2Rr
-                : cfg.tp1Rr;
+            useSignalLevels && candidate.rrRatio > 0
+              ? Number(candidate.rrRatio.toFixed(1))
+              : cfg.tpTargetsCount === 3
+                ? cfg.tp3Rr
+                : cfg.tpTargetsCount === 2
+                  ? cfg.tp2Rr
+                  : cfg.tp1Rr;
 
           const newSig: TelegramTrackedSignal = {
             id: `tgs_${now}_${Math.random().toString(36).slice(2, 6)}`,

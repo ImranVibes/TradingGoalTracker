@@ -34,7 +34,7 @@ export function evaluateLiveCircuitBreaker(input: CircuitBreakerInput): {
   }
 
   const maxDdPct = input.maxDrawdownPct ?? 15;
-  if (maxDdPct > 0 && input.balance > 0 && input.equity < input.balance) {
+  if (input.maxDailyLossPct < 100 && maxDdPct > 0 && input.balance > 0 && input.equity < input.balance) {
     const floatingDdPct = ((input.balance - input.equity) / input.balance) * 100;
     if (floatingDdPct >= maxDdPct) {
       return {
