@@ -160,26 +160,31 @@ export function startGoldBackgroundWorker() {
     lastError: null,
   };
 
+  let bgConsecutiveFailures = 0;
   const runTick = async () => {
     try {
       await runGoldEngineCycle();
+      bgConsecutiveFailures = 0;
       if (g.__goldBgWorkerStats) {
         g.__goldBgWorkerStats.lastRunAt = Date.now();
         g.__goldBgWorkerStats.cyclesCount += 1;
         g.__goldBgWorkerStats.lastError = null;
       }
     } catch (err: any) {
+      bgConsecutiveFailures += 1;
       const reason = describeWorkerError(err);
       console.error("[GoldWorker] Background cycle failed:", reason, err?.cause || "");
       if (g.__goldBgWorkerStats) {
         g.__goldBgWorkerStats.lastRunAt = Date.now();
         g.__goldBgWorkerStats.lastError = reason;
       }
-      void notifyGoldError({
-        accountMode: "24/7 Cloud Worker",
-        action: "Background Cycle",
-        error: reason,
-      });
+      if (bgConsecutiveFailures >= 3) {
+        void notifyGoldError({
+          accountMode: "24/7 Cloud Worker",
+          action: "Background Cycle",
+          error: reason,
+        });
+      }
     }
   };
 
@@ -226,9 +231,9 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         exnessSyncConsecutiveFailures = 0;
       } catch (err: any) {
         exnessSyncConsecutiveFailures += 1;
-        // Only alert Telegram after 2+ consecutive sync failures so single transient glitches
+        // Only alert Telegram after 4+ consecutive sync failures (~60s) so single transient glitches
         // during heavy backtesting or brief network blips do not spam error alerts.
-        if (exnessSyncConsecutiveFailures >= 2) {
+        if (exnessSyncConsecutiveFailures >= 4) {
           void notifyGoldError({
             accountMode: exnessCfg.isDemo ? `${exnessCfg.label} (Exness Demo)` : exnessCfg.label,
             action: "Account Sync (Exness API)",

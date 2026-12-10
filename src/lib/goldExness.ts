@@ -101,6 +101,8 @@ export async function saveGoldExnessConfig(cfg: StoredGoldExnessConfig | null): 
   await setSettingValue(EXNESS_CONFIG_KEY, JSON.stringify(cfg));
 }
 
+let serverClockOffsetMs = 0;
+
 async function exnessSignedFetch<T = any>(params: {
   baseUrl: string;
   apiKey: string;
@@ -119,6 +121,7 @@ async function exnessSignedFetch<T = any>(params: {
     pathWithQuery: params.pathWithQuery,
     rawBody,
     idempotencyKey: params.idempotencyKey,
+    timestampMs: Date.now() + serverClockOffsetMs,
   });
 
   const controller = new AbortController();
@@ -138,6 +141,20 @@ async function exnessSignedFetch<T = any>(params: {
     throw new Error(`Exness API unreachable at ${params.baseUrl} (${reason})`);
   } finally {
     clearTimeout(timer);
+  }
+
+  const serverDateHdr = res.headers.get("date");
+  if (serverDateHdr) {
+    const serverMs = Date.parse(serverDateHdr);
+    if (Number.isFinite(serverMs)) {
+      const drift = serverMs - Date.now();
+      // Only apply offset if clock skew is >= 750ms (within 300s sanity bound)
+      if (Math.abs(drift) >= 750 && Math.abs(drift) <= 300_000) {
+        serverClockOffsetMs = drift;
+      } else if (Math.abs(drift) < 500) {
+        serverClockOffsetMs = 0;
+      }
+    }
   }
 
   const text = await res.text();
@@ -235,25 +252,10 @@ async function exnessAccountFetch<T = any>(
   const privateKey = loadExnessSigningKey(secret);
   let accessPoint = await discoverExnessAccessPoint(cfg, secret, false);
 
-  try {
-    const res = await exnessSignedFetch<T>({
-      baseUrl: accessPoint,
-      apiKey: cfg.apiKey,
-      privateKey,
-      method,
-      pathWithQuery,
-      body,
-      idempotencyKey,
-    });
-    return { ...res, accessPoint };
-  } catch (err: any) {
-    // On idempotent GET requests, retry once with a fresh Access Point and newly signed timestamp
-    // if we hit a transient 401 (AUTH_INVALID_SIGNATURE from event-loop delay/skew) or 502/503/504.
-    if (
-      method === "GET" &&
-      (err?.status === 401 || err?.status === 502 || err?.status === 503 || err?.status === 504)
-    ) {
-      accessPoint = await discoverExnessAccessPoint(cfg, secret, true);
+  const maxAttempts = method === "GET" ? 3 : 1;
+  let lastErr: any;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
       const res = await exnessSignedFetch<T>({
         baseUrl: accessPoint,
         apiKey: cfg.apiKey,
@@ -264,9 +266,19 @@ async function exnessAccountFetch<T = any>(
         idempotencyKey,
       });
       return { ...res, accessPoint };
+    } catch (err: any) {
+      lastErr = err;
+      const retryable =
+        method === "GET" &&
+        (err?.status === 401 || err?.status === 502 || err?.status === 503 || err?.status === 504);
+      if (!retryable || attempt >= maxAttempts) {
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, 350 * attempt));
+      accessPoint = await discoverExnessAccessPoint(cfg, secret, true);
     }
-    throw err;
   }
+  throw lastErr;
 }
 
 // Cache account settings (currency, leverage) for 10 minutes
