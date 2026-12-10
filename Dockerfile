@@ -23,12 +23,19 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 
+RUN apk add --no-cache python3 py3-pip py3-pandas py3-numpy \
+ && python3 -m venv --system-site-packages /opt/po-venv \
+ && /opt/po-venv/bin/pip install --no-cache-dir pocketoptionapi-async
+
+ENV PO_PYTHON_PATH=/opt/po-venv/bin/python
+
 RUN addgroup --system --gid 1001 nodejs
 RUN adduser --system --uid 1001 nextjs
 
 COPY --from=builder /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+COPY --from=builder --chown=nextjs:nodejs /app/scripts ./scripts
 
 USER nextjs
 

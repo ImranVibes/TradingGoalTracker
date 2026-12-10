@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { ChevronDown, LogOut, Settings, ShieldCheck, User } from "lucide-react";
+import { ChevronDown, LayoutDashboard, LogOut, Settings, ShieldCheck, User } from "lucide-react";
 
 interface Me {
   id: string;
@@ -139,6 +139,19 @@ export function BinaryAccountMenu({ onOpenSettings }: BinaryAccountMenuProps) {
 
           {/* Menu Actions */}
           <div className="p-1.5 space-y-0.5">
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                window.location.href = "/";
+              }}
+              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-slate-200 hover:text-white hover:bg-slate-800/80 transition-colors cursor-pointer text-left"
+            >
+              <LayoutDashboard className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span>Main Workspace</span>
+            </button>
+
             <button
               type="button"
               role="menuitem"

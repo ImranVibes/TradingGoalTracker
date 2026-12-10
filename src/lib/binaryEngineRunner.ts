@@ -193,6 +193,7 @@ export interface RadarOpportunity {
   edgeScore?: number;
   recommendedExpiryMinutes: number;
   reasons: string[];
+  sparkline?: number[];
   updatedAt: number;
 }
 
@@ -1098,6 +1099,7 @@ export async function fetchSingleChartFast(
       minConfidence: config.minConfidence,
       timeframe,
       expiryCandlesOverride: cfg?.expiryCandlesOverride,
+      useClosedCandle: true,
     });
     opportunity = {
       key,
@@ -1112,6 +1114,7 @@ export async function fetchSingleChartFast(
       payoutPct: getSymbolDefaultPayoutPct(symbol),
       recommendedExpiryMinutes: sig.recommendedExpiryMinutes,
       reasons: sig.reasons,
+      sparkline: candles.slice(-18).map((c) => c.close),
       updatedAt: Date.now(),
     };
     const idx = state.radarOpportunities.findIndex((r) => r.key === key);
@@ -1664,6 +1667,18 @@ export async function runBinaryEngineCycle(
             [];
           const htfBias = computeHtfTrendBias(htfCandles);
 
+          const edgeByTf = matrixMarkets[target.symbol]?.strategyEdgeByTf?.[target.timeframe];
+          const strategyWeights: Partial<Record<BinaryStrategyId, number>> = {};
+          if (edgeByTf) {
+            for (const [sId, rawMeta] of Object.entries(edgeByTf)) {
+              const meta = rawMeta as { trades?: number; winRatePct?: number } | undefined;
+              if (!meta || (meta.trades ?? 0) < 3) continue;
+              const wr = meta.winRatePct ?? 55;
+              strategyWeights[sId as BinaryStrategyId] =
+                wr >= 75 ? 5 : wr >= 65 ? 2 : wr < 48 ? -5 : 0;
+            }
+          }
+
           const sig = analyzeBinarySignal(candles, {
             enabledStrategies: allowedStrats,
             executionMode: config.executionMode,
@@ -1671,9 +1686,11 @@ export async function runBinaryEngineCycle(
             timeframe: target.timeframe,
             expiryCandlesOverride: target.cfg?.expiryCandlesOverride,
             htfBias,
+            useClosedCandle: true,
+            strategyWeights,
           });
 
-          const edgeMeta = matrixMarkets[target.symbol]?.strategyEdgeByTf?.[target.timeframe]?.[sig.strategyUsed];
+          const edgeMeta = edgeByTf?.[sig.strategyUsed];
           const provenWr = Number(edgeMeta?.winRatePct ?? 55);
           const provenPf = Number(edgeMeta?.profitFactor ?? 1.0);
           const edgeScore = Number(
@@ -1696,6 +1713,7 @@ export async function runBinaryEngineCycle(
             edgeScore,
             recommendedExpiryMinutes: sig.recommendedExpiryMinutes,
             reasons: sig.reasons,
+            sparkline: candles.slice(-18).map((c) => c.close),
             updatedAt: Date.now(),
           });
         })
@@ -2146,7 +2164,9 @@ export async function runBinaryEngineCycle(
               : state.lossStreakGlobal || 0) > 0;
           if (o.confidence < (ladderStep ? ladderConfidence : config.minConfidence)) return false;
           if (openList.filter((c) => c.symbol === o.symbol).length >= config.maxTradesPerSymbol) return false;
-          if ((Date.now() - (state.lastTradeTimeBySymbol[o.symbol] || 0)) / 1000 < config.cooldownSeconds) return false;
+          const symLosses = state.lossStreakBySymbol[o.symbol] || 0;
+          const effectiveCooldown = symLosses >= 2 ? Math.max(config.cooldownSeconds, 300) : config.cooldownSeconds;
+          if ((Date.now() - (state.lastTradeTimeBySymbol[o.symbol] || 0)) / 1000 < effectiveCooldown) return false;
           // Blocking rules: high impact ±15m, medium impact ±10m, low impact never (by default).
           if (config.newsBlackoutEnabled && newsRules.enabled) {
             const blackoutReason = isNewsBlackoutForSymbol(o.symbol, newsEvents, newsRules);

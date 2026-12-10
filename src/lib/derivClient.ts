@@ -972,6 +972,86 @@ export async function fetchDerivCandles(
   return all.slice(-safeCount);
 }
 
+/**
+ * Fetches the latest single tick price + epoch for a symbol using priority RPC.
+ */
+export async function fetchDerivLatestTick(
+  symbol: string
+): Promise<{ price: number; epoch: number } | null> {
+  try {
+    const res = await publicOptionsRpc<any>(
+      {
+        ticks_history: symbol,
+        count: 1,
+        end: "latest",
+        style: "ticks",
+      },
+      4500,
+      true
+    );
+    const prices = res?.history?.prices;
+    const times = res?.history?.times;
+    if (!Array.isArray(prices) || prices.length === 0) return null;
+    const price = Number(prices[prices.length - 1]);
+    const epoch = Number(times?.[times.length - 1] ?? Math.floor(Date.now() / 1000));
+    if (!Number.isFinite(price) || price <= 0) return null;
+    return { price, epoch };
+  } catch {
+    return null;
+  }
+}
+
+const proposalPayoutCache = new Map<string, { payoutPct: number; expiresAt: number }>();
+
+/**
+ * Fetches live Rise/Fall proposal payout % from Deriv for (symbol, durationMinutes, stakeUsd).
+ */
+export async function fetchDerivProposalPayout(
+  symbol: string,
+  durationMinutes: number,
+  stakeUsd = 1,
+  currency = "USD"
+): Promise<{ payoutPct: number; live: boolean } | null> {
+  const safeDur = Math.max(1, Math.min(300, Math.round(durationMinutes || 1)));
+  const safeStake = Math.max(0.35, Number(stakeUsd) || 1);
+  const cacheKey = `${symbol}:${safeDur}:${currency}`;
+  const cached = proposalPayoutCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return { payoutPct: cached.payoutPct, live: true };
+  }
+
+  try {
+    const res = await publicOptionsRpc<any>(
+      {
+        proposal: 1,
+        amount: safeStake,
+        basis: "stake",
+        contract_type: "CALL",
+        currency,
+        duration: safeDur,
+        duration_unit: "m",
+        symbol,
+      },
+      4500,
+      false
+    );
+    const prop = res?.proposal;
+    const ask = Number(prop?.ask_price ?? safeStake);
+    const payout = Number(prop?.payout ?? 0);
+    if (ask > 0 && payout > ask) {
+      const payoutPct = Number((((payout - ask) / ask) * 100).toFixed(1));
+      proposalPayoutCache.set(cacheKey, {
+        payoutPct,
+        expiresAt: Date.now() + 20_000,
+      });
+      return { payoutPct, live: true };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export async function verifyDerivCredentials(
   appId: string | undefined,
   apiToken: string,

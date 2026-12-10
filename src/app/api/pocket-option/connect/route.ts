@@ -1,0 +1,105 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { withBinaryTenant } from "@/lib/binaryAuth";
+import {
+  callPocketOptionBridge,
+  loadPocketOptionConfig,
+  maskSsid,
+  savePocketOptionConfig,
+} from "@/lib/pocketOptionBridge";
+
+export const dynamic = "force-dynamic";
+
+const ConnectSchema = z.object({
+  action: z.enum(["connect", "switch_mode", "save_prefs"]).optional().default("connect"),
+  ssid: z.string().max(4000).optional(),
+  accountMode: z.enum(["DEMO", "REAL", "TOURNAMENT"]).optional(),
+  tournamentId: z.string().max(64).optional(),
+  activeSymbol: z.string().regex(/^[#A-Za-z0-9_/-]{3,24}$/).optional(),
+  defaultStakeUsd: z.number().min(1).max(20000).optional(),
+  defaultDurationSec: z.number().int().min(5).max(14400).optional(),
+});
+
+export async function POST(req: NextRequest) {
+  return withBinaryTenant(req, async () => {
+    let body: unknown;
+    try {
+      body = await req.json();
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+    }
+
+    const parsed = ConnectSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message || "Invalid request payload" },
+        { status: 400 }
+      );
+    }
+
+    const data = parsed.data;
+    const existing = loadPocketOptionConfig();
+    const nextSsid = data.ssid !== undefined && data.ssid.trim() ? data.ssid.trim() : existing.ssid;
+    const nextMode = data.accountMode ?? existing.accountMode;
+    const nextTournamentId =
+      data.tournamentId !== undefined ? data.tournamentId.trim() : existing.tournamentId;
+
+    const saved = savePocketOptionConfig({
+      ssid: nextSsid,
+      accountMode: nextMode,
+      tournamentId: nextTournamentId,
+      activeSymbol: data.activeSymbol ?? existing.activeSymbol,
+      defaultStakeUsd: data.defaultStakeUsd ?? existing.defaultStakeUsd,
+      defaultDurationSec: data.defaultDurationSec ?? existing.defaultDurationSec,
+    });
+
+    if (data.action === "save_prefs") {
+      return NextResponse.json({
+        ok: true,
+        config: {
+          accountMode: saved.accountMode,
+          hasSsid: Boolean(saved.ssid),
+          maskedSsid: maskSsid(saved.ssid),
+          tournamentId: saved.tournamentId,
+          activeSymbol: saved.activeSymbol,
+          defaultStakeUsd: saved.defaultStakeUsd,
+          defaultDurationSec: saved.defaultDurationSec,
+        },
+      });
+    }
+
+    if (!saved.ssid) {
+      return NextResponse.json(
+        { error: "Paste your Pocket Option SSID first." },
+        { status: 400 }
+      );
+    }
+
+    const endpoint = data.action === "switch_mode" ? "/switch-mode" : "/connect";
+    const bridge = await callPocketOptionBridge<Record<string, unknown>>(endpoint, {
+      method: "POST",
+      body: JSON.stringify({
+        ssid: saved.ssid,
+        accountMode: saved.accountMode,
+        tournamentId: saved.tournamentId || undefined,
+      }),
+    });
+
+    return NextResponse.json(
+      {
+        ok: bridge.ok,
+        config: {
+          accountMode: saved.accountMode,
+          hasSsid: Boolean(saved.ssid),
+          maskedSsid: maskSsid(saved.ssid),
+          tournamentId: saved.tournamentId,
+          activeSymbol: saved.activeSymbol,
+          defaultStakeUsd: saved.defaultStakeUsd,
+          defaultDurationSec: saved.defaultDurationSec,
+        },
+        bridge: bridge.data,
+      },
+      { status: bridge.ok ? 200 : bridge.status }
+    );
+  });
+}

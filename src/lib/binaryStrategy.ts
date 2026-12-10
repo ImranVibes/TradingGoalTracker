@@ -371,7 +371,7 @@ const MEAN_REVERSION_STRATEGIES = new Set<BinaryStrategyId>([
 ]);
 
 export function analyzeBinarySignal(
-  candles: DerivCandle[],
+  rawCandles: DerivCandle[],
   options?: {
     enabledStrategies?: BinaryStrategyId[];
     executionMode?: BinaryExecutionMode;
@@ -379,8 +379,14 @@ export function analyzeBinarySignal(
     timeframe?: BinaryTimeframe;
     expiryCandlesOverride?: number;
     htfBias?: "BULLISH" | "BEARISH" | "NEUTRAL";
+    useClosedCandle?: boolean;
+    strategyWeights?: Partial<Record<BinaryStrategyId, number>>;
   }
 ): BinarySignalResult {
+  const candles =
+    options?.useClosedCandle && rawCandles.length >= 36
+      ? rawCandles.slice(0, -1)
+      : rawCandles;
   const tf = options?.timeframe ?? "1m";
   const tfMinutes = timeframeToMinutes(tf);
   if (options?.enabledStrategies && options.enabledStrategies.length === 0) {
@@ -1148,17 +1154,76 @@ export function analyzeBinarySignal(
     };
   }
 
-  // Aggregate CALL vs PUT votes
-  const callVotes = filteredVotes.filter((v) => v.direction === "CALL").sort((a, b) => b.confidence - a.confidence);
-  const putVotes = filteredVotes.filter((v) => v.direction === "PUT").sort((a, b) => b.confidence - a.confidence);
+  // Aggregate CALL vs PUT votes with calibrated strategy weighting & opposing-vote cancellation
+  const FADE_ON_SPIKE = new Set<BinaryStrategyId>([
+    "BB_EXTREME_SNAPBACK",
+    "TRIPLE_EXHAUSTION",
+    "RSI_DIVERGENCE",
+    "STOCH_RSI_SNAP",
+  ]);
+  const currRange = Math.max(curr.high - curr.low, 0);
+  const isViolentSpike = atr20 > 0 && currRange > atr20 * 3.2;
+
+  const weightedVotes = filteredVotes
+    .filter((v) => !(isViolentSpike && FADE_ON_SPIKE.has(v.strategyId)))
+    .map((v) => {
+      const weightDelta = options?.strategyWeights?.[v.strategyId] ?? 0;
+      return {
+        ...v,
+        confidence: Math.min(98, Math.max(40, Math.round(v.confidence + weightDelta))),
+      };
+    });
+
+  if (weightedVotes.length === 0) {
+    return {
+      direction: "NEUTRAL",
+      confidence: 30,
+      recommendedExpiryCandles: options?.expiryCandlesOverride || 1,
+      recommendedExpiryMinutes: (options?.expiryCandlesOverride || 1) * tfMinutes,
+      strategyUsed: "LIQUIDITY_SWEEP",
+      agreeingStrategies: [],
+      votes: [],
+      reasons: [
+        isViolentSpike
+          ? `Spike candle filter (${(currRange / atr20).toFixed(1)}× ATR) blocked counter-trend fade`
+          : `Regime: ${regime.replace("_", " ")} • Scanning ${enabledSet.size} active strategies...`,
+      ],
+      regime,
+      indicators,
+      timestamp: Date.now(),
+    };
+  }
+
+  const callVotes = weightedVotes.filter((v) => v.direction === "CALL").sort((a, b) => b.confidence - a.confidence);
+  const putVotes = weightedVotes.filter((v) => v.direction === "PUT").sort((a, b) => b.confidence - a.confidence);
 
   const callScore = callVotes[0] ? callVotes[0].confidence + (callVotes.length - 1) * 6 : 0;
   const putScore = putVotes[0] ? putVotes[0].confidence + (putVotes.length - 1) * 6 : 0;
 
+  if (callVotes.length > 0 && putVotes.length > 0 && Math.abs(callScore - putScore) < 10) {
+    return {
+      direction: "NEUTRAL",
+      confidence: 35,
+      recommendedExpiryCandles: options?.expiryCandlesOverride || 1,
+      recommendedExpiryMinutes: (options?.expiryCandlesOverride || 1) * tfMinutes,
+      strategyUsed: callScore >= putScore ? callVotes[0].strategyId : putVotes[0].strategyId,
+      agreeingStrategies: [],
+      votes: weightedVotes,
+      reasons: [`Conflicting signals (${callVotes.length} CALL vs ${putVotes.length} PUT) — skipped`],
+      regime,
+      indicators,
+      timestamp: Date.now(),
+    };
+  }
+
   const winningSide: "CALL" | "PUT" = callScore >= putScore ? "CALL" : "PUT";
   const sideVotes = winningSide === "CALL" ? callVotes : putVotes;
+  const opposingVotes = winningSide === "CALL" ? putVotes : callVotes;
   const lead = sideVotes[0];
-  const combinedConfidence = Math.min(98, lead.confidence + (sideVotes.length - 1) * 6);
+  const combinedConfidence = Math.min(
+    98,
+    Math.max(40, lead.confidence + (sideVotes.length - 1) * 6 - opposingVotes.length * 6)
+  );
 
   if (execMode === "CONFLUENCE_MODE") {
     const ultraExtremeThreshold = Math.max(minConfidence + 6, 82);

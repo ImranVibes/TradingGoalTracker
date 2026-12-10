@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Link from "next/link";
 import { BinaryLiveChart } from "@/components/binary/BinaryLiveChart";
 import { BinaryMarketPickerModal } from "@/components/binary/BinaryMarketPickerModal";
@@ -10,6 +10,7 @@ import { BinaryMarketMatrixStats } from "@/components/binary/BinaryMarketMatrixS
 import { BinaryNewsPanel } from "@/components/binary/BinaryNewsPanel";
 import { BinaryTradeCalendar } from "@/components/binary/BinaryTradeCalendar";
 import { BinaryAccountMenu } from "@/components/binary/BinaryAccountMenu";
+import { PocketOptionTerminal } from "@/components/binary/PocketOptionTerminal";
 import { NumericInput } from "@/components/binary/NumericInput";
 import {
   Activity,
@@ -21,9 +22,13 @@ import {
   Bookmark,
   CalendarDays,
   ChevronDown,
-  Gauge,
+  ChevronLeft,
+  ChevronRight,
+  Download,
   Target,
   TrendingUp,
+  Volume2,
+  VolumeX,
   WifiOff,
   Zap,
   Check,
@@ -49,6 +54,7 @@ import {
   Sparkles,
   Terminal,
   Trash2,
+  Trophy,
   Wallet,
   Wifi,
   X,
@@ -60,6 +66,7 @@ import type {
   BinaryTimeframe,
 } from "@/lib/binaryStrategy";
 import {
+  getSymbolDefaultPayoutPct,
   simulateWhatIfMartingale,
   type BinaryAccountMetrics,
   type BinaryAccountProfile,
@@ -134,7 +141,40 @@ function formatCountdown(expiryTime: number, nowMs: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
+function playTradeSound(outcome: "WIN" | "LOSS" | "TIE") {
+  if (typeof window === "undefined") return;
+  try {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    if (outcome === "WIN") {
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(587.33, ctx.currentTime);
+      osc.frequency.setValueAtTime(880, ctx.currentTime + 0.09);
+      gain.gain.setValueAtTime(0.08, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.28);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.29);
+    } else if (outcome === "LOSS") {
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(300, ctx.currentTime);
+      osc.frequency.setValueAtTime(210, ctx.currentTime + 0.1);
+      gain.gain.setValueAtTime(0.07, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.25);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.26);
+    }
+  } catch {
+    // ignore audio errors
+  }
+}
+
 export default function BinaryTradingPage() {
+  const [pocketOptionMode, setPocketOptionMode] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [config, setConfig] = useState<BinaryConfigView | null>(null);
@@ -177,7 +217,17 @@ export default function BinaryTradingPage() {
   const [manualStake, setManualStake] = useState(1.0);
   const [manualDurationMin, setManualDurationMin] = useState(1);
   const [placingSide, setPlacingSide] = useState<"CALL" | "PUT" | null>(null);
+  const [confirmRealSide, setConfirmRealSide] = useState<"CALL" | "PUT" | null>(null);
   const [toast, setToast] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [liveSpots, setLiveSpots] = useState<Record<string, number>>({});
+  const [historyFilterResult, setHistoryFilterResult] = useState<"ALL" | "WIN" | "LOSS">("ALL");
+  const [historyFilterSymbol, setHistoryFilterSymbol] = useState<string>("ALL");
+  const [historyPage, setHistoryPage] = useState(1);
+  const [showMtgShadow, setShowMtgShadow] = useState(false);
+  const [settingsSubTab, setSettingsSubTab] = useState<"accounts" | "risk" | "notifications">("accounts");
+  const [liveProposal, setLiveProposal] = useState<{ symbol: string; duration: number; payoutPct: number; live: boolean } | null>(null);
+  const prevOpenIdsRef = useRef<Set<string> | null>(null);
 
   // Settings form state
   const [appIdIn, setAppIdIn] = useState("1089");
@@ -421,6 +471,155 @@ export default function BinaryTradingPage() {
     }, delayMs);
     return () => clearTimeout(t);
   }, [openContracts, fetchStatus]);
+
+  // Live 1.8s tick stream: updates active chart candle + live ITM/OTM spot prices
+  useEffect(() => {
+    if (!config?.activeSymbol) return;
+    if (activeTab !== "radar" && openContracts.length === 0) return;
+
+    let cancelled = false;
+    const granSec = TF_MINUTES[config.activeTimeframe] ? TF_MINUTES[config.activeTimeframe] * 60 : 60;
+
+    const pollTick = async () => {
+      try {
+        const res = await fetch(
+          `/api/binary/tick?symbol=${encodeURIComponent(config.activeSymbol)}`,
+          { cache: "no-store" }
+        );
+        const data = await res.json();
+        if (cancelled || !data?.success) return;
+
+        if (data.spots && typeof data.spots === "object") {
+          setLiveSpots((prev) => ({ ...prev, ...data.spots }));
+        }
+
+        if (typeof data.price === "number" && data.price > 0 && typeof data.epoch === "number") {
+          const tickPrice = data.price;
+          const bucketEpoch = Math.floor(data.epoch / granSec) * granSec;
+          setCandles((prev) => {
+            if (prev.length === 0) return prev;
+            const last = prev[prev.length - 1];
+            if (bucketEpoch === last.time) {
+              const updated = {
+                ...last,
+                close: tickPrice,
+                high: Math.max(last.high, tickPrice),
+                low: Math.min(last.low, tickPrice),
+              };
+              return [...prev.slice(0, -1), updated];
+            }
+            if (bucketEpoch > last.time) {
+              return [
+                ...prev,
+                {
+                  time: bucketEpoch,
+                  open: last.close,
+                  high: Math.max(last.close, tickPrice),
+                  low: Math.min(last.close, tickPrice),
+                  close: tickPrice,
+                },
+              ];
+            }
+            return prev;
+          });
+        }
+
+        if (data.settledNow) {
+          void fetchStatus(true);
+        }
+      } catch {
+        // ignore transient tick errors
+      }
+    };
+
+    const id = setInterval(pollTick, 1800);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [config?.activeSymbol, config?.activeTimeframe, activeTab, openContracts.length, fetchStatus]);
+
+  // Detect newly settled contracts and trigger crisp toast + optional sound
+  useEffect(() => {
+    const currentIds = new Set(openContracts.map((c) => c.id));
+    if (prevOpenIdsRef.current !== null) {
+      for (const prevId of Array.from(prevOpenIdsRef.current)) {
+        if (!currentIds.has(prevId)) {
+          const settled = closedTrades.find((t) => t.id === prevId);
+          if (settled) {
+            const sign = settled.netPnlUsd >= 0 ? "+" : "-";
+            const msg = `${settled.result} ${settled.symbol} (${sign}$${Math.abs(settled.netPnlUsd).toFixed(2)})`;
+            showToast(settled.result === "LOSS" ? "error" : "success", msg);
+            if (soundEnabled) playTradeSound(settled.result);
+          }
+        }
+      }
+    }
+    prevOpenIdsRef.current = currentIds;
+  }, [openContracts, closedTrades, soundEnabled, showToast]);
+
+  // Auto-clamp manual duration when switching to a market with a higher minimum expiry (e.g. 15m forex)
+  useEffect(() => {
+    if (activeMinExpiry > 0 && manualDurationMin < activeMinExpiry) {
+      const valid = [1, 2, 3, 5, 15, 60].find((m) => m >= activeMinExpiry);
+      if (valid) setManualDurationMin(valid);
+    }
+  }, [activeMinExpiry, manualDurationMin]);
+
+  // Auto-clear real-account trade confirmation after 4 seconds
+  useEffect(() => {
+    if (!confirmRealSide) return;
+    const t = setTimeout(() => setConfirmRealSide(null), 4000);
+    return () => clearTimeout(t);
+  }, [confirmRealSide]);
+
+  // Fetch live Deriv proposal payout when active symbol or manual duration changes
+  useEffect(() => {
+    if (!config?.activeSymbol) return;
+    let cancelled = false;
+    const t = setTimeout(async () => {
+      try {
+        const res = await fetch(
+          `/api/binary/proposal?symbol=${encodeURIComponent(config.activeSymbol)}&duration=${manualDurationMin}&stake=${manualStake}`,
+          { cache: "no-store" }
+        );
+        const data = await res.json();
+        if (!cancelled && data?.success && typeof data.payoutPct === "number") {
+          setLiveProposal({
+            symbol: config.activeSymbol,
+            duration: manualDurationMin,
+            payoutPct: data.payoutPct,
+            live: Boolean(data.live),
+          });
+        }
+      } catch {
+        // fallback to default payout
+      }
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [config?.activeSymbol, manualDurationMin, manualStake]);
+
+  // Keyboard hotkeys on Live Desk: Shift+ArrowUp = Buy Rise, Shift+ArrowDown = Buy Fall
+  useEffect(() => {
+    if (activeTab !== "radar") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!e.shiftKey || placingSide !== null) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        void handleManualTrade("CALL");
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        void handleManualTrade("PUT");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
 
   const patchConfig = async (patch: Record<string, any>, successMsg?: string) => {
     try {
@@ -703,6 +902,11 @@ export default function BinaryTradingPage() {
 
   const handleManualTrade = async (direction: "CALL" | "PUT") => {
     if (!config) return;
+    if (config.accountMode === "DERIV_REAL" && confirmRealSide !== direction) {
+      setConfirmRealSide(direction);
+      return;
+    }
+    setConfirmRealSide(null);
     setPlacingSide(direction);
     try {
       const res = await fetch("/api/binary/trade", {
@@ -906,6 +1110,10 @@ export default function BinaryTradingPage() {
     ? `SCANNING ${radar.length} CHARTS`
     : aiState.replace("_", " ");
 
+  if (pocketOptionMode) {
+    return <PocketOptionTerminal onExitPocketOption={() => setPocketOptionMode(false)} />;
+  }
+
   return (
     <div className="min-h-screen relative overflow-x-hidden bg-[#07090E] text-slate-100">
       {/* Cyber-AI Neural Grid & Ambient Glow */}
@@ -946,6 +1154,13 @@ export default function BinaryTradingPage() {
             </div>
           )}
           <div className="flex items-center gap-3.5">
+            <Link
+              href="/"
+              title="Back to Main Workspace"
+              className="p-2.5 rounded-xl bg-[#07090E] border border-[rgba(56,189,248,0.18)] text-slate-400 hover:text-[#00F0FF] hover:border-[#00F0FF]/45 transition-colors shrink-0"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </Link>
             <div className="relative w-11 h-11 rounded-2xl bg-[#07090E] border border-[#00F0FF]/45 flex items-center justify-center shadow-[0_0_25px_rgba(0,240,255,0.25)] shrink-0">
               <Cpu className={`w-5 h-5 text-[#00F0FF] ${config?.autoTradeEnabled ? "animate-pulse" : ""}`} />
               {config?.autoTradeEnabled && (
@@ -994,12 +1209,22 @@ export default function BinaryTradingPage() {
                   )}
                 </div>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Deriv WebSocket Binary Engine • 6 Short-Expiry Strategies • Market Regime Detection
+                  Deriv WebSocket Binary Engine • 14 Short-Expiry Strategies • Market Regime Detection
                 </p>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5">
+              {/* Pocket Option Tournament Mode Switch */}
+              <button
+                onClick={() => setPocketOptionMode(true)}
+                className="px-3.5 py-2 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-300 hover:bg-amber-500/25 transition-all text-xs font-bold flex items-center gap-1.5 shadow-[0_0_20px_rgba(245,158,11,0.15)]"
+                title="Switch entire workspace to Pocket Option Tournament & Trading Desk"
+              >
+                <Trophy className="w-3.5 h-3.5 text-amber-400" />
+                Pocket Option
+              </button>
+
               {/* 3-Way Account Switcher */}
               <div className="inline-flex p-1 rounded-xl bg-[#07090E] border border-[rgba(56,189,248,0.14)]">
                 {(
@@ -1049,6 +1274,18 @@ export default function BinaryTradingPage() {
               </button>
 
               <button
+                onClick={() => setSoundEnabled((v) => !v)}
+                className={`p-2 rounded-xl bg-[#07090E] border transition-colors ${
+                  soundEnabled
+                    ? "border-[rgba(56,189,248,0.18)] text-cyan-300 hover:bg-cyan-500/10"
+                    : "border-white/10 text-slate-500 hover:text-slate-300"
+                }`}
+                title={soundEnabled ? "Trade settlement sound ON" : "Trade settlement sound OFF"}
+              >
+                {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+              </button>
+
+              <button
                 onClick={() => fetchStatus(false)}
                 className="p-2 rounded-xl bg-[#07090E] border border-[rgba(56,189,248,0.18)] text-cyan-300 hover:bg-cyan-500/10"
                 title="Scan Now"
@@ -1066,35 +1303,6 @@ export default function BinaryTradingPage() {
               />
             </div>
           </header>
-
-          {config && (riskHalt || !config.autoTradeEnabled) && (
-            <div
-              className={`flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border px-3 py-2 text-[11px] ${
-                riskHalt
-                  ? "border-amber-500/25 bg-amber-500/[0.06] text-amber-200"
-                  : "border-white/10 bg-white/[0.02] text-slate-400"
-              }`}
-            >
-              <span className="flex items-center gap-1.5 font-bold uppercase tracking-[0.12em]">
-                <AlertTriangle className="h-3.5 w-3.5" />
-                {riskHalt ? "Risk pause active" : "Bot disengaged"}
-              </span>
-              <span className="text-[11px]">
-                {riskHalt
-                  ? `${riskHalt.reason} · new entries resume ${new Date(riskHalt.until).toLocaleString()}`
-                  : "No new trades will open until the AI bot is engaged."}
-              </span>
-              {!riskHalt && (
-                <button
-                  type="button"
-                  onClick={() => void handleToggleBot()}
-                  className="ml-auto rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-bold text-[#10B981] hover:bg-emerald-500/20"
-                >
-                  Engage
-                </button>
-              )}
-            </div>
-          )}
 
           {/* 4 KPI CARDS */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
@@ -1350,7 +1558,24 @@ export default function BinaryTradingPage() {
                     timeframe={config.activeTimeframe}
                     entrySpot={activeOpenOnChart?.entrySpot}
                     direction={activeOpenOnChart?.direction}
+                    openPositions={openContracts
+                      .filter((c) => c.symbol === config.activeSymbol)
+                      .map((c) => ({
+                        id: c.id,
+                        entrySpot: c.entrySpot,
+                        direction: c.direction,
+                        stakeUsd: c.stakeUsd,
+                      }))}
+                    closedTrades={closedTrades
+                      .filter((t) => t.symbol === config.activeSymbol)
+                      .map((t) => ({
+                        id: t.id,
+                        openTime: t.openTime,
+                        direction: t.direction,
+                        result: t.result,
+                      }))}
                     signalDirection={activeOpp?.direction || "NEUTRAL"}
+                    signalReason={activeOpp?.reasons?.[0]}
                     resetTrigger={chartResetTrigger}
                   />
 
@@ -1359,7 +1584,14 @@ export default function BinaryTradingPage() {
                       { label: "Signal", value: activeOpp ? (activeOpp.direction === "NEUTRAL" ? "WAIT" : activeOpp.direction) : "--" },
                       { label: "Confidence", value: activeOpp ? `${activeOpp.confidence}%` : "--" },
                       { label: "Expiry", value: activeOpp ? `${activeOpp.recommendedExpiryMinutes}m` : `${manualDurationMin}m` },
-                      { label: "Payout", value: activeOpp ? `${activeOpp.payoutPct.toFixed(0)}%` : "--" },
+                      {
+                        label: liveProposal?.live && liveProposal.symbol === config.activeSymbol ? "Live Payout" : "Payout",
+                        value: `${(
+                          (liveProposal && liveProposal.symbol === config.activeSymbol
+                            ? liveProposal.payoutPct
+                            : activeOpp?.payoutPct) ?? getSymbolDefaultPayoutPct(config.activeSymbol)
+                        ).toFixed(1)}%`,
+                      },
                     ].map((cell) => (
                       <div key={cell.label} className="px-3 py-2">
                         <div className="text-[9px] font-bold uppercase tracking-[0.14em] text-slate-500">{cell.label}</div>
@@ -1368,55 +1600,127 @@ export default function BinaryTradingPage() {
                     ))}
                   </div>
 
-                  <div className="flex flex-wrap items-end gap-2 border-t border-white/5 px-3 py-3">
-                    <label className="flex flex-col gap-1">
-                      <span className="text-[9px] font-bold uppercase tracking-[0.14em] text-slate-500">Stake (USD)</span>
-                      <NumericInput
-                        min={0.35}
-                        value={manualStake}
-                        onChangeValue={setManualStake}
-                        className="w-24 rounded-lg border border-white/10 bg-[#07090E] px-2 py-1.5 font-mono text-xs text-white outline-none focus:border-cyan-500/50"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1">
-                      <span className="text-[9px] font-bold uppercase tracking-[0.14em] text-slate-500">Duration</span>
-                      <select
-                        value={manualDurationMin}
-                        onChange={(e) => setManualDurationMin(Number(e.target.value))}
-                        className="w-20 rounded-lg border border-white/10 bg-[#07090E] px-2 py-1.5 font-mono text-xs text-white outline-none focus:border-cyan-500/50"
-                      >
-                        {[1, 2, 3, 5, 15, 60].map((m) => (
-                          <option key={m} value={m}>
-                            {m}m
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <div className="ml-auto flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => void handleManualTrade("CALL")}
-                        disabled={placingSide !== null}
-                        className="flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-[11px] font-bold uppercase tracking-wide text-black transition-colors hover:bg-emerald-400 disabled:opacity-50"
-                      >
-                        {placingSide === "CALL" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ArrowUpRight className="h-3.5 w-3.5" />}
-                        Buy Rise
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleManualTrade("PUT")}
-                        disabled={placingSide !== null}
-                        className="flex items-center gap-1.5 rounded-lg bg-rose-500 px-4 py-2 text-[11px] font-bold uppercase tracking-wide text-white transition-colors hover:bg-rose-400 disabled:opacity-50"
-                      >
-                        {placingSide === "PUT" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ArrowDownRight className="h-3.5 w-3.5" />}
-                        Buy Fall
-                      </button>
-                    </div>
-                  </div>
+                  {(() => {
+                    const hasLiveProp = Boolean(liveProposal?.live && liveProposal.symbol === config.activeSymbol);
+                    const estPayoutPct =
+                      (liveProposal && liveProposal.symbol === config.activeSymbol
+                        ? liveProposal.payoutPct
+                        : activeOpp?.payoutPct) ?? getSymbolDefaultPayoutPct(config.activeSymbol);
+                    const estProfitUsd = manualStake * (estPayoutPct / 100);
+                    const isRealMode = config.accountMode === "DERIV_REAL";
+                    return (
+                      <div className="flex flex-wrap items-end gap-2.5 border-t border-white/5 px-3 py-3 bg-[#07090E]/40">
+                        <div className="flex flex-col gap-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[9px] font-bold uppercase tracking-[0.14em] text-slate-500">Stake (USD)</span>
+                            <div className="flex items-center gap-1">
+                              {[1, 5, 10].map((amt) => (
+                                <button
+                                  key={amt}
+                                  type="button"
+                                  onClick={() => setManualStake(amt)}
+                                  className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border transition-colors ${
+                                    manualStake === amt
+                                      ? "bg-cyan-500/20 border-cyan-500/40 text-[#00F0FF]"
+                                      : "bg-[#07090E] border-white/10 text-slate-400 hover:text-white"
+                                  }`}
+                                >
+                                  ${amt}
+                                </button>
+                              ))}
+                              <button
+                                type="button"
+                                onClick={() => setManualStake((v) => Math.max(0.35, Number((v / 2).toFixed(2))))}
+                                className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border bg-[#07090E] border-white/10 text-slate-400 hover:text-white"
+                                title="Halve stake"
+                              >
+                                ½
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setManualStake((v) => Math.min(10000, Number((v * 2).toFixed(2))))}
+                                className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border bg-[#07090E] border-white/10 text-slate-400 hover:text-white"
+                                title="Double stake"
+                              >
+                                2×
+                              </button>
+                            </div>
+                          </div>
+                          <NumericInput
+                            min={0.35}
+                            value={manualStake}
+                            onChangeValue={setManualStake}
+                            className="w-36 rounded-lg border border-white/10 bg-[#07090E] px-2.5 py-1.5 font-mono text-xs text-white outline-none focus:border-cyan-500/50"
+                          />
+                        </div>
+
+                        <label className="flex flex-col gap-1">
+                          <span className="text-[9px] font-bold uppercase tracking-[0.14em] text-slate-500">Duration</span>
+                          <select
+                            value={manualDurationMin}
+                            onChange={(e) => setManualDurationMin(Number(e.target.value))}
+                            className="w-24 rounded-lg border border-white/10 bg-[#07090E] px-2 py-1.5 font-mono text-xs text-white outline-none focus:border-cyan-500/50"
+                          >
+                            {[1, 2, 3, 5, 15, 60].map((m) => {
+                              const tooShort = activeMinExpiry > 0 && m < activeMinExpiry;
+                              return (
+                                <option key={m} value={m} disabled={tooShort}>
+                                  {m}m{tooShort ? " (locked)" : ""}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        </label>
+
+                        <div className="flex flex-col justify-end pb-1">
+                          <span className="flex items-center gap-1 text-[9px] font-bold uppercase tracking-[0.14em] text-slate-500">
+                            Est. Profit
+                            {hasLiveProp && (
+                              <span className="rounded bg-emerald-500/15 px-1 py-0.2 text-[8px] text-[#10B981]">LIVE</span>
+                            )}
+                          </span>
+                          <span className="font-mono text-xs font-bold text-[#10B981] tabular-nums">
+                            +${estProfitUsd.toFixed(2)} <span className="text-[10px] text-slate-400">({estPayoutPct.toFixed(1)}%)</span>
+                          </span>
+                        </div>
+
+                        <div className="ml-auto flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handleManualTrade("CALL")}
+                            disabled={placingSide !== null}
+                            title="Hotkey: Shift + ↑"
+                            className={`flex items-center gap-1.5 rounded-lg px-4 py-2 text-[11px] font-bold uppercase tracking-wide transition-colors disabled:opacity-50 ${
+                              isRealMode && confirmRealSide === "CALL"
+                                ? "bg-amber-400 text-black ring-2 ring-amber-300"
+                                : "bg-emerald-500 text-black hover:bg-emerald-400"
+                            }`}
+                          >
+                            {placingSide === "CALL" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ArrowUpRight className="h-3.5 w-3.5" />}
+                            {isRealMode && confirmRealSide === "CALL" ? `Confirm REAL $${manualStake.toFixed(2)}` : "Buy Rise"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleManualTrade("PUT")}
+                            disabled={placingSide !== null}
+                            title="Hotkey: Shift + ↓"
+                            className={`flex items-center gap-1.5 rounded-lg px-4 py-2 text-[11px] font-bold uppercase tracking-wide transition-colors disabled:opacity-50 ${
+                              isRealMode && confirmRealSide === "PUT"
+                                ? "bg-amber-400 text-black ring-2 ring-amber-300"
+                                : "bg-rose-500 text-white hover:bg-rose-400"
+                            }`}
+                          >
+                            {placingSide === "PUT" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ArrowDownRight className="h-3.5 w-3.5" />}
+                            {isRealMode && confirmRealSide === "PUT" ? `Confirm REAL $${manualStake.toFixed(2)}` : "Buy Fall"}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </section>
 
-                <div className="space-y-4 xl:col-span-4">
-                  <section className="rounded-2xl border border-white/10 bg-[#0D111A]">
+                <div className="xl:col-span-4 flex flex-col">
+                  <section className="flex-1 flex flex-col rounded-2xl border border-white/10 bg-[#0D111A]">
                     <div className="flex items-center justify-between border-b border-white/5 px-4 py-3">
                       <h3 className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.14em] text-slate-300">
                         <Activity className="h-3.5 w-3.5 text-[#00F0FF]" />
@@ -1426,110 +1730,86 @@ export default function BinaryTradingPage() {
                         {openContracts.length}/{config.maxConcurrentTrades}
                       </span>
                     </div>
-                    <div className="max-h-[260px] space-y-2 overflow-y-auto p-3">
+                    <div className="flex-1 max-h-[480px] space-y-2 overflow-y-auto p-3">
                       {openContracts.length === 0 ? (
-                        <div className="rounded-xl border border-dashed border-white/10 px-3 py-6 text-center">
+                        <div className="rounded-xl border border-dashed border-white/10 px-3 py-10 text-center">
                           <p className="text-[12px] text-slate-400">No live contracts</p>
                           <p className="mt-1 text-[11px] text-slate-600">
-                            The scanner opens one automatically when a setup clears {config.minConfidence}% confidence.
+                            The scanner opens one automatically when a setup clears {config.minConfidence}% confidence, or place a manual trade.
                           </p>
                         </div>
                       ) : (
-                        openContracts.map((c) => (
-                          <div key={c.id} className="rounded-xl border border-white/5 bg-[#07090E] p-2.5">
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-1.5">
-                                <span className="font-mono text-[12px] font-bold text-white">{c.symbol}</span>
-                                <span className="rounded bg-slate-800 px-1 py-0.5 font-mono text-[9px] text-slate-400">{c.timeframe}</span>
+                        openContracts.map((c) => {
+                          const liveSpot = liveSpots[c.symbol] ?? c.currentSpot ?? c.entrySpot;
+                          const isItm =
+                            c.direction === "CALL" ? liveSpot > c.entrySpot : liveSpot < c.entrySpot;
+                          const isTie = liveSpot === c.entrySpot;
+                          const spotDec = c.entrySpot > 50 ? 3 : 5;
+                          return (
+                            <div key={c.id} className="rounded-xl border border-white/5 bg-[#07090E] p-3">
+                              <div className="flex items-center justify-between gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleFocusChart(c.symbol, (c.timeframe as BinaryTimeframe) || "1m")
+                                  }
+                                  className="flex items-center gap-1.5 text-left hover:text-[#00F0FF] transition-colors"
+                                >
+                                  <span className="font-mono text-[12px] font-bold text-white">{c.symbol}</span>
+                                  <span className="rounded bg-slate-800 px-1 py-0.5 font-mono text-[9px] text-slate-400">{c.timeframe || "1m"}</span>
+                                </button>
+                                <div className="flex items-center gap-1.5">
+                                  <span
+                                    className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-bold border ${
+                                      isTie
+                                        ? "bg-slate-800 border-white/10 text-slate-300"
+                                        : isItm
+                                        ? "bg-emerald-500/15 border-emerald-500/35 text-[#10B981]"
+                                        : "bg-rose-500/15 border-rose-500/35 text-[#EF4444]"
+                                    }`}
+                                  >
+                                    {isTie ? "ATM" : isItm ? "ITM" : "OTM"}
+                                  </span>
+                                  <span
+                                    className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                                      c.direction === "CALL" ? "bg-emerald-500/15 text-[#10B981]" : "bg-rose-500/15 text-[#EF4444]"
+                                    }`}
+                                  >
+                                    {c.direction}
+                                  </span>
+                                </div>
                               </div>
-                              <span
-                                className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
-                                  c.direction === "CALL" ? "bg-emerald-500/15 text-[#10B981]" : "bg-rose-500/15 text-[#EF4444]"
-                                }`}
-                              >
-                                {c.direction}
-                              </span>
-                            </div>
-                            <div className="mt-1.5 flex items-center justify-between font-mono text-[10px] text-slate-400">
-                              <span>Stake ${c.stakeUsd.toFixed(2)}</span>
-                              <span className="text-amber-300">{formatCountdown(c.expiryTime, nowMs)}</span>
-                              <span className="text-slate-300">${c.potentialPayoutUsd.toFixed(2)}</span>
-                            </div>
-                            <div className="mt-1 h-0.5 w-full overflow-hidden rounded-full bg-slate-800">
-                              <div
-                                className="h-full bg-[#00F0FF] transition-all"
-                                style={{
-                                  width: `${
-                                    Math.min(
-                                      100,
-                                      Math.max(
-                                        0,
-                                        100 - ((c.expiryTime - nowMs) / (c.durationMinutes * 60_000)) * 100
+                              <div className="mt-1.5 flex items-center justify-between font-mono text-[10px] text-slate-500 tabular-nums">
+                                <span>Entry {c.entrySpot.toFixed(spotDec)}</span>
+                                <span className={isTie ? "text-slate-300" : isItm ? "text-[#10B981]" : "text-[#EF4444]"}>
+                                  Now {liveSpot.toFixed(spotDec)}
+                                </span>
+                              </div>
+                              <div className="mt-1.5 flex items-center justify-between font-mono text-[10px] text-slate-400">
+                                <span>Stake ${c.stakeUsd.toFixed(2)}</span>
+                                <span className="text-amber-300 font-bold">{formatCountdown(c.expiryTime, nowMs)}</span>
+                                <span className="text-slate-300">${c.potentialPayoutUsd.toFixed(2)}</span>
+                              </div>
+                              <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-slate-800">
+                                <div
+                                  className={`h-full transition-all ${isItm ? "bg-[#10B981]" : "bg-[#00F0FF]"}`}
+                                  style={{
+                                    width: `${
+                                      Math.min(
+                                        100,
+                                        Math.max(
+                                          0,
+                                          100 - ((c.expiryTime - nowMs) / (c.durationMinutes * 60_000)) * 100
+                                        )
                                       )
-                                    )
-                                  }%`,
-                                }}
-                              />
+                                    }%`,
+                                  }}
+                                />
+                              </div>
                             </div>
-                          </div>
-                        ))
+                          );
+                        })
                       )}
-                    </div>
-                  </section>
-
-                  <section className="rounded-2xl border border-white/10 bg-[#0D111A]">
-                    <div className="border-b border-white/5 px-4 py-3">
-                      <h3 className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.14em] text-slate-300">
-                        <Gauge className="h-3.5 w-3.5 text-[#00F0FF]" />
-                        Scanner Health
-                      </h3>
-                    </div>
-                    <div className="grid grid-cols-2 gap-px bg-white/5">
-                      <div className="bg-[#0D111A] px-4 py-2.5">
-                        <div className="text-[9px] font-bold uppercase tracking-[0.14em] text-slate-500">Markets</div>
-                        <div className="font-mono text-[13px] font-bold text-white">{config.symbolConfigs.length}</div>
-                      </div>
-                      <div className="bg-[#0D111A] px-4 py-2.5">
-                        <div className="text-[9px] font-bold uppercase tracking-[0.14em] text-slate-500">Charts</div>
-                        <div className="font-mono text-[13px] font-bold text-white">{radar.length}</div>
-                      </div>
-                      <div className="bg-[#0D111A] px-4 py-2.5">
-                        <div className="text-[9px] font-bold uppercase tracking-[0.14em] text-slate-500">Socket</div>
-                        <div className={`flex items-center gap-1.5 font-mono text-[12px] font-bold ${derivHealth?.connected ? "text-[#10B981]" : "text-[#EF4444]"}`}>
-                          {derivHealth?.connected ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
-                          {derivHealth?.connected ? `${derivHealth.latencyMs}ms` : "DOWN"}
-                        </div>
-                      </div>
-                      <div className="bg-[#0D111A] px-4 py-2.5">
-                        <div className="text-[9px] font-bold uppercase tracking-[0.14em] text-slate-500">Day P&amp;L</div>
-                        <div className={`font-mono text-[12px] font-bold ${(metrics?.todayNetPnl ?? 0) >= 0 ? "text-[#10B981]" : "text-[#EF4444]"}`}>
-                          {(metrics?.todayNetPnl ?? 0) >= 0 ? "+" : ""}
-                          {(metrics?.todayNetPnl ?? 0).toFixed(2)}
-                        </div>
-                      </div>
-                    </div>
-                    <div className="space-y-2 border-t border-white/5 p-3">
-                      <button
-                        type="button"
-                        onClick={() => void handleToggleBot()}
-                        className={`flex w-full items-center justify-center gap-2 rounded-lg px-3 py-2 text-[11px] font-bold uppercase tracking-wide transition-colors ${
-                          config.autoTradeEnabled
-                            ? "border border-rose-500/30 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20"
-                            : "bg-emerald-500 text-black hover:bg-emerald-400"
-                        }`}
-                      >
-                        {config.autoTradeEnabled ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-                        {config.autoTradeEnabled ? "Pause Auto-Trading" : "Engage AI Bot"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleSyncAndCalibrateAll}
-                        disabled={bulkAdding}
-                        className="flex w-full items-center justify-center gap-2 rounded-lg border border-white/10 bg-[#07090E] px-3 py-2 text-[11px] font-bold text-slate-300 transition-colors hover:border-cyan-500/40 hover:text-white disabled:opacity-40"
-                      >
-                        {bulkAdding ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-                        Rescan All Markets
-                      </button>
                     </div>
                   </section>
                 </div>
@@ -1842,6 +2122,7 @@ export default function BinaryTradingPage() {
                           <tr>
                             <th className="px-4 py-2 font-bold">Market</th>
                             <th className="px-2 py-2 font-bold">TF</th>
+                            <th className="px-2 py-2 font-bold hidden sm:table-cell">Trend</th>
                             <th className="px-2 py-2 font-bold">Bias</th>
                             <th className="px-2 py-2 font-bold">Conf</th>
                             <th className="px-4 py-2 text-right font-bold">Payout</th>
@@ -1851,7 +2132,24 @@ export default function BinaryTradingPage() {
                           {[...radar]
                             .sort((a, b) => b.confidence - a.confidence)
                             .slice(0, 24)
-                            .map((opp) => (
+                            .map((opp) => {
+                              const pts = opp.sparkline && opp.sparkline.length >= 2 ? opp.sparkline : null;
+                              let sparkPath = "";
+                              let sparkUp = true;
+                              if (pts) {
+                                const minV = Math.min(...pts);
+                                const maxV = Math.max(...pts);
+                                const span = maxV - minV || 1;
+                                sparkUp = pts[pts.length - 1] >= pts[0];
+                                sparkPath = pts
+                                  .map((v, idx) => {
+                                    const x = (idx / (pts.length - 1)) * 44;
+                                    const y = 14 - ((v - minV) / span) * 12;
+                                    return `${idx === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
+                                  })
+                                  .join(" ");
+                              }
+                              return (
                               <tr
                                 key={opp.key}
                                 onClick={() => void handleFocusChart(opp.symbol, opp.timeframe)}
@@ -1863,6 +2161,22 @@ export default function BinaryTradingPage() {
                               >
                                 <td className="px-4 py-2 font-mono text-[11px] font-bold text-white">{opp.symbol}</td>
                                 <td className="px-2 py-2 font-mono text-[10px] text-slate-400">{opp.timeframe}</td>
+                                <td className="px-2 py-2 hidden sm:table-cell">
+                                  {sparkPath ? (
+                                    <svg width="46" height="16" viewBox="0 0 46 16" className="overflow-visible">
+                                      <path
+                                        d={sparkPath}
+                                        fill="none"
+                                        stroke={sparkUp ? "#10B981" : "#EF4444"}
+                                        strokeWidth="1.5"
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                      />
+                                    </svg>
+                                  ) : (
+                                    <span className="text-[9px] text-slate-600">--</span>
+                                  )}
+                                </td>
                                 <td className="px-2 py-2">
                                   <span
                                     className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-bold ${
@@ -1891,7 +2205,8 @@ export default function BinaryTradingPage() {
                                   {opp.payoutPct.toFixed(0)}%
                                 </td>
                               </tr>
-                            ))}
+                              );
+                            })}
                         </tbody>
                       </table>
                     )}
@@ -2019,10 +2334,40 @@ export default function BinaryTradingPage() {
             <form
               id="binary-desk-settings"
               onSubmit={handleSaveSettings}
-              className="bg-[#0D111A] border border-[rgba(56,189,248,0.14)] rounded-2xl p-5 space-y-6"
+              className="bg-[#0D111A] border border-[rgba(56,189,248,0.14)] rounded-2xl p-5 space-y-5"
             >
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                {/* Dual Deriv Credentials */}
+              {/* Settings Sub-Tab Switcher */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
+                <div className="inline-flex p-1 rounded-xl bg-[#07090E] border border-white/10">
+                  {(
+                    [
+                      { id: "accounts", label: "Accounts & API" },
+                      { id: "risk", label: "Risk, Sizing & AI" },
+                      { id: "notifications", label: "Notifications" },
+                    ] as const
+                  ).map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => setSettingsSubTab(st.id)}
+                      className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                        settingsSubTab === st.id
+                          ? "bg-[#00F0FF]/15 text-[#00F0FF] border border-[#00F0FF]/35"
+                          : "text-slate-400 hover:text-white"
+                      }`}
+                    >
+                      {st.label}
+                    </button>
+                  ))}
+                </div>
+                <span className="text-[11px] text-slate-500">
+                  All sections save together when you click Save below.
+                </span>
+              </div>
+
+              <div className={`grid grid-cols-1 gap-6 ${settingsSubTab === "accounts" ? "lg:grid-cols-1 max-w-3xl" : ""}`}>
+                {settingsSubTab === "accounts" && (
+                /* Dual Deriv Credentials */
                 <div className="bg-[#07090E] border border-cyan-500/15 rounded-2xl p-4 space-y-4">
                   <h4 className="text-sm font-bold text-white flex items-center gap-2">
                     <KeyRound className="w-4 h-4 text-[#00F0FF]" />
@@ -2159,8 +2504,10 @@ export default function BinaryTradingPage() {
                     </div>
                   </div>
                 </div>
+                )}
 
-                {/* Risk, Part-Trade & Martingale Engine */}
+                {settingsSubTab === "risk" && (
+                /* Risk, Part-Trade & Martingale Engine */
                 <div className="bg-[#07090E] border border-cyan-500/15 rounded-2xl p-4 space-y-4">
                   <h4 className="text-sm font-bold text-white flex items-center gap-2">
                     <ShieldCheck className="w-4 h-4 text-[#10B981]" />
@@ -2579,10 +2926,12 @@ export default function BinaryTradingPage() {
                     </div>
                   </div>
                 </div>
+                )}
               </div>
 
-              {/* Telegram Error Notifications */}
-              <div className="bg-[#07090E] border border-cyan-500/15 rounded-2xl p-4 space-y-3">
+              {settingsSubTab === "notifications" && (
+              /* Telegram Error Notifications */
+              <div className="bg-[#07090E] border border-cyan-500/15 rounded-2xl p-4 space-y-3 max-w-3xl">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h4 className="text-sm font-bold text-white">Telegram Error &amp; Alert Notifications</h4>
@@ -2653,6 +3002,7 @@ export default function BinaryTradingPage() {
                   </div>
                 </div>
               </div>
+              )}
 
               <div className="sticky bottom-0 -mx-5 -mb-5 flex flex-wrap items-center justify-between gap-3 rounded-b-2xl border-t border-white/10 bg-[#0D111A]/95 px-5 py-3 backdrop-blur">
                 <span className="text-[11px] text-slate-500">
@@ -2669,8 +3019,9 @@ export default function BinaryTradingPage() {
             </form>
           )}
 
-          {/* TAB 5: TRADE HISTORY + WHAT-IF MTG SHADOW SIMULATOR */}
+          {/* TAB 5: TRADE HISTORY + OPTIONAL MTG SHADOW SIMULATOR */}
           {activeTab === "history" && (() => {
+            const mtgVisible = showMtgShadow || Boolean(config?.martingaleEnabled);
             const mtgSim = simulateWhatIfMartingale(closedTrades, {
               baseStakeUsd: config?.stakeUsd || 1,
               multiplier: whatIfMult,
@@ -2678,9 +3029,47 @@ export default function BinaryTradingPage() {
               scope: config?.martingaleScope || "GLOBAL",
               maxSingleStakeUsd: config?.maxSingleStakeUsd || 25,
             });
+            const uniqueHistorySymbols = Array.from(new Set(closedTrades.map((t) => t.symbol))).sort();
+            const filteredTrades = closedTrades.filter((t) => {
+              if (historyFilterResult !== "ALL" && t.result !== historyFilterResult) return false;
+              if (historyFilterSymbol !== "ALL" && t.symbol !== historyFilterSymbol) return false;
+              return true;
+            });
+            const pageSize = 20;
+            const totalPages = Math.max(1, Math.ceil(filteredTrades.length / pageSize));
+            const safePage = Math.min(historyPage, totalPages);
+            const pagedTrades = filteredTrades.slice((safePage - 1) * pageSize, safePage * pageSize);
+
+            const exportCsv = () => {
+              const header = ["Time", "Symbol", "Timeframe", "Direction", "Entry", "Exit", "StakeUSD", "Result", "NetPnlUSD", "Strategy"];
+              const rows = filteredTrades.map((t) => [
+                new Date(t.settledTime).toISOString(),
+                t.symbol,
+                t.timeframe || "1m",
+                t.direction,
+                t.entrySpot.toFixed(5),
+                t.exitSpot.toFixed(5),
+                t.stakeUsd.toFixed(2),
+                t.result,
+                t.netPnlUsd.toFixed(2),
+                t.strategy,
+              ]);
+              const csv = [header, ...rows]
+                .map((r) => r.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(","))
+                .join("\n");
+              const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = `binary-trades-${new Date().toISOString().slice(0, 10)}.csv`;
+              a.click();
+              URL.revokeObjectURL(url);
+            };
+
             return (
               <div className="space-y-4">
-                {/* What-If Martingale Shadow Simulator */}
+                {mtgVisible && (
+                /* What-If Martingale Shadow Simulator */
                 <div className="bg-[#0D111A] border border-amber-500/25 rounded-2xl p-4 space-y-3">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
@@ -2743,45 +3132,103 @@ export default function BinaryTradingPage() {
                     </div>
                   </div>
                 </div>
+                )}
 
                 {/* Trade History Table */}
                 <div className="bg-[#0D111A] border border-[rgba(56,189,248,0.14)] rounded-2xl p-5 overflow-x-auto space-y-3">
-                  {closedTrades.length > 0 && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/10">
-                      <div className="flex items-center gap-2 text-xs text-slate-300">
-                        <span className="font-mono">
-                          {selectedTradeIds.length} of {closedTrades.length} selected
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        {selectedTradeIds.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-white/10">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <div className="inline-flex p-0.5 rounded-lg bg-[#07090E] border border-white/10">
+                        {(["ALL", "WIN", "LOSS"] as const).map((r) => (
                           <button
+                            key={r}
                             type="button"
-                            disabled={deletingTrades}
-                            onClick={async () => {
-                              setDeletingTrades(true);
-                              try {
-                                const res = await fetch("/api/binary/trade", {
-                                  method: "POST",
-                                  headers: { "Content-Type": "application/json" },
-                                  body: JSON.stringify({ action: "delete_trades", tradeIds: selectedTradeIds }),
-                                });
-                                const data = await res.json();
-                                if (data.success) {
-                                  showToast("success", `Deleted ${selectedTradeIds.length} trade(s)`);
-                                  setSelectedTradeIds([]);
-                                  await fetchStatus(true);
-                                }
-                              } finally {
-                                setDeletingTrades(false);
-                              }
+                            onClick={() => {
+                              setHistoryFilterResult(r);
+                              setHistoryPage(1);
                             }}
-                            className="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-xs font-bold text-rose-300 flex items-center gap-1.5 disabled:opacity-50"
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
+                              historyFilterResult === r
+                                ? "bg-[#00F0FF]/15 text-[#00F0FF]"
+                                : "text-slate-400 hover:text-white"
+                            }`}
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            Delete Selected ({selectedTradeIds.length})
+                            {r}
                           </button>
-                        )}
+                        ))}
+                      </div>
+                      <select
+                        value={historyFilterSymbol}
+                        onChange={(e) => {
+                          setHistoryFilterSymbol(e.target.value);
+                          setHistoryPage(1);
+                        }}
+                        className="rounded-lg border border-white/10 bg-[#07090E] px-2.5 py-1.5 text-[11px] font-mono text-white outline-none focus:border-cyan-500/50"
+                      >
+                        <option value="ALL">All Symbols</option>
+                        {uniqueHistorySymbols.map((sym) => (
+                          <option key={sym} value={sym}>
+                            {sym}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => setShowMtgShadow((v) => !v)}
+                        className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors ${
+                          mtgVisible
+                            ? "border-amber-500/35 bg-amber-500/10 text-amber-300"
+                            : "border-white/10 bg-[#07090E] text-slate-400 hover:text-white"
+                        }`}
+                      >
+                        {mtgVisible ? "Hide MTG Shadow" : "Show MTG Shadow"}
+                      </button>
+                      <span className="font-mono text-slate-400">
+                        {filteredTrades.length} trade(s)
+                        {selectedTradeIds.length > 0 ? ` · ${selectedTradeIds.length} selected` : ""}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {filteredTrades.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={exportCsv}
+                          className="px-3 py-1.5 rounded-lg bg-[#07090E] hover:bg-cyan-500/10 border border-white/10 hover:border-cyan-500/35 text-xs font-semibold text-slate-300 hover:text-[#00F0FF] flex items-center gap-1.5"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          Export CSV
+                        </button>
+                      )}
+                      {selectedTradeIds.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={deletingTrades}
+                          onClick={async () => {
+                            setDeletingTrades(true);
+                            try {
+                              const res = await fetch("/api/binary/trade", {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({ action: "delete_trades", tradeIds: selectedTradeIds }),
+                              });
+                              const data = await res.json();
+                              if (data.success) {
+                                showToast("success", `Deleted ${selectedTradeIds.length} trade(s)`);
+                                setSelectedTradeIds([]);
+                                await fetchStatus(true);
+                              }
+                            } finally {
+                              setDeletingTrades(false);
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-xs font-bold text-rose-300 flex items-center gap-1.5 disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Delete Selected ({selectedTradeIds.length})
+                        </button>
+                      )}
+                      {closedTrades.length > 0 && (
                         <button
                           type="button"
                           disabled={deletingTrades}
@@ -2806,17 +3253,18 @@ export default function BinaryTradingPage() {
                           className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-500/20 border border-white/10 hover:border-rose-500/30 text-xs font-semibold text-slate-300 hover:text-rose-300 flex items-center gap-1.5 disabled:opacity-50"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
-                          Clear All History
+                          Clear All
                         </button>
-                      </div>
+                      )}
                     </div>
-                  )}
+                  </div>
 
-                  {closedTrades.length === 0 ? (
+                  {filteredTrades.length === 0 ? (
                     <div className="text-center py-10 text-xs text-slate-400">
-                      No settled binary contracts yet.
+                      {closedTrades.length === 0 ? "No settled binary contracts yet." : "No trades match the selected filters."}
                     </div>
                   ) : (
+                    <>
                     <table className="w-full text-left text-xs">
                       <thead>
                         <tr className="text-slate-400 border-b border-white/10">
@@ -2824,33 +3272,37 @@ export default function BinaryTradingPage() {
                             <input
                               type="checkbox"
                               checked={
-                                closedTrades.length > 0 &&
-                                selectedTradeIds.length === closedTrades.length
+                                pagedTrades.length > 0 &&
+                                pagedTrades.every((t) => selectedTradeIds.includes(t.id))
                               }
                               onChange={(e) => {
                                 if (e.target.checked) {
-                                  setSelectedTradeIds(closedTrades.map((t) => t.id));
+                                  setSelectedTradeIds((prev) =>
+                                    Array.from(new Set([...prev, ...pagedTrades.map((t) => t.id)]))
+                                  );
                                 } else {
-                                  setSelectedTradeIds([]);
+                                  const pageIds = new Set(pagedTrades.map((t) => t.id));
+                                  setSelectedTradeIds((prev) => prev.filter((id) => !pageIds.has(id)));
                                 }
                               }}
                               className="rounded border-slate-700 bg-slate-900 text-cyan-400 cursor-pointer"
-                              title="Select All"
+                              title="Select Page"
                             />
                           </th>
-                          <th className="pb-2.5">Time</th>
+                          <th className="pb-2.5">Date &amp; Time</th>
                           <th className="pb-2.5">Symbol</th>
                           <th className="pb-2.5">TF</th>
                           <th className="pb-2.5">Side</th>
                           <th className="pb-2.5">Entry → Exit</th>
-                          <th className="pb-2.5">Actual Stake / PnL</th>
-                          <th className="pb-2.5 text-amber-300">MTG Recovery (Max S1–S3 on Loss)</th>
+                          <th className="pb-2.5">Stake / PnL</th>
+                          {mtgVisible && (
+                            <th className="pb-2.5 text-amber-300">MTG Recovery (S1–S3)</th>
+                          )}
                           <th className="pb-2.5">Strategy</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-white/5 font-mono tabular-nums">
-                        {closedTrades.map((t) => {
-                          const sim = mtgSim.byTradeId[t.id];
+                        {pagedTrades.map((t) => {
                           const checked = selectedTradeIds.includes(t.id);
                           return (
                             <tr key={t.id} className={`hover:bg-white/[0.02] ${checked ? "bg-cyan-500/[0.05]" : ""}`}>
@@ -2868,8 +3320,14 @@ export default function BinaryTradingPage() {
                                   className="rounded border-slate-700 bg-slate-900 text-cyan-400 cursor-pointer"
                                 />
                               </td>
-                              <td className="py-2.5 text-slate-400">
-                                {new Date(t.settledTime).toLocaleTimeString()}
+                              <td className="py-2.5 text-slate-400 whitespace-nowrap">
+                                {new Date(t.settledTime).toLocaleString([], {
+                                  month: "short",
+                                  day: "2-digit",
+                                  hour: "2-digit",
+                                  minute: "2-digit",
+                                  second: "2-digit",
+                                })}
                               </td>
                               <td className="py-2.5">
                                 <button
@@ -2914,6 +3372,7 @@ export default function BinaryTradingPage() {
                                   {t.result} ({t.netPnlUsd >= 0 ? "+" : ""}${t.netPnlUsd.toFixed(2)})
                                 </span>
                               </td>
+                              {mtgVisible && (
                               <td className="py-2.5">
                                 {t.result !== "LOSS" ? (
                                   <span className="text-[11px] text-slate-500 font-mono">
@@ -2960,12 +3419,40 @@ export default function BinaryTradingPage() {
                                   </span>
                                 )}
                               </td>
+                              )}
                               <td className="py-2.5 font-sans text-slate-300">{t.strategy}</td>
                             </tr>
                           );
                         })}
                       </tbody>
                     </table>
+
+                    {totalPages > 1 && (
+                      <div className="flex items-center justify-between pt-3 border-t border-white/10 text-xs text-slate-400">
+                        <span className="font-mono">
+                          Page {safePage} of {totalPages}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={safePage <= 1}
+                            onClick={() => setHistoryPage((p) => Math.max(1, p - 1))}
+                            className="p-1.5 rounded-lg border border-white/10 bg-[#07090E] text-slate-300 hover:text-white disabled:opacity-40"
+                          >
+                            <ChevronLeft className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={safePage >= totalPages}
+                            onClick={() => setHistoryPage((p) => Math.min(totalPages, p + 1))}
+                            className="p-1.5 rounded-lg border border-white/10 bg-[#07090E] text-slate-300 hover:text-white disabled:opacity-40"
+                          >
+                            <ChevronRight className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    </>
                   )}
                 </div>
               </div>
