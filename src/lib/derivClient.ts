@@ -117,8 +117,8 @@ const symbolRiseFallSupportCache = new Map<
  * Anything else is resolved live from Deriv's contracts_for.
  */
 export function isStructurallyNonBinarySymbol(symbol: string): boolean {
-  // Boom/Crash only offer Multipliers/Turbos.
-  if (/^(BOOM|CRASH)/i.test(symbol)) return true;
+  // Boom/Crash only offer Multipliers/Turbos. Range Break (RB*) also lists multipliers only.
+  if (/^(BOOM|CRASH|RB\d+)/i.test(symbol)) return true;
   // Crypto pairs only offer Multipliers on Deriv.
   if (/^cry/i.test(symbol)) return true;
   return false;
@@ -142,13 +142,17 @@ export function classifyDerivSymbol(symbol: string): DerivMarketClass {
 }
 
 /**
- * Deriv rejects orders under a per-market floor: forex and metals book at $0.50,
- * indices/synthetics at $0.35. Sending the global $0.35 minimum to a forex market
- * is what produced "stake is below the minimum" rejections mid-cycle.
+ * Deriv rejects orders under a per-market floor. Live checks on the Options API show that
+ * forex, metals AND OTC indices require $0.50, while synthetic indices accept $0.35.
+ * Sending $0.35 to an OTC index was rejected with "Please enter a stake amount that's at
+ * least 0.50", which is the mid-cycle "cannot execute with that money" failure.
  */
 export function getMinStakeUsdForSymbol(symbol: string): number {
-  const market = classifyDerivSymbol(symbol);
-  return market === "forex" || market === "commodities" ? 0.5 : 0.35;
+  const s = (symbol || "").trim();
+  // OTC indices and world indices book at $0.50 even though the market classifier groups
+  // them with synthetics; volatility/jump/step indices accept $0.35.
+  if (/^(frx|OTC_|WLD)/i.test(s)) return 0.5;
+  return 0.35;
 }
 
 // Serialize OTP-authenticated Deriv orders across all Next.js route chunks via globalThis
@@ -274,6 +278,123 @@ export async function getDerivRiseFallSupport(
     cachedAt: Date.now(),
   });
   return { supported: false, minMinutes: 0, maxMinutes: 0, error: lastError };
+}
+
+export interface DerivTradingWindow {
+  symbol: string;
+  /** UTC day numbers, 0 = Sunday. Empty means every day. */
+  tradingDays: number[];
+  openMinutes: number;
+  closeMinutes: number;
+  events: Array<{ descrip?: string; dates?: string }>;
+  fetchedAt: number;
+}
+
+const DERIV_DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+function parseHmsToMinutes(raw: unknown): number | null {
+  if (typeof raw !== "string") return null;
+  const m = raw.trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+  if (!m) return null;
+  return Number(m[1]) * 60 + Number(m[2]) + (m[3] ? Number(m[3]) / 60 : 0);
+}
+
+const tradingTimesCache: {
+  dateKey: string;
+  map: Map<string, DerivTradingWindow>;
+  inflight: Promise<Map<string, DerivTradingWindow>> | null;
+} = { dateKey: "", map: new Map(), inflight: null };
+
+/**
+ * Deriv's real market hours for every symbol, fetched once per UTC day. This is what stops the
+ * bot from scanning a market that is closed (OTC indices trade 07:00-20:00 GMT, forex closes at
+ * the weekend) and from buying a 15m contract that would expire after the close.
+ */
+export async function getDerivTradingTimes(
+  dateKey = new Date().toISOString().slice(0, 10)
+): Promise<Map<string, DerivTradingWindow>> {
+  if (tradingTimesCache.dateKey === dateKey && tradingTimesCache.map.size > 0) {
+    return tradingTimesCache.map;
+  }
+  if (tradingTimesCache.inflight) return tradingTimesCache.inflight;
+
+  const load = (async () => {
+    const map = new Map<string, DerivTradingWindow>();
+    try {
+      const data = await publicOptionsRpc<any>({ trading_times: dateKey }, 15000);
+      const markets = data?.trading_times?.markets || [];
+      for (const market of markets) {
+        for (const submarket of market.submarkets || []) {
+          for (const s of submarket.symbols || []) {
+            const sym = String(s?.underlying_symbol || "").trim();
+            if (!sym) continue;
+            const openMinutes = parseHmsToMinutes((s?.times?.open || [])[0]);
+            const closeMinutes = parseHmsToMinutes((s?.times?.close || [])[0]);
+            if (openMinutes === null || closeMinutes === null) continue;
+            const days = (s?.trading_days || [])
+              .map((d: string) => DERIV_DAY_NAMES.indexOf(String(d).slice(0, 3)))
+              .filter((d: number) => d >= 0);
+            map.set(sym, {
+              symbol: sym,
+              tradingDays: days,
+              openMinutes,
+              closeMinutes,
+              events: Array.isArray(s?.events) ? s.events : [],
+              fetchedAt: Date.now(),
+            });
+          }
+        }
+      }
+    } catch {
+      // Unknown hours must not block trading: callers treat a missing window as 24/7.
+    }
+    tradingTimesCache.dateKey = dateKey;
+    tradingTimesCache.map = map;
+    return map;
+  })();
+
+  tradingTimesCache.inflight = load;
+  try {
+    return await load;
+  } finally {
+    tradingTimesCache.inflight = null;
+  }
+}
+
+export async function getDerivTradingWindow(symbol: string): Promise<DerivTradingWindow | null> {
+  const map = await getDerivTradingTimes();
+  return map.get(symbol) || null;
+}
+
+/**
+ * A Rise/Fall contract may not open in the first 10 minutes of market trading and must expire
+ * before Deriv closes the market. Without this the bot sent orders that Deriv rejected with
+ * "Trading is not offered for this duration" and then parked the symbol for hours.
+ */
+export function isWithinDerivTradingWindow(
+  win: DerivTradingWindow | null | undefined,
+  now = new Date(),
+  durationMinutes = 0
+): { ok: boolean; reason?: string } {
+  if (!win) return { ok: true };
+  if (win.tradingDays.length > 0 && !win.tradingDays.includes(now.getUTCDay())) {
+    return { ok: false, reason: "Deriv market is closed today" };
+  }
+  const nowMin = now.getUTCHours() * 60 + now.getUTCMinutes() + now.getUTCSeconds() / 60;
+  const overnight = win.closeMinutes <= win.openMinutes;
+  const close = overnight ? win.closeMinutes + 1440 : win.closeMinutes;
+  const adjNow = overnight && nowMin < win.openMinutes ? nowMin + 1440 : nowMin;
+  if (adjNow < win.openMinutes + 10) {
+    return { ok: false, reason: "Deriv does not offer contracts in the first 10 minutes after open" };
+  }
+  const needed = Math.max(1, Math.ceil(durationMinutes));
+  if (adjNow + needed > close) {
+    return {
+      ok: false,
+      reason: `only ${Math.max(0, Math.floor(close - adjNow))} min left before Deriv closes this market`,
+    };
+  }
+  return { ok: true };
 }
 
 export interface DerivContractStatus {
@@ -1541,7 +1662,7 @@ export async function buyDerivContract(
     Math.max(requestedDuration, cachedMinDuration, support.minMinutes),
     Math.max(support.minMinutes, support.maxMinutes)
   );
-  const amount = Math.max(getMinStakeUsdForSymbol(params.symbol), Number(params.stakeUsd.toFixed(2)));
+  let amount = Math.max(getMinStakeUsdForSymbol(params.symbol), Number(params.stakeUsd.toFixed(2)));
   const safeAppId = sanitizeAppId(appId);
   const poolKey = `${safeAppId}:${params.accountTypeHint || "default"}:${token.slice(-10)}`;
 
@@ -1601,6 +1722,25 @@ export async function buyDerivContract(
     } catch (err: any) {
       lastError = err instanceof Error ? err : new Error(String(err));
       const msg = lastError.message.toLowerCase();
+      const derivCode = String((lastError as any).derivCode || "");
+
+      // Deriv quotes its real stake floor inside the rejection ("Please enter a stake amount
+      // that's at least 0.50"). Raise the stake and retry instead of losing the whole signal.
+      const floorMatch = msg.match(/at least\s+(\d+(?:\.\d+)?)/);
+      if (floorMatch) {
+        const floor = Number(floorMatch[1]);
+        if (Number.isFinite(floor) && floor > amount) {
+          amount = floor;
+          buySent = false;
+          continue;
+        }
+      }
+
+      if (msg.includes("insufficient balance") || msg.includes("insufficient funds")) {
+        throw new Error(
+          `INSUFFICIENT_BALANCE: ${params.symbol} needs $${amount.toFixed(2)} but the account balance is lower — ${lastError.message}`
+        );
+      }
 
       if (msg.includes("duration")) {
         const refreshed = await getDerivRiseFallSupport(params.symbol, true);
@@ -1625,6 +1765,16 @@ export async function buyDerivContract(
           symbolMinDurationCache.set(params.symbol, 15);
           continue;
         }
+      }
+
+      // A quote can expire between proposal and buy. A validation error means nothing was
+      // bought, so it is safe to ask Deriv for a fresh quote and try again.
+      if (
+        /offer (?:has )?expired|contract (?:is )?not available|quote (?:has )?expired/.test(msg) &&
+        (!buySent || derivCode === "ContractBuyValidationError")
+      ) {
+        buySent = false;
+        if (attempt < 2) continue;
       }
 
       // A dead OTP session is a transport problem, NOT a closed market. Conflating the two made

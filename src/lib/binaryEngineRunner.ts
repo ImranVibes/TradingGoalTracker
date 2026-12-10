@@ -12,7 +12,10 @@ import {
   classifyDerivSymbol,
   getCachedDerivRiseFallSupport,
   getDerivRiseFallSupport,
+  getDerivTradingTimes,
+  getDerivTradingWindow,
   getMinStakeUsdForSymbol,
+  isWithinDerivTradingWindow,
   getLastDerivLatencyMs,
   isDerivSocketClosedError,
   isStructurallyNonBinarySymbol,
@@ -260,6 +263,52 @@ const ALL_STRAT_IDS: BinaryStrategyId[] = ALL_BINARY_STRATEGIES.map((s) => s.id)
 /** Bars requested for the chart on screen: one WebSocket frame, deep enough for every indicator. */
 const ACTIVE_CHART_BARS = 1200;
 
+/**
+ * Auto trades are capped at 15 minutes. Binary options pay at most ~2x, so a 20-30 minute hold
+ * has the same payout but far more time exposure; the shortest tradeable expiry is the better one.
+ */
+export const AUTO_TRADE_MAX_DURATION_MINUTES = 15;
+
+/** Smallest allowed timeframe that Deriv will actually book for this market. */
+function smallestTradableTimeframe(
+  allowed: Set<BinaryTimeframe>,
+  minMinutes: number,
+  maxMinutes: number
+): BinaryTimeframe | null {
+  const ordered = Array.from(allowed).sort(
+    (a, b) => timeframeToMinutes(a) - timeframeToMinutes(b)
+  );
+  for (const tf of ordered) {
+    const minutes = timeframeToMinutes(tf);
+    if (minutes < minMinutes) continue;
+    if (maxMinutes > 0 && minutes > maxMinutes) return null;
+    return tf;
+  }
+  return null;
+}
+
+/** Strategies configured for the timeframe closest to the promoted one. */
+function nearestConfiguredStrategies(
+  sc: SymbolBinaryConfig,
+  tf: BinaryTimeframe
+): BinaryStrategyId[] | undefined {
+  const entries = Object.entries(sc.strategiesByTimeframe || {}) as Array<
+    [BinaryTimeframe, BinaryStrategyId[]]
+  >;
+  if (entries.length === 0) return undefined;
+  const target = timeframeToMinutes(tf);
+  let best: BinaryStrategyId[] | undefined;
+  let bestDistance = Number.POSITIVE_INFINITY;
+  for (const [entryTf, list] of entries) {
+    const distance = Math.abs(timeframeToMinutes(entryTf) - target);
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      best = list;
+    }
+  }
+  return best;
+}
+
 function resolveChartStrategies(
   config: BinaryBotConfig,
   tfSpecific: BinaryStrategyId[] | undefined,
@@ -342,6 +391,7 @@ const g = globalThis as unknown as {
   __binaryBgWorkerStarted?: boolean;
   __lastAutoCalibrateAt?: number;
   __lastScannerHeartbeatAt?: number;
+  __lastTfPromotionLogAt?: number;
   __autoCalibrateInFlight?: boolean;
   __activeChartCandlesCache?: Map<string, DerivCandle[]>;
   __binaryBgWorkerStats?: {
@@ -712,11 +762,39 @@ export async function executeBinaryTradeNow(params: {
   // applied here too so a manual order cannot bypass the saved limit.
   const marketFloor = getMinStakeUsdForSymbol(params.symbol);
   const requested = Number(params.stakeUsd ?? config.stakeUsd);
-  const stakeUsd = Math.min(
+  let stakeUsd = Math.min(
     Math.max(marketFloor, Number.isFinite(requested) ? requested : marketFloor),
     Math.max(marketFloor, limits.maxStakeUsd)
   );
-  const durationMinutes = Math.min(Math.max(Math.round(params.durationMinutes), 1), 300);
+  // Never send a stake the account cannot cover: Deriv answers InsufficientBalance and the
+  // signal is lost. Drop to the market floor when that still fits.
+  const liveBalance =
+    config.accountMode === "DERIV_DEMO"
+      ? config.derivDemoAccountInfo?.balance
+      : config.accountMode === "DERIV_REAL"
+      ? config.derivRealAccountInfo?.balance
+      : undefined;
+  if (
+    typeof liveBalance === "number" &&
+    Number.isFinite(liveBalance) &&
+    liveBalance > 0 &&
+    stakeUsd > liveBalance
+  ) {
+    if (liveBalance < marketFloor) {
+      return {
+        ok: false,
+        error: `Balance $${liveBalance.toFixed(2)} is below Deriv's $${marketFloor.toFixed(
+          2
+        )} minimum stake for ${params.symbol}`,
+      };
+    }
+    stakeUsd = Number(liveBalance.toFixed(2));
+  }
+  // Auto trades never hold longer than 15 minutes: binary options cap the payout at ~2x, so a
+  // 30-minute hold adds time risk without adding profit.
+  const durationMinutes = params.isAuto
+    ? Math.min(Math.max(Math.round(params.durationMinutes), 1), AUTO_TRADE_MAX_DURATION_MINUTES)
+    : Math.min(Math.max(Math.round(params.durationMinutes), 1), 300);
 
   if (config.accountMode === "DERIV_DEMO" || config.accountMode === "DERIV_REAL") {
     const token = getActiveDerivToken(config);
@@ -766,10 +844,7 @@ export async function executeBinaryTradeNow(params: {
 
     if (support.minMinutes > maxAllowedMinutes) {
       state.minExpiryBySymbol = state.minExpiryBySymbol || {};
-      state.minExpiryBySymbol[params.symbol] = Math.max(
-        state.minExpiryBySymbol[params.symbol] || 0,
-        support.minMinutes
-      );
+      state.minExpiryBySymbol[params.symbol] = support.minMinutes;
       appendLog(
         state,
         "INFO",
@@ -794,13 +869,10 @@ export async function executeBinaryTradeNow(params: {
         "WARN",
         `${params.symbol}: ${params.timeframe} signal skipped — Deriv's minimum Rise/Fall expiry is ${support.minMinutes}m. Add ${support.minMinutes}m or longer to its timeframes.`
       );
-      // Remember the floor: without this the scanner re-analysed this symbol's too-short charts
-      // on every cycle whose contract-list lookup had expired or been rate-limited.
+      // Remember the floor, replacing any older (possibly higher) value: Deriv changes limits
+      // and a stale maximum would block a chart that became tradeable again.
       state.minExpiryBySymbol = state.minExpiryBySymbol || {};
-      state.minExpiryBySymbol[params.symbol] = Math.max(
-        state.minExpiryBySymbol[params.symbol] || 0,
-        support.minMinutes
-      );
+      state.minExpiryBySymbol[params.symbol] = support.minMinutes;
       await saveBinaryEngineState(state);
       return {
         ok: false,
@@ -812,6 +884,24 @@ export async function executeBinaryTradeNow(params: {
       Math.max(durationMinutes, support.minMinutes),
       Math.min(maxAllowedMinutes, support.maxMinutes || maxAllowedMinutes)
     );
+
+    if (params.isAuto && effectiveDuration > AUTO_TRADE_MAX_DURATION_MINUTES) {
+      return {
+        ok: false,
+        error: `${params.symbol} needs a ${effectiveDuration}m contract, above the ${AUTO_TRADE_MAX_DURATION_MINUTES}m auto-trade limit`,
+      };
+    }
+
+    // Deriv will not book a contract that opens while the market is closed or expires after
+    // its close. This is the "cannot take a trade at that time" rejection, caught before buy.
+    const tradingWindow = await getDerivTradingWindow(params.symbol).catch(() => null);
+    const windowCheck = isWithinDerivTradingWindow(tradingWindow, new Date(), effectiveDuration);
+    if (!windowCheck.ok) {
+      return {
+        ok: false,
+        error: `MARKET_CLOSED: ${params.symbol} — ${windowCheck.reason}`,
+      };
+    }
 
     try {
       state.aiState = "EXECUTING_ORDER";
@@ -941,21 +1031,44 @@ export async function executeBinaryTradeNow(params: {
         await saveBinaryEngineState(state);
         return { ok: false, error: errMsg };
       }
+      if (lower.includes("insufficient_balance") || lower.includes("insufficient balance")) {
+        // A balance problem is not a market problem: keep the symbol live, log once a minute.
+        if (!state.noTradeLoggedAt || Date.now() - state.noTradeLoggedAt > 60_000) {
+          state.noTradeLoggedAt = Date.now();
+          appendLog(state, "WARN", `Deriv order skipped: ${errMsg}`);
+        }
+        await saveBinaryEngineState(state);
+        return { ok: false, error: errMsg };
+      }
       if (lower.includes("market_closed")) {
-        // Forex/metals are shut outside their session — expected, not a failure. Park the
-        // market quietly (no Telegram error alert) and let it resume when it reopens.
+        // Outside Deriv's real market hours — expected, not a failure. Park briefly (OTC
+        // indices reopen daily) instead of hiding the chart for two hours.
         state.symbolPausedUntil = state.symbolPausedUntil || {};
-        state.symbolPausedUntil[params.symbol] = Date.now() + 2 * 60 * 60_000;
-        state.lastTradeTimeBySymbol[params.symbol] = Date.now() + 2 * 60 * 60_000;
+        state.symbolPausedUntil[params.symbol] = Date.now() + 20 * 60_000;
+        state.lastTradeTimeBySymbol[params.symbol] = Date.now() + 20 * 60_000;
         appendLog(state, "INFO", `Skipped ${params.symbol}: market closed — ${errMsg}`);
         await saveBinaryEngineState(state);
         return { ok: false, error: errMsg };
       }
       if (lower.includes("duration") || lower.includes("not offered")) {
-        // Pause incompatible symbol for 2 hours so it stops firing & spamming alerts
+        // Deriv rejected the contract window (too short for the market, or too close to the
+        // close). Re-read the real limits and retry soon — parking the market for two hours is
+        // what made the bot look like it "cannot trade at that time".
+        const refreshed = await getDerivRiseFallSupport(params.symbol, true).catch(() => null);
+        if (refreshed?.supported && refreshed.minMinutes > 0) {
+          state.minExpiryBySymbol = state.minExpiryBySymbol || {};
+          state.minExpiryBySymbol[params.symbol] = refreshed.minMinutes;
+        }
         state.symbolPausedUntil = state.symbolPausedUntil || {};
-        state.symbolPausedUntil[params.symbol] = Date.now() + 2 * 60 * 60_000;
-        state.lastTradeTimeBySymbol[params.symbol] = Date.now() + 2 * 60 * 60_000;
+        state.symbolPausedUntil[params.symbol] = Date.now() + 5 * 60_000;
+        state.lastTradeTimeBySymbol[params.symbol] = Date.now() + 5 * 60_000;
+        appendLog(
+          state,
+          "INFO",
+          `Skipped ${params.symbol}: Deriv rejected the contract window — rescanned in 5m (${errMsg})`
+        );
+        await saveBinaryEngineState(state);
+        return { ok: false, error: errMsg };
       }
       // Order routing failures (bad token/session, trading disabled, market closed) must not
       // burn through every signal in the radar. Back off for a minute and shout once in the log.
@@ -1541,6 +1654,8 @@ export async function runBinaryEngineCycle(
       symbol: string;
       timeframe: BinaryTimeframe;
       cfg?: SymbolBinaryConfig;
+      /** Strategies chosen when Deriv's minimum expiry forced a different timeframe. */
+      strategiesOverride?: BinaryStrategyId[];
     }> = [];
 
     const nowMs = Date.now();
@@ -1549,10 +1664,17 @@ export async function runBinaryEngineCycle(
     if (force15mForForex) {
       allowedTfSet.add("15m");
     }
+    // Deriv's contract list and market hours are the source of truth. Warm both before the
+    // scan so each chart is put on a timeframe Deriv will actually book.
+    await Promise.allSettled(config.symbolConfigs.map((sc) => getDerivRiseFallSupport(sc.symbol)));
+    const tradingTimes = await getDerivTradingTimes().catch(() => null);
     // Charts hidden because Deriv does not offer a contract that short for that market.
     let durationBlockedCharts = 0;
     let sessionBlockedCharts = 0;
+    let hoursBlockedCharts = 0;
     const durationBlockedSymbols: string[] = [];
+    const hoursBlockedSymbols: string[] = [];
+    const timeframePromotions: string[] = [];
     for (const sc of config.symbolConfigs) {
       // Boom/Crash and crypto have no intraday Rise/Fall. Range Break (RB*) DOES, so it
       // must be scanned rather than skipped like the old BOOM|CRASH|RB\d filter did.
@@ -1580,12 +1702,29 @@ export async function runBinaryEngineCycle(
       const chartTfs: BinaryTimeframe[] =
         sc.timeframes.length > 0 ? sc.timeframes : (config.allowedTimeframes || ["1m"]);
       // Deriv's minimum contract duration decides which of these charts are actually tradable
-      // (forex CALL/PUT starts at 15m). Scanning 1m forex produced signals that could only be
-      // filled as a 15m contract, i.e. a different trade than the one that was analysed.
-      const minExpiryMinutes = Math.max(
-        cachedSupport?.supported ? cachedSupport.minMinutes : 0,
-        state.minExpiryBySymbol?.[sc.symbol] || 0
+      // (forex/OTC indices start at 15m, metals at 5m, synthetics at 15s). Scanning a 5m OTC
+      // chart produced signals that could only be filled as a 15m contract, so the chart was
+      // dropped. The live contract list always wins over the old learned value.
+      const minExpiryMinutes = cachedSupport?.supported
+        ? cachedSupport.minMinutes
+        : state.minExpiryBySymbol?.[sc.symbol] || 0;
+      const maxExpiryMinutes = cachedSupport?.supported ? cachedSupport.maxMinutes : 0;
+      if (cachedSupport?.supported && minExpiryMinutes > 0) {
+        state.minExpiryBySymbol = state.minExpiryBySymbol || {};
+        state.minExpiryBySymbol[sc.symbol] = minExpiryMinutes;
+      }
+      // Deriv is closed (OTC indices shut at 20:00 GMT, forex at the weekend). Scanning a
+      // closed market only produces orders Deriv rejects with "trading is not offered".
+      const windowCheck = isWithinDerivTradingWindow(
+        tradingTimes?.get(sc.symbol),
+        new Date(nowMs),
+        Math.max(1, minExpiryMinutes)
       );
+      if (!windowCheck.ok && !isViewedSym) {
+        hoursBlockedCharts += 1;
+        if (!hoursBlockedSymbols.includes(sc.symbol)) hoursBlockedSymbols.push(sc.symbol);
+        continue;
+      }
       let symbolHasTradableTf = false;
       let symbolBlockedByDuration = false;
       for (const tf of chartTfs) {
@@ -1604,10 +1743,49 @@ export async function runBinaryEngineCycle(
         symbolHasTradableTf = true;
         chartTargets.push({ symbol: sc.symbol, timeframe: tf, cfg: sc });
       }
+      // Every configured timeframe is shorter than Deriv's minimum (5m OTC charts, 1m metals).
+      // Scan the smallest allowed timeframe Deriv accepts and keep the strategies configured
+      // nearest to it, instead of dropping the chart and logging "need minimum expiry" forever.
+      if (!symbolHasTradableTf && symbolBlockedByDuration && minExpiryMinutes > 0) {
+        const promoTf = smallestTradableTimeframe(allowedTfSet, minExpiryMinutes, maxExpiryMinutes);
+        if (promoTf) {
+          const promoTfStrategies =
+            sc.strategiesByTimeframe?.[promoTf] ??
+            nearestConfiguredStrategies(sc, promoTf) ??
+            sc.enabledStrategies;
+          const baseStrats = resolveChartStrategies(config, promoTfStrategies, sc.enabledStrategies);
+          const allowed = baseStrats.filter(
+            (s) => (state.strategyPausedUntilByKey?.[`${sc.symbol}:${s}`] || 0) <= nowMs
+          );
+          if (allowed.length > 0) {
+            chartTargets.push({
+              symbol: sc.symbol,
+              timeframe: promoTf,
+              cfg: sc,
+              strategiesOverride: promoTfStrategies,
+            });
+            symbolHasTradableTf = true;
+            timeframePromotions.push(`${sc.symbol} ${promoTf}`);
+          }
+        }
+      }
       if (!symbolHasTradableTf && symbolBlockedByDuration) {
         durationBlockedCharts += 1;
         if (!durationBlockedSymbols.includes(sc.symbol)) durationBlockedSymbols.push(sc.symbol);
       }
+    }
+    if (
+      timeframePromotions.length > 0 &&
+      Date.now() - (g.__lastTfPromotionLogAt || 0) > 6 * 60 * 60_000
+    ) {
+      g.__lastTfPromotionLogAt = Date.now();
+      appendLog(
+        state,
+        "INFO",
+        `Scanner aligned to Deriv minimum expiry: ${timeframePromotions.slice(0, 6).join(", ")}${
+          timeframePromotions.length > 6 ? "…" : ""
+        }`
+      );
     }
     if (!chartTargets.some((t) => t.symbol === activeSym && t.timeframe === activeTf)) {
       chartTargets.unshift({ symbol: activeSym, timeframe: activeTf });
@@ -1653,7 +1831,8 @@ export async function runBinaryEngineCycle(
           const lastPrice = candles[candles.length - 1].close;
           latestPriceBySymbol[target.symbol] = lastPrice;
 
-          const tfSpecific = target.cfg?.strategiesByTimeframe?.[target.timeframe];
+          const tfSpecific =
+            target.strategiesOverride ?? target.cfg?.strategiesByTimeframe?.[target.timeframe];
           const baseStrats = tfSpecific !== undefined ? tfSpecific : (target.cfg?.enabledStrategies || ALL_STRAT_IDS);
           const allowedStrats = baseStrats.filter(
             (s) =>
@@ -2191,7 +2370,11 @@ export async function runBinaryEngineCycle(
               timeframeToMinutes(tf)
             )
           );
-          const cappedDuration = Math.min(bestOpp.recommendedExpiryMinutes, maxAllowedMinutes);
+          const cappedDuration = Math.min(
+            bestOpp.recommendedExpiryMinutes,
+            maxAllowedMinutes,
+            AUTO_TRADE_MAX_DURATION_MINUTES
+          );
           await saveBinaryEngineState(state);
           const tradeRes = await executeBinaryTradeNow({
             direction: bestOpp.direction as "CALL" | "PUT",
@@ -2251,6 +2434,12 @@ export async function runBinaryEngineCycle(
                   .slice(0, 3)
                   .join(", ")}${durationBlockedSymbols.length > 3 ? "…" : ""} need Deriv's minimum expiry`
               : "";
+          const hoursNote =
+            hoursBlockedCharts > 0
+              ? ` · ${hoursBlockedCharts} chart(s) closed at Deriv: ${hoursBlockedSymbols
+                  .slice(0, 3)
+                  .join(", ")}${hoursBlockedSymbols.length > 3 ? "…" : ""}`
+              : "";
           state.noTradeReason =
             (openList.length >= config.maxConcurrentTrades
               ? `Max concurrent trades reached (${openList.length}/${config.maxConcurrentTrades})`
@@ -2262,6 +2451,7 @@ export async function runBinaryEngineCycle(
                 }`
               : "Qualifying setups were blocked by cooldown, news or a paused market") +
             durationNote +
+            hoursNote +
             (sessionBlockedCharts > 0
               ? ` · ${sessionBlockedCharts} forex chart(s) outside your chosen sessions`
               : "");

@@ -24,14 +24,14 @@ const BINARY_PRESETS_KEY = "binary_trading_presets_v1";
 
 /**
  * Built-in Winning Preset (80-100%) derived from live Deriv backtest sweep
- * across 73 Rise/Fall eligible symbols. Forex & Metals use 15m minimum expiry
- * to comply with Deriv Rise/Fall duration rules.
+ * across 73 Rise/Fall eligible symbols. Timeframes follow Deriv's live contract list:
+ * synthetics 1m, metals 5m, forex and OTC indices 15m.
  */
 export const WINNING_PRESET_ELITE: BinaryTradingPreset = {
   id: "winning_preset_80_100",
   name: "Winning Preset (80–100%)",
   description:
-    "13 live-verified 80–100% win-rate setups across Synthetics, OTC Indices, and 15m Forex/Metals.",
+    "13 live-verified 80–100% win-rate setups across 1m Synthetics, 5m Metals, and 15m Forex/OTC Indices.",
   isBuiltIn: true,
   activeSymbol: "R_100",
   activeTimeframe: "5m",
@@ -57,18 +57,17 @@ export const WINNING_PRESET_ELITE: BinaryTradingPreset = {
     {
       symbol: "OTC_SX5E",
       label: "Euro 50 Index (OTC)",
-      timeframes: ["5m"],
+      timeframes: ["15m"],
       enabledStrategies: ["FVG_ENGULFING"],
-      strategiesByTimeframe: { "5m": ["FVG_ENGULFING"] },
+      strategiesByTimeframe: { "15m": ["FVG_ENGULFING"] },
     },
     {
       symbol: "OTC_N225",
       label: "Japan 225 (OTC)",
-      timeframes: ["1m", "5m"],
+      timeframes: ["15m"],
       enabledStrategies: ["VWAP_EMA_PULLBACK", "STOCH_RSI_SNAP"],
       strategiesByTimeframe: {
-        "1m": ["VWAP_EMA_PULLBACK"],
-        "5m": ["STOCH_RSI_SNAP"],
+        "15m": ["STOCH_RSI_SNAP"],
       },
     },
     {
@@ -81,9 +80,9 @@ export const WINNING_PRESET_ELITE: BinaryTradingPreset = {
     {
       symbol: "OTC_AS51",
       label: "Australia 200 (OTC)",
-      timeframes: ["1m"],
+      timeframes: ["15m"],
       enabledStrategies: ["VWAP_EMA_PULLBACK"],
-      strategiesByTimeframe: { "1m": ["VWAP_EMA_PULLBACK"] },
+      strategiesByTimeframe: { "15m": ["VWAP_EMA_PULLBACK"] },
     },
     {
       symbol: "RDBEAR",
@@ -95,10 +94,10 @@ export const WINNING_PRESET_ELITE: BinaryTradingPreset = {
     {
       symbol: "frxXAGUSD",
       label: "Silver/USD",
-      timeframes: ["15m"],
+      timeframes: ["5m"],
       enabledStrategies: ["PINBAR_REJECTION", "TRIPLE_EXHAUSTION", "ORDER_BLOCK_SWEEP"],
       strategiesByTimeframe: {
-        "15m": ["PINBAR_REJECTION", "TRIPLE_EXHAUSTION", "ORDER_BLOCK_SWEEP"],
+        "5m": ["PINBAR_REJECTION", "TRIPLE_EXHAUSTION", "ORDER_BLOCK_SWEEP"],
       },
     },
     {
@@ -111,9 +110,9 @@ export const WINNING_PRESET_ELITE: BinaryTradingPreset = {
     {
       symbol: "frxXAUUSD",
       label: "Gold/USD",
-      timeframes: ["15m"],
+      timeframes: ["5m"],
       enabledStrategies: ["TRIPLE_EXHAUSTION"],
-      strategiesByTimeframe: { "15m": ["TRIPLE_EXHAUSTION"] },
+      strategiesByTimeframe: { "5m": ["TRIPLE_EXHAUSTION"] },
     },
     {
       symbol: "frxAUDNZD",
