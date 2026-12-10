@@ -736,24 +736,65 @@ export async function getExnessGoldTrades(cfg: StoredGoldExnessConfig, days = 14
       }>;
     }>(cfg, "GET", `/v1/history/accounts/${cfg.accountId}/deals${qs}`);
 
-    return (data?.items || [])
+    const items = data?.items || [];
+    const openByPosition = new Map<
+      string,
+      { price: number; time: number; side: "BUY" | "SELL" }
+    >();
+    for (const item of items) {
+      const d = item.deal;
+      if (d?.type === "open" && d.position_id) {
+        const openPrice = Number(d.price || 0);
+        const openTime = Date.parse(d.create_time || item.event_time || "") || 0;
+        openByPosition.set(String(d.position_id), {
+          price: Number.isFinite(openPrice) ? openPrice : 0,
+          time: openTime,
+          side: d.direction === "buy" ? "BUY" : "SELL",
+        });
+      }
+    }
+
+    return items
       .filter((item) => item.deal?.type === "close")
       .map((item) => {
         const d = item.deal;
+        const closeTime = Date.parse(d.create_time || item.event_time || "") || Date.now();
+        const exitPrice = Number(d.price || 0);
+        const lots = Number(d.volume || 0);
+        const grossProfit = Number(d.profit?.amount || 0);
+        const commission = Math.abs(Number(d.commission || 0));
+        const netPnl = grossProfit - commission;
+        const openInfo = d.position_id ? openByPosition.get(String(d.position_id)) : undefined;
+        // On a close deal, Exness `direction` is the closing leg (opposite of the original position),
+        // so prefer the matched open deal's side and fall back to inverting the close direction.
+        const side: "BUY" | "SELL" =
+          openInfo?.side ?? (d.direction === "buy" ? "SELL" : "BUY");
+        const entryPrice = openInfo && openInfo.price > 0 ? openInfo.price : exitPrice;
+        const entryTime = openInfo && openInfo.time > 0 ? openInfo.time : closeTime;
+
         return {
-          ticket: Number(d.deal_id),
+          dealId: `ex_${d.deal_id}`,
+          ticket: Number(d.deal_id) || 0,
           positionId: Number(d.position_id || 0),
           symbol: d.instrument || cfg.symbol || "XAUUSD",
-          side: d.direction === "buy" ? "BUY" : "SELL",
-          volume: Number(d.volume || 0),
-          price: Number(d.price || 0),
-          profit: Number(d.profit?.amount || 0),
-          commission: Number(d.commission || 0),
+          side,
+          lots,
+          volume: lots,
+          entryPrice,
+          exitPrice,
+          executionPrice: exitPrice,
+          price: exitPrice,
+          profit: grossProfit,
+          netPnl,
+          commission,
           swap: 0,
-          time: Date.parse(d.create_time) || Date.now(),
+          entryTime,
+          timestamp: closeTime,
+          time: closeTime,
           type: d.type,
         };
-      });
+      })
+      .sort((a, b) => b.timestamp - a.timestamp);
   } catch {
     return [];
   }
