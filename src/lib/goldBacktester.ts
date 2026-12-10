@@ -694,7 +694,7 @@ export async function runGoldBacktestAsync(
       if (deadlineMs && Date.now() > deadlineMs) {
         throw new Error("Backtest exceeded server time budget — try fewer bars or a shorter timeframe.");
       }
-      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => setTimeout(resolve, 0));
     }
   }
   return runner.finalize();
