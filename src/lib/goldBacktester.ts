@@ -723,6 +723,7 @@ export async function runMultiStrategyScanAsync(
   params: BacktestParams,
   opts?: {
     yieldEvery?: number;
+    deadlineMs?: number;
     onProgress?: (barIdx: number, totalBars: number) => Promise<void> | void;
   }
 ): Promise<Record<string, MultiStrategyScanSummary>> {
@@ -922,6 +923,9 @@ export async function runMultiStrategyScanAsync(
     }
 
     if ((i - startIdx) % yieldEvery === 0) {
+      if (opts?.deadlineMs && Date.now() > opts.deadlineMs) {
+        break;
+      }
       if (opts?.onProgress && (i - startIdx) % (yieldEvery * 6) === 0) {
         await opts.onProgress(i, n);
       }
