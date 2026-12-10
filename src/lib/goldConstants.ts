@@ -32,7 +32,11 @@ export type GoldStrategyId =
   | "INSIDE_BAR_BREAKOUT"
   | "ROUND_NUMBER_SWEEP"
   | "LONDON_FIX_REVERSAL"
-  | "DXY_INVERSE_CONFLUENCE";
+  | "DXY_INVERSE_CONFLUENCE"
+  | "KALMAN_OU_REGIME"
+  | "SCORED_FVG_OB"
+  | "MTF_DONCHIAN_VOL"
+  | "SQUEEZE_KALMAN_BREAK";
 
 export const ALL_GOLD_STRATEGIES: {
   id: GoldStrategyId;
@@ -144,6 +148,10 @@ export const ALL_GOLD_STRATEGIES: {
   { id: "ROUND_NUMBER_SWEEP", name: "Round Number ($25/$50) Sweep", category: "Liquidity", desc: "Liquidity sweep & reclaim around major $25/$50/$100 psychological Gold levels (non-repaint)" },
   { id: "LONDON_FIX_REVERSAL", name: "London Gold Fix Reversal", category: "Orderflow", desc: "LBMA Fix (10:30 & 15:00 UTC) liquidity spike reversal with orderflow confirmation (non-repaint)" },
   { id: "DXY_INVERSE_CONFLUENCE", name: "USD/Macro Inverse Confluence", category: "Trend", desc: "Trades Gold breakouts/pullbacks aligned with HTF macro & USD inverse bias (non-repaint)" },
+  { id: "KALMAN_OU_REGIME", name: "Kalman + OU Regime Switch", category: "Trend", desc: "2-state Kalman trend continuation in high-vol trends & Ornstein-Uhlenbeck Z-score reversion in ranges (non-repaint)" },
+  { id: "SCORED_FVG_OB", name: "Scored FVG + Order Block", category: "ICT / SMC", desc: "0-100 quality-scored 3-candle FVG + displacement + Order Block confluence retest (non-repaint)" },
+  { id: "MTF_DONCHIAN_VOL", name: "MTF Donchian + Vol Gate", category: "Breakout", desc: "20-bar Donchian breakout aligned with EMA200 & HTF sentiment under volatility health gate (non-repaint)" },
+  { id: "SQUEEZE_KALMAN_BREAK", name: "Kalman Squeeze Breakout", category: "Breakout", desc: "Compressed ATR + flat Kalman drift followed by 15-bar expansion breakout (non-repaint)" },
 ];
 
 export type GoldTimeframe = "1m" | "3m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d";
@@ -165,7 +173,7 @@ export const LEGACY_DEFAULT_STRATEGIES: GoldStrategyId[] = [
   "VOLUME_PROFILE",
 ];
 
-export const STRATEGY_SET_VERSION = 5;
+export const STRATEGY_SET_VERSION = 6;
 
 // Walk-forward verdict, 31,552 candles (5m 13,331 / 15m 4,459 / 1h 13,762). Costs are now the
 // account's own: 0.30 spread charged on every fill, 0.05 slippage, overnight swap, no commission
@@ -189,6 +197,10 @@ export const RECOMMENDED_SWING_STRATEGIES: GoldStrategyId[] = [
   "LIQUIDITY_FVG",
   "NY_OPENING_RANGE",
   "VWAP_REVERSION",
+  "KALMAN_OU_REGIME",
+  "SCORED_FVG_OB",
+  "MTF_DONCHIAN_VOL",
+  "SQUEEZE_KALMAN_BREAK",
 ];
 
 // Net negative across the sample: still installed so saved configs keep loading, but the

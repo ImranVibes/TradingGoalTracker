@@ -16,6 +16,12 @@ import type { StoppedOutContext } from "./goldSmartAlgo";
 import type { TradeForensicEntryEnv } from "./goldDemoAccount";
 import { evaluateExtraStrategies } from "./goldStrategiesExtra";
 import { evaluateProStrategies } from "./goldStrategiesPro";
+import {
+  calcKaufmanER,
+  calcRealizedVolRatio,
+  computeMetaQualityAdjustment,
+  evaluateQuantStrategies,
+} from "./goldStrategiesQuant";
 export type { GoldStrategyId };
 
 export type BotExecutionMode = "OFF" | "SEMI_AUTO" | "FULL_AUTO";
@@ -284,7 +290,12 @@ export async function getGoldPortalConfig(): Promise<GoldPortalConfig> {
     } else if (Array.isArray(merged.enabledStrategies)) {
       // A hand-picked list keeps its picks, minus the rules that lost money every sample.
       const kept = merged.enabledStrategies.filter((id) => !RETIRED_STRATEGIES.includes(id));
-      if (kept.length > 0) merged.enabledStrategies = kept;
+      const quantPack: GoldStrategyId[] =
+        savedVersion < 6
+          ? ["KALMAN_OU_REGIME", "SCORED_FVG_OB", "MTF_DONCHIAN_VOL", "SQUEEZE_KALMAN_BREAK"]
+          : [];
+      const nextList = Array.from(new Set<GoldStrategyId>([...kept, ...quantPack]));
+      if (nextList.length > 0) merged.enabledStrategies = nextList;
     }
     merged.strategySetVersion = STRATEGY_SET_VERSION;
     await setSettingValue(GOLD_CONFIG_KEY, merged);
@@ -826,6 +837,20 @@ export function analyzeGoldSignals(params: {
   }
 
   const effectiveStrategies = getEffectiveStrategiesForTimeframe(config, config.timeframe);
+  const closedCloses = confirmedCandles.map((c) => c.close);
+  const er20 = calcKaufmanER(closedCloses, 20);
+  const rvRatio = calcRealizedVolRatio(closedCloses, 20, 100);
+  const recentTrSlice = confirmedCandles.slice(-21);
+  let avgAtr20 = atr;
+  if (recentTrSlice.length >= 2) {
+    let trSum = 0;
+    for (let i = 1; i < recentTrSlice.length; i++) {
+      const cur = recentTrSlice[i];
+      const prev = recentTrSlice[i - 1];
+      trSum += Math.max(cur.high - cur.low, Math.abs(cur.high - prev.close), Math.abs(cur.low - prev.close));
+    }
+    avgAtr20 = trSum / (recentTrSlice.length - 1);
+  }
   const rawCandidates: GoldSignal[] = [];
 
   const addCandidate = (
@@ -849,45 +874,70 @@ export function analyzeGoldSignals(params: {
       const candleMin = candleDate.getUTCMinutes();
       // 0. Skip weekend thin-liquidity crypto-gold hours (Sat, Sun < 23:00 UTC, Fri >= 21:00 UTC)
       if (candleDow === 6 || (candleDow === 0 && candleHr < 23) || (candleDow === 5 && candleHr >= 21)) return;
-      // 1. Skip dead sideways chop (ADX < 20) & weak volume (< 1.15x).
-      // Exception: a genuine volatility-expansion candle is the transition OUT
-      // of chop — allow the squeeze-breakout strategy with a strong body + volume.
-      if (adxEff < 20 || volRatio < minVolGate) {
-        const volatilityExpansion =
-          strategy === "VOLATILITY_SQUEEZE" &&
-          volRatio >= 1.4 &&
-          bodySize >= atr * 0.65 &&
-          adx >= 16;
-        if (!volatilityExpansion) return;
+      // 1. Regime-separated chop/volume gate:
+      // - Trend/breakout strategies need directional ADX (>= 17) & healthy volume (>= 0.92x).
+      // - Mean-reversion & liquidity/FVG strategies intentionally trade ranges/sweeps, so they
+      //   only require non-dead volume (>= 0.78x) and are not killed for low ADX.
+      if (isTrendStrategy) {
+        if (adxEff < 17 || volRatio < (filterChop ? 0.92 : 0.72)) {
+          const volatilityExpansion =
+            (strategy === "VOLATILITY_SQUEEZE" || strategy === "SQUEEZE_KALMAN_BREAK") &&
+            volRatio >= 1.15 &&
+            bodySize >= atr * 0.55 &&
+            adx >= 14;
+          if (!volatilityExpansion) return;
+        }
+      } else if (volRatio < (filterChop ? 0.78 : 0.65)) {
+        return;
       }
       // 2. Skip low-liquidity Rollover (21:00-00:00 UTC)
       if (candleHr >= 21) return;
-      // 3. Avoid 5m/1m NY Open stop-sweep window (12:00-13:30 UTC) unless high-conviction surge
+      // 3. Avoid weak 5m/1m NY Open stop-sweep window (12:00-13:30 UTC) unless high-conviction
       if (
         (config.timeframe === "5m" || config.timeframe === "1m") &&
         (candleHr === 12 || (candleHr === 13 && candleMin <= 30)) &&
-        !(volRatio >= 1.5 && adxEff >= 25 && isLiquidityOrOrderflow)
+        baseConfidence < 72 &&
+        !(volRatio >= 1.25 && adxEff >= 20 && isLiquidityOrOrderflow)
       ) {
         return;
       }
-      // 4. EMA 200 trend alignment (allow counter-trend only for extreme S/R mean-reversion/sweep with 1.3x+ vol)
+      // 4. EMA 200 trend alignment (allow counter-trend for S/R mean-reversion/FVG/liquidity setups)
       const isCounterEma200 =
         (side === "BUY" && cLast.close < ema200) ||
         (side === "SELL" && cLast.close > ema200);
       if (isCounterEma200) {
         const validExtremeReversal =
-          (isMeanRevert || strategy === "LIQUIDITY_FVG") &&
-          volRatio >= 1.3 &&
-          ((side === "BUY" && atSupportZone) || (side === "SELL" && atResistanceZone));
+          (isMeanRevert || strategy === "LIQUIDITY_FVG" || strategy === "SCORED_FVG_OB") &&
+          volRatio >= 1.0 &&
+          (((side === "BUY" && atSupportZone) || (side === "SELL" && atResistanceZone)) ||
+            baseConfidence >= 74);
         if (!validExtremeReversal) return;
       }
     }
 
     // Orderflow & HTF Confluence Scoring (High-confluence priority!)
     let conf = baseConfidence;
-    if (side === "BUY" && buyPressure >= 0.65 && volRatio >= 1.15) conf += 6;
-    if (side === "SELL" && sellPressure >= 0.65 && volRatio >= 1.15) conf += 6;
+    if (side === "BUY" && buyPressure >= 0.62 && volRatio >= 1.05) conf += 6;
+    if (side === "SELL" && sellPressure >= 0.62 && volRatio >= 1.05) conf += 6;
     if (isLiquidityOrOrderflow) conf += 4;
+
+    // Causal Meta-Labeling Quality Adjustment (regime fit, HTF, volatility health, volume, body)
+    const metaQuality = computeMetaQualityAdjustment({
+      side,
+      isTrendStrategy,
+      isMeanRevert,
+      adx,
+      atr,
+      avgAtr20,
+      er20,
+      rvRatio,
+      volRatio,
+      buyPressure,
+      sellPressure,
+      candle: cLast,
+      htfScore,
+    });
+    conf += metaQuality.confDelta;
 
     // Location-Aware Macro & HTF Sentiment Adjustment (prevents shorting into Support or buying into Resistance!)
     if (sentimentScore >= 1.0) {
@@ -1796,6 +1846,41 @@ export function analyzeGoldSignals(params: {
       false,
       pro.slMult,
       pro.allowChop
+    );
+  }
+
+  for (const quant of evaluateQuantStrategies(
+    {
+      candles: confirmedCandles,
+      atr,
+      adx,
+      ema200,
+      rsi,
+      volRatio,
+      buyPressure,
+      sellPressure,
+      vwap,
+      bbUpper: bb.upper,
+      bbLower: bb.lower,
+      pdh,
+      pdl,
+      sentimentScore,
+      htfSupports,
+      htfResistances,
+    },
+    new Set(effectiveStrategies)
+  )) {
+    addCandidate(
+      quant.id,
+      quant.label,
+      quant.side,
+      quant.confidence,
+      quant.reason,
+      quant.isTrend,
+      quant.isMeanRevert,
+      quant.id === "SCORED_FVG_OB",
+      quant.slMult,
+      quant.allowChop
     );
   }
 
