@@ -33,6 +33,17 @@ describe("Live Circuit Breaker", () => {
     assert.match(res.reason || "", /daily loss limit/i);
   });
 
+  it("does not block when maxDailyLossPct is 100 (disabled) even after a large realized loss", () => {
+    const res = evaluateLiveCircuitBreaker({
+      equity: 8.55,
+      balance: 8.55,
+      dailyPnl: -11.45,
+      consecutiveLosses: 1,
+      maxDailyLossPct: 100,
+    });
+    assert.equal(res.blocked, false);
+  });
+
   it("blocks when floating drawdown reaches maxDrawdownPct", () => {
     const res = evaluateLiveCircuitBreaker({
       equity: 84,

@@ -19,8 +19,14 @@ export function evaluateLiveCircuitBreaker(input: CircuitBreakerInput): {
   blocked: boolean;
   reason?: string;
 } {
+  // When maxDailyLossPct >= 100, daily loss circuit breaker is disabled so small accounts
+  // can continue trading with their remaining balance after a loss.
   const refBalance = Math.max(0.01, input.balance || input.equity);
-  if (input.maxDailyLossPct > 0 && input.dailyPnl <= -(refBalance * (input.maxDailyLossPct / 100))) {
+  if (
+    input.maxDailyLossPct > 0 &&
+    input.maxDailyLossPct < 100 &&
+    input.dailyPnl <= -(refBalance * (input.maxDailyLossPct / 100))
+  ) {
     return {
       blocked: true,
       reason: `Live daily loss limit (${input.maxDailyLossPct}%) reached (Daily PnL: $${input.dailyPnl.toFixed(2)})`,
