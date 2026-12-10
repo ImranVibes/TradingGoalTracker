@@ -164,7 +164,7 @@ class BridgeState:
                     auto_reconnect=True,
                     enable_logging=True,
                 )
-                ok = await asyncio.wait_for(client.connect(), timeout=20.0)
+                ok = await asyncio.wait_for(client.connect(), timeout=15.0)
                 if not ok:
                     raise RuntimeError("Pocket Option WebSocket connection returned False")
 
@@ -174,7 +174,7 @@ class BridgeState:
                 self.uid = getattr(client, "uid", 0) or 0
 
                 try:
-                    bal = await asyncio.wait_for(client.get_balance(), timeout=6.0)
+                    bal = await asyncio.wait_for(client.get_balance(), timeout=4.0)
                     if bal is not None:
                         self.balance = float(getattr(bal, "balance", 0.0) or 0.0)
                         self.currency = str(getattr(bal, "currency", "USD") or "USD")

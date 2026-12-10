@@ -138,16 +138,28 @@ export async function callPocketOptionBridge<T = unknown>(
     };
   }
 
-  const res = await fetch(`${BRIDGE_URL}${endpoint}`, {
-    ...options,
-    headers: {
-      "Content-Type": "application/json",
-      ...(options?.headers || {}),
-    },
-    signal: options?.signal ?? AbortSignal.timeout(22000),
-    cache: "no-store",
-  });
+  try {
+    const res = await fetch(`${BRIDGE_URL}${endpoint}`, {
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...(options?.headers || {}),
+      },
+      signal: options?.signal ?? AbortSignal.timeout(30000),
+      cache: "no-store",
+    });
 
-  const data = (await res.json().catch(() => ({}))) as T;
-  return { ok: res.ok, status: res.status, data };
+    const data = (await res.json().catch(() => ({}))) as T;
+    return { ok: res.ok, status: res.status, data };
+  } catch (err: any) {
+    const reason =
+      err?.name === "TimeoutError" || err?.name === "AbortError"
+        ? "Pocket Option bridge timed out while connecting to Pocket Option WebSocket"
+        : err?.message || "Pocket Option bridge request failed";
+    return {
+      ok: false,
+      status: 504,
+      data: { error: reason, bridgeOnline: false } as T,
+    };
+  }
 }
