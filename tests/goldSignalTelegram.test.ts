@@ -195,6 +195,9 @@ test("PNL calculation and Daily/Weekly/Monthly report formatting match spec", ()
   assert.ok(report.includes("🟢 Winning Pips: +1,000"));
   assert.ok(report.includes("🔴 Losing Pips: -100"));
   assert.ok(report.includes("💰 Net Profit: +900 Pips"));
+  assert.ok(report.includes("🔄 Trailing SL vs. Raw (No-Trail):"));
+  assert.ok(report.includes("• With Trailing SL: +900 Pips (+1,000 / -100)"));
+  assert.ok(report.includes("• Raw (No Trailing): +900 Pips (+1,000 / -100)"));
 
   const todaySummary = formatTodaySummaryBlock(sample, now);
   assert.ok(todaySummary.includes("📊 Today's Summary:"));

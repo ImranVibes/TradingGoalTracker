@@ -5,6 +5,7 @@ import {
   evaluateVirtualSignalTrailing,
   formatTelegramSignalMessage,
   formatTodaySummaryBlock,
+  type TelegramShadowSignal,
 } from "./goldSignalTelegramCore";
 export { evaluateVirtualSignalTrailing, formatTelegramSignalMessage, formatTodaySummaryBlock };
 
@@ -125,6 +126,8 @@ export interface TelegramTrackedSignal {
   closePrice: number | null;
   netPips: number;
   outcome: "WIN" | "LOSS" | "BREAKEVEN" | "NONE";
+  shadowOutcome?: "WIN" | "LOSS" | "BREAKEVEN" | "PENDING";
+  shadowNetPips?: number;
   telegramMessageId: number | null;
   conditionAtCreation: string;
 }
@@ -142,6 +145,7 @@ export interface TelegramFailedMessage {
 export interface GoldTelegramSignalState {
   activeSignals: TelegramTrackedSignal[];
   completedSignals: TelegramTrackedSignal[];
+  shadowSignals: TelegramShadowSignal[];
   failedDeliveries: TelegramFailedMessage[];
   lastPublishedAt: number;
   dailyDateKey: string;
@@ -156,6 +160,7 @@ export interface GoldTelegramSignalState {
 export const DEFAULT_GOLD_TG_SIGNAL_STATE: GoldTelegramSignalState = {
   activeSignals: [],
   completedSignals: [],
+  shadowSignals: [],
   failedDeliveries: [],
   lastPublishedAt: 0,
   dailyDateKey: "",
@@ -223,6 +228,7 @@ export async function getGoldTelegramSignalState(): Promise<GoldTelegramSignalSt
     ...(saved || {}),
     activeSignals: Array.isArray(saved?.activeSignals) ? saved.activeSignals : [],
     completedSignals: Array.isArray(saved?.completedSignals) ? saved.completedSignals : [],
+    shadowSignals: Array.isArray(saved?.shadowSignals) ? saved.shadowSignals : [],
     failedDeliveries: Array.isArray(saved?.failedDeliveries) ? saved.failedDeliveries : [],
     lastReportSent: { ...(saved?.lastReportSent || {}) },
   };
@@ -233,6 +239,7 @@ export async function saveGoldTelegramSignalState(state: GoldTelegramSignalState
     ...state,
     activeSignals: state.activeSignals.slice(0, 50),
     completedSignals: state.completedSignals.slice(0, 500),
+    shadowSignals: state.shadowSignals.slice(0, 50),
     failedDeliveries: state.failedDeliveries.slice(0, 50),
   };
   await setSettingValue(GOLD_TG_SIGNAL_STATE_KEY, trimmed);
@@ -544,6 +551,34 @@ export async function processTelegramSignalTick(params: {
   const state = await getGoldTelegramSignalState();
   let dirty = false;
 
+  // 0. Resolve any background shadow signals (Raw No-Trail vs. With-Trailing comparison)
+  if (state.shadowSignals.length > 0) {
+    const stillShadow: TelegramShadowSignal[] = [];
+    for (const sh of state.shadowSignals) {
+      const hitInitialSl =
+        (sh.side === "BUY" && livePrice <= sh.initialSl) ||
+        (sh.side === "SELL" && livePrice >= sh.initialSl);
+      const hitFinalTp =
+        (sh.side === "BUY" && livePrice >= sh.finalTp) ||
+        (sh.side === "SELL" && livePrice <= sh.finalTp);
+
+      if (hitInitialSl || hitFinalTp || now >= sh.expiresAt) {
+        const resolvePrice = hitInitialSl ? sh.initialSl : hitFinalTp ? sh.finalTp : livePrice;
+        const rawDelta = sh.side === "BUY" ? resolvePrice - sh.entryPrice : sh.entryPrice - resolvePrice;
+        const rawPips = priceDeltaToPips(rawDelta, sh.pipSize);
+        const match = state.completedSignals.find((c) => c.id === sh.id);
+        if (match) {
+          match.shadowNetPips = rawPips;
+          match.shadowOutcome = Math.abs(rawPips) <= 1.0 ? "BREAKEVEN" : rawPips > 0 ? "WIN" : "LOSS";
+        }
+        dirty = true;
+      } else {
+        stillShadow.push(sh);
+      }
+    }
+    state.shadowSignals = stillShadow;
+  }
+
   const stillActive: TelegramTrackedSignal[] = [];
 
   // 1. Track active & pending signals
@@ -623,7 +658,29 @@ export async function processTelegramSignalTick(params: {
       (sig.side === "BUY" && livePrice <= sig.currentSl) ||
       (sig.side === "SELL" && livePrice >= sig.currentSl);
     if (slHit) {
+      const slWasMoved = Math.abs(sig.currentSl - sig.initialSl) >= 0.01;
       finalizeCompletedSignal(sig, sig.currentSl, "SL_HIT", cfg.pipSize, now);
+      if (slWasMoved) {
+        sig.shadowOutcome = "PENDING";
+        const finalTp =
+          sig.tpTargetsCount === 3 && sig.tp3 !== null
+            ? sig.tp3
+            : sig.tpTargetsCount >= 2 && sig.tp2 !== null
+              ? sig.tp2
+              : sig.tp1;
+        state.shadowSignals.unshift({
+          id: sig.id,
+          side: sig.side,
+          entryPrice: sig.filledPrice ?? sig.entryMid,
+          initialSl: sig.initialSl,
+          finalTp,
+          pipSize: cfg.pipSize,
+          expiresAt: now + 48 * 3600_000,
+        });
+      } else {
+        sig.shadowOutcome = sig.outcome === "NONE" ? undefined : sig.outcome;
+        sig.shadowNetPips = sig.netPips;
+      }
       state.completedSignals.unshift(sig);
       dirty = true;
       if (cfg.autoUpdatesEnabled) {

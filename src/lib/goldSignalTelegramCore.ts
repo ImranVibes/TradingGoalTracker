@@ -111,8 +111,20 @@ export interface TelegramTrackedSignal {
   closePrice: number | null;
   netPips: number;
   outcome: "WIN" | "LOSS" | "BREAKEVEN" | "NONE";
+  shadowOutcome?: "WIN" | "LOSS" | "BREAKEVEN" | "PENDING";
+  shadowNetPips?: number;
   telegramMessageId: number | null;
   conditionAtCreation: string;
+}
+
+export interface TelegramShadowSignal {
+  id: string;
+  side: "BUY" | "SELL";
+  entryPrice: number;
+  initialSl: number;
+  finalTp: number;
+  pipSize: number;
+  expiresAt: number;
 }
 
 export interface SignalPnlReportStats {
@@ -127,6 +139,12 @@ export interface SignalPnlReportStats {
   netPips: number;
   avgWinPips: number;
   avgLossPips: number;
+  rawWinningPips: number;
+  rawLosingPips: number;
+  rawNetPips: number;
+  rawWins: number;
+  rawLosses: number;
+  rawPendingCount: number;
 }
 
 export function normalizeChannelId(raw?: string | null): string {
@@ -220,6 +238,11 @@ export function computeSignalPnlStats(
   let breakevens = 0;
   let winningPips = 0;
   let losingPips = 0;
+  let rawWins = 0;
+  let rawLosses = 0;
+  let rawWinningPips = 0;
+  let rawLosingPips = 0;
+  let rawPendingCount = 0;
 
   for (const s of filtered) {
     if (s.outcome === "WIN" && s.netPips > 0) {
@@ -231,10 +254,25 @@ export function computeSignalPnlStats(
     } else {
       breakevens += 1;
     }
+
+    if (s.shadowOutcome === "PENDING") {
+      rawPendingCount += 1;
+    } else {
+      const rOut = s.shadowOutcome ?? s.outcome;
+      const rPips = s.shadowNetPips ?? s.netPips;
+      if (rOut === "WIN" && rPips > 0) {
+        rawWins += 1;
+        rawWinningPips += rPips;
+      } else if (rOut === "LOSS" && rPips < 0) {
+        rawLosses += 1;
+        rawLosingPips += Math.abs(rPips);
+      }
+    }
   }
 
   const totalSignals = filtered.length;
   const netPips = Number((winningPips - losingPips).toFixed(1));
+  const rawNetPips = Number((rawWinningPips - rawLosingPips).toFixed(1));
   const winRate = totalSignals > 0 ? Number(((wins / totalSignals) * 100).toFixed(2)) : 0;
   const avgWinPips = wins > 0 ? Number((winningPips / wins).toFixed(1)) : 0;
   const avgLossPips = losses > 0 ? Number((losingPips / losses).toFixed(1)) : 0;
@@ -251,6 +289,12 @@ export function computeSignalPnlStats(
     netPips,
     avgWinPips,
     avgLossPips,
+    rawWinningPips: Number(rawWinningPips.toFixed(1)),
+    rawLosingPips: Number(rawLosingPips.toFixed(1)),
+    rawNetPips,
+    rawWins,
+    rawLosses,
+    rawPendingCount,
   };
 }
 
@@ -262,6 +306,10 @@ export function formatTelegramPerformanceReport(
   const lossStr = `-${Math.round(stats.losingPips).toLocaleString("en-US")}`;
   const netSign = stats.netPips >= 0 ? "+" : "";
   const netStr = `${netSign}${Math.round(stats.netPips).toLocaleString("en-US")}`;
+  const rawSign = stats.rawNetPips >= 0 ? "+" : "";
+  const rawNetStr = `${rawSign}${Math.round(stats.rawNetPips).toLocaleString("en-US")}`;
+  const rawWinStr = `+${Math.round(stats.rawWinningPips).toLocaleString("en-US")}`;
+  const rawLossStr = `-${Math.round(stats.rawLosingPips).toLocaleString("en-US")}`;
 
   return [
     `📊 ${title}`,
@@ -276,6 +324,10 @@ export function formatTelegramPerformanceReport(
     `⚖️ Breakeven: ${stats.breakevens}`,
     "",
     `🎯 Win Rate: ${stats.winRate.toFixed(2)}%`,
+    "",
+    `🔄 Trailing SL vs. Raw (No-Trail):`,
+    `• With Trailing SL: ${netStr} Pips (${winStr} / ${lossStr})`,
+    `• Raw (No Trailing): ${rawNetStr} Pips (${rawWinStr} / ${rawLossStr})${stats.rawPendingCount > 0 ? ` [${stats.rawPendingCount} pending]` : ""}`,
   ].join("\n");
 }
 
