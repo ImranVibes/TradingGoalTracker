@@ -42,6 +42,11 @@ export type GoldStrategyId =
   | "SCALP_MTF_EMA_PULLBACK"
   | "SCALP_SESSION_ORB"
   | "SCALP_VWAP_SNAP"
+  | "SCALP_FVG_TAP"
+  | "SCALP_SWEEP_RECLAIM"
+  | "SCALP_STOCH_PULLBACK"
+  | "SCALP_KELTNER_SNAP"
+  | "SCALP_ENGULF_FLOW"
   // Not a real strategy: id for the 24/7 monitor pulse signal so it never borrows a real
   // strategy's name in the feed, stats or Telegram.
   | "LIVE_FLOW_MONITOR";
@@ -165,6 +170,11 @@ export const ALL_GOLD_STRATEGIES: {
   { id: "SCALP_MTF_EMA_PULLBACK", name: "Scalp: 5m Trend + 9 EMA Pullback", category: "Trend", desc: "5m EMA20/50 trend with 1m/3m 9 EMA dip/rejection inside healthy ATR middle band" },
   { id: "SCALP_SESSION_ORB", name: "Scalp: London/NY Open Breakout", category: "Breakout", desc: "London & NY Open 6-bar range momentum scalp with tight equity-capped SL" },
   { id: "SCALP_VWAP_SNAP", name: "Scalp: VWAP + 9 EMA Snap", category: "Orderflow", desc: "Quick VWAP & 9 EMA liquidity wick reclaim/rejection scalp (10–30 pips)" },
+  { id: "SCALP_FVG_TAP", name: "Scalp: 1m/3m FVG Micro-Tap", category: "ICT / SMC", desc: "3-candle Fair Value Gap imbalance retest + rejection close (fee-aware)" },
+  { id: "SCALP_SWEEP_RECLAIM", name: "Scalp: Liquidity Sweep Reclaim", category: "Liquidity", desc: "10-bar swing high/low stop-hunt wick sweep & immediate close reclaim" },
+  { id: "SCALP_STOCH_PULLBACK", name: "Scalp: Stoch Trend Pullback", category: "Trend", desc: "5m EMA trend + 1m/3m Stochastic extreme cross back into trend" },
+  { id: "SCALP_KELTNER_SNAP", name: "Scalp: Keltner Band Snap", category: "Liquidity", desc: "1.8x ATR Keltner outer band stretch & close back inside toward EMA20" },
+  { id: "SCALP_ENGULF_FLOW", name: "Scalp: Volume Engulfing Flow", category: "Orderflow", desc: "1.35x+ volume engulfing bar at EMA20/VWAP with strong body close" },
 ];
 
 export const SCALP_GOLD_STRATEGIES = ALL_GOLD_STRATEGIES.filter((s) => s.id.startsWith("SCALP_"));

@@ -24,6 +24,11 @@ export const SCALP_STRATEGY_IDS: GoldStrategyId[] = [
   "SCALP_MTF_EMA_PULLBACK",
   "SCALP_SESSION_ORB",
   "SCALP_VWAP_SNAP",
+  "SCALP_FVG_TAP",
+  "SCALP_SWEEP_RECLAIM",
+  "SCALP_STOCH_PULLBACK",
+  "SCALP_KELTNER_SNAP",
+  "SCALP_ENGULF_FLOW",
 ];
 
 export const DEFAULT_SCALP_SETTINGS: ScalpSettingsConfig = {
@@ -404,9 +409,187 @@ export function evaluateScalpingStrategies(params: {
     }
   }
 
+  // 6. 1m/3m FVG Micro-Tap (3-candle Fair Value Gap retest in recent 8 bars)
+  for (let k = candles.length - 8; k <= candles.length - 3; k++) {
+    if (k < 2) continue;
+    const c0 = candles[k - 2];
+    const c2 = candles[k];
+    if (c2.low > c0.high + 0.25 && last.low <= c2.low && last.close > c0.high && last.close > last.open) {
+      out.push({
+        strategyId: "SCALP_FVG_TAP",
+        strategyLabel: "1m/3m FVG Micro-Tap",
+        side: "BUY",
+        confidence: 79,
+        slDist: Math.min(maxSlDist, Math.max(1.3, last.close - c0.high + 0.4)),
+        tp1Dist,
+        tp2Dist,
+        tp3Dist,
+        reason: `Bullish FVG ($${c0.high.toFixed(2)}–$${c2.low.toFixed(2)}) micro-tap & reclaim`,
+      });
+      break;
+    }
+    if (c2.high < c0.low - 0.25 && last.high >= c2.high && last.close < c0.low && last.close < last.open) {
+      out.push({
+        strategyId: "SCALP_FVG_TAP",
+        strategyLabel: "1m/3m FVG Micro-Tap",
+        side: "SELL",
+        confidence: 79,
+        slDist: Math.min(maxSlDist, Math.max(1.3, c0.low - last.close + 0.4)),
+        tp1Dist,
+        tp2Dist,
+        tp3Dist,
+        reason: `Bearish FVG ($${c2.high.toFixed(2)}–$${c0.low.toFixed(2)}) micro-tap & rejection`,
+      });
+      break;
+    }
+  }
+
+  // 7. Micro Liquidity Sweep & Reclaim (10-bar swing wick sweep + volume)
+  const sweepWindow = candles.slice(-11, -1);
+  const swHi = Math.max(...sweepWindow.map((c) => c.high));
+  const swLo = Math.min(...sweepWindow.map((c) => c.low));
+  if (last.low < swLo - 0.15 && last.close > swLo && last.close > last.open && volRatio >= 1.15) {
+    out.push({
+      strategyId: "SCALP_SWEEP_RECLAIM",
+      strategyLabel: "Liquidity Sweep Reclaim",
+      side: "BUY",
+      confidence: 81,
+      slDist: Math.min(maxSlDist, Math.max(1.3, last.close - last.low + 0.35)),
+      tp1Dist,
+      tp2Dist,
+      tp3Dist,
+      reason: `Swept 10-bar low $${swLo.toFixed(2)} and reclaimed on ${volRatio.toFixed(1)}x vol`,
+    });
+  } else if (last.high > swHi + 0.15 && last.close < swHi && last.close < last.open && volRatio >= 1.15) {
+    out.push({
+      strategyId: "SCALP_SWEEP_RECLAIM",
+      strategyLabel: "Liquidity Sweep Reclaim",
+      side: "SELL",
+      confidence: 81,
+      slDist: Math.min(maxSlDist, Math.max(1.3, last.high - last.close + 0.35)),
+      tp1Dist,
+      tp2Dist,
+      tp3Dist,
+      reason: `Swept 10-bar high $${swHi.toFixed(2)} and rejected on ${volRatio.toFixed(1)}x vol`,
+    });
+  }
+
+  // 8. 5m Trend + Stochastic(5) Micro-Pullback
+  const stWin = candles.slice(-5);
+  const stHi = Math.max(...stWin.map((c) => c.high));
+  const stLo = Math.min(...stWin.map((c) => c.low));
+  const stochK = stHi > stLo ? ((last.close - stLo) / (stHi - stLo)) * 100 : 50;
+  const prevWin = candles.slice(-6, -1);
+  const pHi = Math.max(...prevWin.map((c) => c.high));
+  const pLo = Math.min(...prevWin.map((c) => c.low));
+  const prevStochK = pHi > pLo ? ((prev.close - pLo) / (pHi - pLo)) * 100 : 50;
+  if (m5Bull && prevStochK <= 25 && stochK > 25 && last.close > last.open) {
+    out.push({
+      strategyId: "SCALP_STOCH_PULLBACK",
+      strategyLabel: "Stoch Trend Pullback",
+      side: "BUY",
+      confidence: 77,
+      slDist: Math.min(maxSlDist, Math.max(1.3, atr * 1.25)),
+      tp1Dist,
+      tp2Dist,
+      tp3Dist,
+      reason: `5m uptrend + Stoch(5) oversold cross (${prevStochK.toFixed(0)}→${stochK.toFixed(0)})`,
+    });
+  } else if (m5Bear && prevStochK >= 75 && stochK < 75 && last.close < last.open) {
+    out.push({
+      strategyId: "SCALP_STOCH_PULLBACK",
+      strategyLabel: "Stoch Trend Pullback",
+      side: "SELL",
+      confidence: 77,
+      slDist: Math.min(maxSlDist, Math.max(1.3, atr * 1.25)),
+      tp1Dist,
+      tp2Dist,
+      tp3Dist,
+      reason: `5m downtrend + Stoch(5) overbought cross (${prevStochK.toFixed(0)}→${stochK.toFixed(0)})`,
+    });
+  }
+
+  // 9. Keltner Band Snap (EMA20 ± 1.8*ATR stretch + close back inside)
+  const kcUpper = e20 + atr * 1.8;
+  const kcLower = e20 - atr * 1.8;
+  if (prev.low < kcLower && last.close > kcLower && last.close > last.open && adx < 28) {
+    out.push({
+      strategyId: "SCALP_KELTNER_SNAP",
+      strategyLabel: "Keltner Band Snap",
+      side: "BUY",
+      confidence: 77,
+      slDist: Math.min(maxSlDist, Math.max(1.3, atr * 1.2)),
+      tp1Dist,
+      tp2Dist,
+      tp3Dist,
+      reason: `Lower Keltner ($${kcLower.toFixed(2)}) snapback close`,
+    });
+  } else if (prev.high > kcUpper && last.close < kcUpper && last.close < last.open && adx < 28) {
+    out.push({
+      strategyId: "SCALP_KELTNER_SNAP",
+      strategyLabel: "Keltner Band Snap",
+      side: "SELL",
+      confidence: 77,
+      slDist: Math.min(maxSlDist, Math.max(1.3, atr * 1.2)),
+      tp1Dist,
+      tp2Dist,
+      tp3Dist,
+      reason: `Upper Keltner ($${kcUpper.toFixed(2)}) snapback rejection`,
+    });
+  }
+
+  // 10. Volume-Confirmed Engulfing Flow at EMA20/VWAP
+  const barRange = Math.max(0.05, last.high - last.low);
+  const bodyRatio = Math.abs(last.close - last.open) / barRange;
+  const nearAnchor = Math.abs(last.close - e20) <= atr * 1.2 || (vwap > 0 && Math.abs(last.close - vwap) <= atr * 1.2);
+  if (nearAnchor && bodyRatio >= 0.65 && volRatio >= 1.35) {
+    if (last.close > last.open && prev.close < prev.open && last.close > prev.open && last.open <= prev.close + 0.2) {
+      out.push({
+        strategyId: "SCALP_ENGULF_FLOW",
+        strategyLabel: "Volume Engulfing Flow",
+        side: "BUY",
+        confidence: 80,
+        slDist: Math.min(maxSlDist, Math.max(1.3, last.close - last.low + 0.3)),
+        tp1Dist,
+        tp2Dist,
+        tp3Dist,
+        reason: `Bullish engulfing (${volRatio.toFixed(1)}x vol) at EMA20/VWAP`,
+      });
+    } else if (last.close < last.open && prev.close > prev.open && last.close < prev.open && last.open >= prev.close - 0.2) {
+      out.push({
+        strategyId: "SCALP_ENGULF_FLOW",
+        strategyLabel: "Volume Engulfing Flow",
+        side: "SELL",
+        confidence: 80,
+        slDist: Math.min(maxSlDist, Math.max(1.3, last.high - last.close + 0.3)),
+        tp1Dist,
+        tp2Dist,
+        tp3Dist,
+        reason: `Bearish engulfing (${volRatio.toFixed(1)}x vol) at EMA20/VWAP`,
+      });
+    }
+  }
+
   const enabledSet =
     scalpSettings.enabledStrategies && scalpSettings.enabledStrategies.length > 0
       ? new Set(scalpSettings.enabledStrategies)
       : null;
-  return enabledSet ? out.filter((c) => enabledSet.has(c.strategyId)) : out;
+  const filtered = enabledSet ? out.filter((c) => enabledSet.has(c.strategyId)) : out;
+
+  // Multi-confirmation confluence boost: when 2+ scalp strategies agree on the same side, boost confidence
+  const buyCount = filtered.filter((c) => c.side === "BUY").length;
+  const sellCount = filtered.filter((c) => c.side === "SELL").length;
+  return filtered
+    .map((c) => {
+      const sameCount = c.side === "BUY" ? buyCount : sellCount;
+      if (sameCount >= 2) {
+        return {
+          ...c,
+          confidence: Math.min(96, c.confidence + (sameCount - 1) * 5),
+          reason: `${c.reason} (${sameCount}x scalp confluence)`,
+        };
+      }
+      return c;
+    })
+    .sort((a, b) => b.confidence - a.confidence);
 }
