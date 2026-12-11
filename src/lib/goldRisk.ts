@@ -71,7 +71,7 @@ export const DEFAULT_GOLD_RISK: GoldRiskSettings = {
   requireTakeProfit: true,
   contractSizeOz: GOLD_CONTRACT_OZ,
   requireBrokerFeed: true,
-  session: { allowAsian: false, allowLondon: true, allowNewYork: true, rolloverBufferMins: 5 },
+  session: { allowAsian: true, allowLondon: true, allowNewYork: true, rolloverBufferMins: 5 },
 };
 
 export async function getGoldRiskSettings(): Promise<GoldRiskSettings> {

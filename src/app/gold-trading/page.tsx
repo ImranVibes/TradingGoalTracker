@@ -45,6 +45,8 @@ import { InfoTooltip } from "@/components/gold-portal/InfoTooltip";
 import {
   DEFAULT_INDICATOR_SETTINGS,
   IndicatorSettings,
+  mergeGoldCandles,
+  normalizeGoldCandles,
 } from "@/lib/goldIndicators";
 import type {
   CTraderAccountInfo,
@@ -74,23 +76,6 @@ import type {
   MtfOverview,
   SignalFrequencyMode,
 } from "@/lib/goldEngine";
-
-
-const RISK_FIELDS: Array<[string, string, number]> = [
-  ["maxRiskPerTradeUsd", "Max Risk $ / Trade", 0.5],
-  ["minRewardRisk", "Min Reward : Risk", 0.1],
-  ["minFreeMarginPct", "Min Free Margin After Entry %", 5],
-  ["minMarginLevelPct", "Min Margin Level %", 50],
-  ["maxSpreadUsd", "Max Spread $", 0.05],
-  ["maxCandleAgeMin", "Max Candle Age (min)", 1],
-  ["maxOpenPositions", "Max Open Positions", 1],
-  ["maxDailyLossPct", "Max Daily Loss %", 0.5],
-  ["maxConsecutiveLosses", "Max Consecutive Losses", 1],
-  ["rejectStreakLimit", "Reject Streak Limit", 1],
-  ["rejectCooldownMins", "Reject Cooldown (min)", 5],
-  ["weekendGapBufferMins", "Weekend Buffer (min)", 15],
-  ["maxExposureUsd", "Max Exposure $", 50],
-];
 
 export default function GoldTradingPortalPage() {
   const [connected, setConnected] = useState(false);
@@ -382,10 +367,8 @@ export default function GoldTradingPortalPage() {
         if (selectedTf !== selectedTfRef.current) return;
         setChartCandles((prev) => {
           if (chartCandlesTfRef.current !== selectedTf) return prev;
-          const map = new Map<number, GoldCandle>();
-          for (const c of data.candles) map.set(c.time, c);
-          for (const c of prev) map.set(c.time, c);
-          return Array.from(map.values()).sort((a, b) => a.time - b.time);
+          // Keep the loaded candles as the authority, fill only missing older slots.
+          return mergeGoldCandles(prev, data.candles, selectedTf);
         });
         setHasMoreHistory(Boolean(data.hasMoreHistory));
       } else {
@@ -423,25 +406,24 @@ export default function GoldTradingPortalPage() {
           setCandles(e.candles);
           // Merge latest live candles into full historical chartCandles without mixing timeframes or prices
           setChartCandles((prev) => {
+            const incoming = normalizeGoldCandles(e.candles, activeTf);
+            if (incoming.length === 0) return prev;
             if (prev.length === 0 || chartCandlesTfRef.current !== activeTf) {
               chartCandlesTfRef.current = activeTf;
-              return e.candles;
+              return incoming;
             }
             const prevLast = prev[prev.length - 1];
-            const incomingFirst = e.candles[0];
-            const incomingLast = e.candles[e.candles.length - 1];
-            if (incomingFirst.time > prevLast.time + 86400 * 7) return prev;
+            const incomingLast = incoming[incoming.length - 1];
+            // Never stitch a different feed (or a stale print) onto this chart.
             if (
               prevLast.close > 0 &&
               incomingLast.close > 0 &&
-              Math.abs(incomingLast.close - prevLast.close) / prevLast.close > 0.03
+              Math.abs(incomingLast.close - prevLast.close) / prevLast.close > 0.005
             ) {
               return prev;
             }
-            const map = new Map<number, GoldCandle>();
-            for (const c of prev) map.set(c.time, c);
-            for (const c of e.candles) map.set(c.time, c);
-            return Array.from(map.values()).sort((a, b) => a.time - b.time);
+            // Live engine candles win for their slots; older history stays untouched.
+            return mergeGoldCandles(incoming, prev, activeTf);
           });
         }
         if (e.telemetry) setTelemetry(e.telemetry);
@@ -533,6 +515,29 @@ export default function GoldTradingPortalPage() {
     const data = await res.json();
     if (data.success && data.config) {
       setConfig(data.config);
+      if (
+        patch.allowAsianSession !== undefined ||
+        patch.allowLondonSession !== undefined ||
+        patch.allowNySession !== undefined ||
+        patch.maxSpreadUsd !== undefined ||
+        patch.maxOpenPositions !== undefined ||
+        patch.maxDailyLossPct !== undefined
+      ) {
+        void fetch("/api/gold-portal/risk", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            maxSpreadUsd: data.config.maxSpreadUsd,
+            maxOpenPositions: data.config.maxOpenPositions,
+            maxDailyLossPct: data.config.maxDailyLossPct,
+            session: {
+              allowAsian: data.config.allowAsianSession,
+              allowLondon: data.config.allowLondonSession,
+              allowNewYork: data.config.allowNySession,
+            },
+          }),
+        }).catch(() => {});
+      }
       if (notify) {
         showToast("ok", "Strategy & Engine settings saved!");
       }
@@ -2174,7 +2179,7 @@ export default function GoldTradingPortalPage() {
               }`}
             >
               <Sliders className="w-3.5 h-3.5" />
-              <span>Strategies</span>
+              <span>Settings</span>
             </button>
             <button
               onClick={() => setRightTab("demo_news")}
@@ -2247,13 +2252,15 @@ export default function GoldTradingPortalPage() {
               )}
 
               {!connected && (
-                <div className="grid grid-cols-3 gap-1 bg-slate-900 border border-slate-800 rounded-lg p-0.5">
+                <div className="grid grid-cols-3 gap-1 bg-slate-950/70 border border-slate-800/80 rounded-lg p-0.5">
                   {(["MARKET", "LIMIT", "STOP"] as const).map((ot) => (
                     <button
                       key={ot}
                       onClick={() => setOrderType(ot)}
-                      className={`py-1 rounded text-[11px] font-mono font-semibold ${
-                        orderType === ot ? "bg-amber-500 text-slate-950" : "text-slate-400"
+                      className={`py-1 rounded text-[11px] font-mono font-semibold border transition ${
+                        orderType === ot
+                          ? "bg-slate-800 text-slate-100 border-slate-700"
+                          : "text-slate-500 border-transparent hover:text-slate-300"
                       }`}
                     >
                       {ot}
@@ -2497,7 +2504,7 @@ export default function GoldTradingPortalPage() {
               </div>
             </div>
           ) : rightTab === "demo_news" ? (
-            <div className="p-4 space-y-4 overflow-y-auto max-h-[680px] text-xs">
+            <div className="p-4 space-y-4 text-xs">
               {localDemo?.settings && (
                 <div className="space-y-2.5">
                   <div className="font-bold text-amber-300">Local Demo Account (30-Day Simulation)</div>
@@ -2581,31 +2588,10 @@ export default function GoldTradingPortalPage() {
                   </div>
                 </div>
               )}
-
-              {config && (
-                <div className="space-y-2 pt-2 border-t border-slate-800">
-                  <div className="font-bold text-slate-300">Trading Sessions & Partial TP</div>
-                  {[
-                    { key: "allowAsianSession", label: "Trade Asian Session (00-07 UTC)" },
-                    { key: "allowLondonSession", label: "Trade London Session (07-12 UTC)" },
-                    { key: "allowNySession", label: "Trade New York Session (12-21 UTC)" },
-                  ].map((s) => (
-                    <label key={s.key} className="flex items-center justify-between cursor-pointer">
-                      <span className="text-slate-300">{s.label}</span>
-                      <input
-                        type="checkbox"
-                        checked={Boolean((config as any)[s.key])}
-                        onChange={(e) => updateConfig({ [s.key]: e.target.checked } as any)}
-                        className="accent-amber-500"
-                      />
-                    </label>
-                  ))}
-                </div>
-              )}
             </div>
           ) : (
             config && (
-              <div className="p-4 space-y-4 overflow-y-auto max-h-[680px]">
+              <div className="p-4 space-y-4">
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
                     <label className="text-xs font-semibold text-slate-300">
@@ -3217,60 +3203,52 @@ export default function GoldTradingPortalPage() {
                   </div>
                 </div>
 
-
-                <div className="mt-3 rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3">
-                  <div className="flex items-center justify-between mb-2">
-                    <div className="text-[11px] font-bold uppercase tracking-wide text-emerald-300">
-                      Server-Enforced Risk &amp; Margin
+                <div className="space-y-2 pt-2 border-t border-slate-800 text-xs">
+                  <div className="text-[11px] font-bold text-slate-300">Trading Sessions (UTC)</div>
+                  {[
+                    { key: "allowAsianSession", label: "Trade Asian Session (00-07 UTC)" },
+                    { key: "allowLondonSession", label: "Trade London Session (07-12 UTC)" },
+                    { key: "allowNySession", label: "Trade New York Session (12-21 UTC)" },
+                  ].map((s) => (
+                    <label key={s.key} className="flex items-center justify-between cursor-pointer">
+                      <span className="text-slate-300">{s.label}</span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean((config as any)[s.key])}
+                        onChange={(e) => updateConfig({ [s.key]: e.target.checked } as any)}
+                        className="accent-amber-500"
+                      />
+                    </label>
+                  ))}
+                  {riskSettings && (
+                    <div className="pt-2 border-t border-slate-800/70 flex flex-wrap gap-3 text-[11px] text-slate-300">
+                      {([
+                        ["requireStopLoss", "Require SL"],
+                        ["requireTakeProfit", "Require TP"],
+                        ["newsBlackoutEnabled", "News Blackout"],
+                        ["requireBrokerFeed", "Broker Feed Only"],
+                      ] as Array<[string, string]>).map(([key, label]) => (
+                        <label key={key} className="flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(riskSettings?.[key])}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              const next = { ...(riskSettings || {}), [key]: checked };
+                              setRiskSettings(next);
+                              void fetch("/api/gold-portal/risk", {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({ [key]: checked }),
+                              }).catch(() => {});
+                            }}
+                            className="accent-emerald-500"
+                          />
+                          <span>{label}</span>
+                        </label>
+                      ))}
                     </div>
-                    <button
-                      onClick={saveRiskSettings}
-                      disabled={riskSaving || !riskSettings}
-                      className="px-2.5 py-1 rounded-md bg-emerald-500/20 border border-emerald-500/40 text-[10px] font-bold text-emerald-200 disabled:opacity-40"
-                    >
-                      {riskSaving ? "Saving..." : "Save"}
-                    </button>
-                  </div>
-                  {riskMsg ? <div className="text-[10px] text-emerald-300 mb-2">{riskMsg}</div> : null}
-                  <div className="grid grid-cols-2 gap-2.5">
-                    {RISK_FIELDS.map(([key, label, step]) => (
-                      <div key={key}>
-                        <label className="block text-[11px] text-slate-400 mb-1">{label}</label>
-                        <input
-                          type="number"
-                          step={step}
-                          value={riskSettings?.[key] ?? ""}
-                          onChange={(e) =>
-                            setRiskSettings((s) => ({ ...(s || {}), [key]: Number(e.target.value) }))
-                          }
-                          className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
-                        />
-                      </div>
-                    ))}
-                  </div>
-                  <div className="mt-2 flex flex-wrap gap-3 text-[10px] text-slate-300">
-                    {([
-                      ["requireStopLoss", "Require SL"],
-                      ["requireTakeProfit", "Require TP"],
-                      ["newsBlackoutEnabled", "News blackout"],
-                      ["requireBrokerFeed", "Broker feed only"],
-                    ] as Array<[string, string]>).map(([key, label]) => (
-                      <label key={key} className="flex items-center gap-1.5">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(riskSettings?.[key])}
-                          onChange={(e) =>
-                            setRiskSettings((s) => ({ ...(s || {}), [key]: e.target.checked }))
-                          }
-                        />
-                        {label}
-                      </label>
-                    ))}
-                  </div>
-                  <div className="mt-1.5 text-[10px] text-slate-500">
-                    Applied on the server to every entry (manual ticket and auto). Margin uses the broker live leverage
-                    and free margin; a retried submit returns the original fill instead of a second position.
-                  </div>
+                  )}
                 </div>
                 <div className="space-y-2.5 pt-1 text-xs">
                   {[
