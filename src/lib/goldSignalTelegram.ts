@@ -3,6 +3,7 @@ import { DEFAULT_BINARY_TELEGRAM_BOT_TOKEN } from "./binaryTelegram";
 import type { analyzeGoldSignals, MarketCondition } from "./goldEngine";
 import {
   checkNextMilestonePct,
+  computeOrderedTpLevels,
   computeSignalPnlStats as computeCoreSignalPnlStats,
   computeVirtualSignalPnlUsd,
   computeWeightedSignalPips,
@@ -375,7 +376,7 @@ export async function sendChannelTelegramPhoto(params: {
   try {
     const form = new FormData();
     form.append("chat_id", chatId);
-    if (params.caption) form.append("caption", params.caption.slice(0, 1024));
+    if (params.caption) form.append("caption", Array.from(params.caption).slice(0, 1024).join(""));
     const blob = new Blob([new Uint8Array(params.pngBuffer)], { type: "image/png" });
     form.append("photo", blob, params.filename || "xauusd-chart.png");
     const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/sendPhoto`, {
@@ -1046,46 +1047,22 @@ export async function processTelegramSignalTick(params: {
           const initialSl = useSignalLevels
             ? Number(candidate.stopLoss.toFixed(2))
             : Number((candidate.side === "BUY" ? entryMid - slDist : entryMid + slDist).toFixed(2));
-          const tp1 =
-            useSignalLevels && candidate.tp1 > 0
-              ? Number(candidate.tp1.toFixed(2))
-              : Number(
-                  (candidate.side === "BUY"
-                    ? entryMid + slDist * cfg.tp1Rr
-                    : entryMid - slDist * cfg.tp1Rr
-                  ).toFixed(2)
-                );
-          const tp2 =
-            cfg.tpTargetsCount >= 2
-              ? useSignalLevels && candidate.tp2 > 0
-                ? Number(candidate.tp2.toFixed(2))
-                : Number(
-                    (candidate.side === "BUY"
-                      ? entryMid + slDist * cfg.tp2Rr
-                      : entryMid - slDist * cfg.tp2Rr
-                    ).toFixed(2)
-                  )
-              : null;
-          const tp3 =
-            cfg.tpTargetsCount >= 3
-              ? useSignalLevels && candidate.tp3 > 0
-                ? Number(candidate.tp3.toFixed(2))
-                : Number(
-                    (candidate.side === "BUY"
-                      ? entryMid + slDist * cfg.tp3Rr
-                      : entryMid - slDist * cfg.tp3Rr
-                    ).toFixed(2)
-                  )
-              : null;
-
-          const rrRatio =
-            useSignalLevels && candidate.rrRatio > 0
-              ? Number(candidate.rrRatio.toFixed(1))
-              : cfg.tpTargetsCount === 3
-                ? cfg.tp3Rr
-                : cfg.tpTargetsCount === 2
-                  ? cfg.tp2Rr
-                  : cfg.tp1Rr;
+          const { tp1, tp2, tp3, rrRatio } = computeOrderedTpLevels({
+            side: candidate.side,
+            entryMid,
+            slDist,
+            entryZoneDistance: cfg.entryZoneDistance,
+            pipSize: cfg.pipSize,
+            tpTargetsCount: cfg.tpTargetsCount,
+            tp1Rr: cfg.tp1Rr,
+            tp2Rr: cfg.tp2Rr,
+            tp3Rr: cfg.tp3Rr,
+            candidateTp1: candidate.tp1,
+            candidateTp2: candidate.tp2,
+            candidateTp3: candidate.tp3,
+            useCandidateLevels: useSignalLevels,
+            minTp1Pips: 10,
+          });
 
           const newSig: TelegramTrackedSignal = {
             id: `tgs_${now}_${Math.random().toString(36).slice(2, 6)}`,

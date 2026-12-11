@@ -190,6 +190,90 @@ export function pipsToPriceDelta(pips: number, pipSize = 0.1): number {
   return Number((pips * safePip).toFixed(2));
 }
 
+/**
+ * Compute TP1, TP2, TP3 guaranteeing:
+ * - TP1 is at least `minTp1Pips` (default 10 pips) away from `entryMid` and outside the entry zone.
+ * - TP2 and TP3 strictly step further into profit by at least `minStep` (>= 10 pips) each.
+ */
+export function computeOrderedTpLevels(params: {
+  side: "BUY" | "SELL";
+  entryMid: number;
+  slDist: number;
+  entryZoneDistance: number;
+  pipSize: number;
+  tpTargetsCount: 1 | 2 | 3;
+  tp1Rr: number;
+  tp2Rr: number;
+  tp3Rr: number;
+  candidateTp1?: number;
+  candidateTp2?: number;
+  candidateTp3?: number;
+  useCandidateLevels?: boolean;
+  minTp1Pips?: number;
+}): { tp1: number; tp2: number | null; tp3: number | null; rrRatio: number } {
+  const {
+    side,
+    entryMid,
+    slDist,
+    entryZoneDistance,
+    pipSize,
+    tpTargetsCount,
+    tp1Rr,
+    tp2Rr,
+    tp3Rr,
+    candidateTp1,
+    candidateTp2,
+    candidateTp3,
+    useCandidateLevels = false,
+    minTp1Pips = 10,
+  } = params;
+
+  const dir = side === "BUY" ? 1 : -1;
+  const minTp1Dist = Math.max(
+    pipsToPriceDelta(minTp1Pips, pipSize),
+    entryZoneDistance * 0.5 + pipsToPriceDelta(2, pipSize)
+  );
+  const minStep = Math.max(pipsToPriceDelta(minTp1Pips, pipSize), slDist * 0.35);
+
+  const isValidProfit = (cand: number | undefined, minDist: number) =>
+    Boolean(
+      useCandidateLevels &&
+        cand !== undefined &&
+        Number.isFinite(cand) &&
+        cand > 0 &&
+        (cand - entryMid) * dir >= minDist
+    );
+
+  const tp1Dist = isValidProfit(candidateTp1, minTp1Dist)
+    ? Math.abs((candidateTp1 as number) - entryMid)
+    : Math.max(minTp1Dist, slDist * tp1Rr);
+  const tp1 = Number((entryMid + dir * tp1Dist).toFixed(2));
+
+  let tp2: number | null = null;
+  let tp2Dist = tp1Dist;
+  if (tpTargetsCount >= 2) {
+    const minTp2Dist = tp1Dist + minStep;
+    tp2Dist = isValidProfit(candidateTp2, minTp2Dist)
+      ? Math.abs((candidateTp2 as number) - entryMid)
+      : Math.max(minTp2Dist, slDist * tp2Rr);
+    tp2 = Number((entryMid + dir * tp2Dist).toFixed(2));
+  }
+
+  let tp3: number | null = null;
+  let finalDist = tp2Dist;
+  if (tpTargetsCount >= 3) {
+    const minTp3Dist = tp2Dist + minStep;
+    const tp3Dist = isValidProfit(candidateTp3, minTp3Dist)
+      ? Math.abs((candidateTp3 as number) - entryMid)
+      : Math.max(minTp3Dist, slDist * tp3Rr);
+    tp3 = Number((entryMid + dir * tp3Dist).toFixed(2));
+    finalDist = tp3Dist;
+  }
+
+  const rrRatio = slDist > 0 ? Number((finalDist / slDist).toFixed(1)) : tp3Rr;
+  return { tp1, tp2, tp3, rrRatio };
+}
+
 export function formatTelegramSignalMessage(sig: {
   side: "BUY" | "SELL";
   entryLow: number;

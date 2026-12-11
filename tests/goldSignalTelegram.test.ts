@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   checkNextMilestonePct,
+  computeOrderedTpLevels,
   computeSignalPnlStats,
   computeVirtualSignalPnlUsd,
   computeWeightedSignalPips,
@@ -347,4 +348,29 @@ test("pro automation features default to OFF and virtual balance/partial TP/PNG 
   assert.equal(entryPng.subarray(0, 8).equals(pngMagic), true);
   assert.equal(resultPng.subarray(0, 8).equals(pngMagic), true);
   assert.equal(wrapPng.subarray(0, 8).equals(pngMagic), true);
+});
+
+test("computeOrderedTpLevels enforces >= 10 pips on TP1 and strict TP1/TP2/TP3 spacing", () => {
+  // Reproduces exact live issue: SELL @ 3708.57 with candidateTp1 = 3708.43 (1.4 pips)
+  const sellRes = computeOrderedTpLevels({
+    side: "SELL",
+    entryMid: 3708.57,
+    slDist: 10.81,
+    entryZoneDistance: 0.5,
+    pipSize: 0.1,
+    tpTargetsCount: 3,
+    tp1Rr: 1.0,
+    tp2Rr: 1.8,
+    tp3Rr: 2.5,
+    candidateTp1: 3708.43,
+    candidateTp2: 3704.64,
+    candidateTp3: 3693.48,
+    useCandidateLevels: true,
+    minTp1Pips: 10,
+  });
+
+  // TP1 must be at least 10 pips ($1.00) below entryMid, and strictly ordered TP1 > TP2 > TP3
+  assert.equal(3708.57 - sellRes.tp1 >= 1.0, true);
+  assert.equal(sellRes.tp2 !== null && sellRes.tp1 - sellRes.tp2 >= 1.0, true);
+  assert.equal(sellRes.tp3 !== null && sellRes.tp2 !== null && sellRes.tp2 - sellRes.tp3 >= 1.0, true);
 });
