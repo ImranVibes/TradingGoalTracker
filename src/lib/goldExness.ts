@@ -593,30 +593,70 @@ export async function placeExnessGoldMarketOrder(
   }
 ) {
   const symbol = cfg.symbol?.trim() || "XAUUSD";
-  const body: Record<string, any> = {
-    instrument: symbol,
-    side: params.side === "BUY" ? "buy" : "sell",
-    volume: params.lots.toFixed(2),
-    comment: (params.comment || "GoldPortal").slice(0, 64),
+  const quote = await getExnessGoldLatestQuote(cfg, symbol).catch(() => null);
+  const clampLevels = (minBufferUsd: number) => {
+    let sl = params.stopLossPrice && Number.isFinite(params.stopLossPrice) ? params.stopLossPrice : undefined;
+    let tp = params.takeProfitPrice && Number.isFinite(params.takeProfitPrice) ? params.takeProfitPrice : undefined;
+    if (quote) {
+      const minDist = Math.max(minBufferUsd, quote.spread * 3 + 0.8);
+      if (params.side === "BUY") {
+        if (sl !== undefined) sl = Number(Math.min(sl, quote.bid - minDist).toFixed(2));
+        if (tp !== undefined) tp = Number(Math.max(tp, quote.ask + minDist).toFixed(2));
+      } else {
+        if (sl !== undefined) sl = Number(Math.max(sl, quote.ask + minDist).toFixed(2));
+        if (tp !== undefined) tp = Number(Math.min(tp, quote.bid - minDist).toFixed(2));
+      }
+    }
+    return { sl, tp };
   };
-  if (params.stopLossPrice && Number.isFinite(params.stopLossPrice)) {
-    body.stop_loss_price = params.stopLossPrice.toFixed(2);
-  }
-  if (params.takeProfitPrice && Number.isFinite(params.takeProfitPrice)) {
-    body.take_profit_price = params.takeProfitPrice.toFixed(2);
-  }
 
-  const { data: ack } = await exnessAccountFetch<{
-    operation_id?: string;
-    client_request_id?: string;
-    status: string;
-  }>(
-    cfg,
-    "POST",
-    `/v1/trading/accounts/${cfg.accountId}/positions`,
-    body,
-    params.cid || `open-${Date.now()}`
-  );
+  const buildBody = (sl?: number, tp?: number) => {
+    const b: Record<string, any> = {
+      instrument: symbol,
+      side: params.side === "BUY" ? "buy" : "sell",
+      volume: params.lots.toFixed(2),
+      comment: (params.comment || "GoldPortal").slice(0, 64),
+    };
+    if (sl !== undefined && Number.isFinite(sl)) b.stop_loss_price = sl.toFixed(2);
+    if (tp !== undefined && Number.isFinite(tp)) b.take_profit_price = tp.toFixed(2);
+    return b;
+  };
+
+  const primary = clampLevels(1.5);
+  let body = buildBody(primary.sl, primary.tp);
+
+  let ack: { operation_id?: string; client_request_id?: string; status: string } | undefined;
+  try {
+    ({ data: ack } = await exnessAccountFetch<{
+      operation_id?: string;
+      client_request_id?: string;
+      status: string;
+    }>(
+      cfg,
+      "POST",
+      `/v1/trading/accounts/${cfg.accountId}/positions`,
+      body,
+      params.cid || `open-${Date.now()}`
+    ));
+  } catch (err: any) {
+    if (String(err?.message || "").includes("5005") || String(err?.message || "").includes("INVALID_PRICE_LEVELS")) {
+      const wider = clampLevels(2.8);
+      body = buildBody(wider.sl, wider.tp);
+      ({ data: ack } = await exnessAccountFetch<{
+        operation_id?: string;
+        client_request_id?: string;
+        status: string;
+      }>(
+        cfg,
+        "POST",
+        `/v1/trading/accounts/${cfg.accountId}/positions`,
+        body,
+        `open-retry-${Date.now()}`
+      ));
+    } else {
+      throw err;
+    }
+  }
 
   let confirmed = false;
   if (ack?.operation_id) {
