@@ -7,6 +7,7 @@ import {
   evaluateVirtualSignalTrailing,
   formatTelegramPerformanceReport,
   formatTelegramSignalMessage,
+  formatTodaySummaryBlock,
   normalizeChannelId,
   type TelegramTrackedSignal,
 } from "../src/lib/goldSignalTelegramCore.ts";
@@ -194,4 +195,59 @@ test("PNL calculation and Daily/Weekly/Monthly report formatting match spec", ()
   assert.ok(report.includes("🟢 Winning Pips: +1,000"));
   assert.ok(report.includes("🔴 Losing Pips: -100"));
   assert.ok(report.includes("💰 Net Profit: +900 Pips"));
+
+  const todaySummary = formatTodaySummaryBlock(sample, now);
+  assert.ok(todaySummary.includes("📊 Today's Summary:"));
+  assert.ok(todaySummary.includes("Trades: 11"));
+  assert.ok(todaySummary.includes("Profit: +1000.0 Pips"));
+  assert.ok(todaySummary.includes("Loss: -100.0 Pips"));
+});
+
+test("structure-based trailing places SELL SL above broken support-turned-resistance", () => {
+  const sellSig: TelegramTrackedSignal = {
+    id: "s_sr",
+    side: "SELL",
+    entryLow: 4200,
+    entryHigh: 4200.5,
+    entryMid: 4200,
+    filledPrice: 4200,
+    filledAt: 1000,
+    initialSl: 4206,
+    currentSl: 4206,
+    tp1: 4192,
+    tp2: 4188,
+    tp3: 4184,
+    tpTargetsCount: 3,
+    rrRatio: 2.5,
+    status: "ACTIVE",
+    tp1Hit: false,
+    tp2Hit: false,
+    tp3Hit: false,
+    breakevenMoved: false,
+    profitLocked: false,
+    trailingActive: false,
+    bestPrice: 4200,
+    createdAt: 1000,
+    expiresAt: 99999,
+    closedAt: null,
+    closePrice: null,
+    netPips: 0,
+    outcome: "NONE",
+    telegramMessageId: null,
+    conditionAtCreation: "STRONG_BEAR_TREND",
+  };
+  // Build 15 closed candles with a clear swing low (broken support) at 4197.00
+  const candles = Array.from({ length: 16 }, (_, idx) => {
+    if (idx === 6) return { high: 4198.5, low: 4197.0, close: 4197.8 };
+    if (idx < 6) return { high: 4200.5, low: 4198.2, close: 4199.0 };
+    if (idx < 12) return { high: 4199.2, low: 4197.6, close: 4198.4 };
+    return { high: 4196.5, low: 4194.8, close: 4195.2 };
+  });
+  const res = evaluateVirtualSignalTrailing(sellSig, 4195.0, DEFAULT_GOLD_TG_SIGNAL_CONFIG, {
+    candles,
+    atr: 2.0,
+  });
+  assert.equal(res.eventKind, "TRAILING");
+  // Broken support 4197.00 + buffer (max(0.5, 2.0*0.28)=0.56) = 4197.56
+  assert.equal(res.newSl, 4197.56);
 });

@@ -1,8 +1,12 @@
 import { getSettingValue, setSettingValue } from "./db";
 import { DEFAULT_BINARY_TELEGRAM_BOT_TOKEN } from "./binaryTelegram";
 import type { analyzeGoldSignals, MarketCondition } from "./goldEngine";
-import { formatTelegramSignalMessage } from "./goldSignalTelegramCore";
-export { formatTelegramSignalMessage };
+import {
+  evaluateVirtualSignalTrailing,
+  formatTelegramSignalMessage,
+  formatTodaySummaryBlock,
+} from "./goldSignalTelegramCore";
+export { evaluateVirtualSignalTrailing, formatTelegramSignalMessage, formatTodaySummaryBlock };
 
 export const DEFAULT_GOLD_SIGNAL_CHANNEL_ID = "-1005820529343";
 export const GOLD_TG_SIGNAL_CONFIG_KEY = "gold_tg_signal_config_v1";
@@ -506,67 +510,7 @@ function finalizeCompletedSignal(
   }
 }
 
-/**
- * Pure virtual trailing stop & breakeven evaluator for a single ACTIVE signal.
- * BUY SL only moves UP; SELL SL only moves DOWN.
- */
-export function evaluateVirtualSignalTrailing(
-  sig: TelegramTrackedSignal,
-  livePrice: number,
-  cfg: GoldTelegramSignalConfig
-): {
-  newSl: number;
-  prevSl: number;
-  eventKind: "BREAKEVEN" | "PROFIT_LOCK" | "TRAILING" | null;
-} {
-  const entry = sig.filledPrice ?? sig.entryMid;
-  const prevSl = sig.currentSl;
-  let candidateSl = prevSl;
-  let eventKind: "BREAKEVEN" | "PROFIT_LOCK" | "TRAILING" | null = null;
-
-  const profitPrice = sig.side === "BUY" ? livePrice - entry : entry - livePrice;
-  const profitPips = priceDeltaToPips(profitPrice, cfg.pipSize);
-
-  // 1. Breakeven
-  if (cfg.breakevenEnabled && !sig.breakevenMoved && profitPips >= cfg.breakevenTriggerPips) {
-    candidateSl = entry;
-    eventKind = "BREAKEVEN";
-  }
-
-  // 2. Profit Lock
-  if (cfg.profitLockEnabled && !sig.profitLocked && profitPips >= cfg.profitLockTriggerPips) {
-    const lockDelta = pipsToPriceDelta(cfg.profitLockOffsetPips, cfg.pipSize);
-    const lockSl = sig.side === "BUY" ? entry + lockDelta : entry - lockDelta;
-    if ((sig.side === "BUY" && lockSl > candidateSl) || (sig.side === "SELL" && lockSl < candidateSl)) {
-      candidateSl = lockSl;
-      eventKind = "PROFIT_LOCK";
-    }
-  }
-
-  // 3. Trailing Stop
-  if (cfg.trailingEnabled && profitPips >= cfg.trailingStartPips) {
-    const trailDist = pipsToPriceDelta(cfg.trailingDistancePips, cfg.pipSize);
-    const trailSl = sig.side === "BUY" ? livePrice - trailDist : livePrice + trailDist;
-    if ((sig.side === "BUY" && trailSl > candidateSl) || (sig.side === "SELL" && trailSl < candidateSl)) {
-      // Only emit update if moved by at least 1 pip
-      if (Math.abs(trailSl - prevSl) >= cfg.pipSize) {
-        candidateSl = trailSl;
-        eventKind = "TRAILING";
-      }
-    }
-  }
-
-  candidateSl = Number(candidateSl.toFixed(2));
-  // Strict monotonic guard
-  if (sig.side === "BUY" && candidateSl <= prevSl) {
-    return { newSl: prevSl, prevSl, eventKind: null };
-  }
-  if (sig.side === "SELL" && candidateSl >= prevSl) {
-    return { newSl: prevSl, prevSl, eventKind: null };
-  }
-
-  return { newSl: candidateSl, prevSl, eventKind };
-}
+// Virtual trailing stop & today's summary are imported from ./goldSignalTelegramCore.
 
 /**
  * Main lifecycle tick called by goldEngineRunner on every cycle.
@@ -586,12 +530,13 @@ async function editSignalCardIfPresent(
 
 export async function processTelegramSignalTick(params: {
   livePrice: number;
+  candles?: Array<{ high: number; low: number; close: number }>;
   analysis: ReturnType<typeof analyzeGoldSignals>;
   secondaryAnalysis?: ReturnType<typeof analyzeGoldSignals> | null;
   newsLocked: boolean;
   now?: number;
 }): Promise<void> {
-  const { livePrice, analysis, secondaryAnalysis, newsLocked } = params;
+  const { livePrice, candles, analysis, secondaryAnalysis, newsLocked } = params;
   const now = params.now ?? Date.now();
   if (!Number.isFinite(livePrice) || livePrice <= 0) return;
 
@@ -694,7 +639,7 @@ export async function processTelegramSignalTick(params: {
         await deliverOrQueue(
           state,
           cfg.channelId,
-          `${emoji} ${label}: ${sig.side} closed @ ${sig.currentSl.toFixed(2)} (${sign}${sig.netPips.toFixed(1)} pips)`
+          `${emoji} ${label}: ${sig.side} closed @ ${sig.currentSl.toFixed(2)} (${sign}${sig.netPips.toFixed(1)} pips)\n\n${formatTodaySummaryBlock(state.completedSignals, now)}`
         );
       }
       continue;
@@ -753,7 +698,7 @@ export async function processTelegramSignalTick(params: {
         await deliverOrQueue(
           state,
           cfg.channelId,
-          `🏆 TP3 Reached @ ${sig.tp3.toFixed(2)} (+${sig.netPips.toFixed(1)} pips) — Full Target Complete!`
+          `🏆 TP3 Reached @ ${sig.tp3.toFixed(2)} (+${sig.netPips.toFixed(1)} pips) — Full Target Complete!\n\n${formatTodaySummaryBlock(state.completedSignals, now)}`
         );
       }
       continue;
@@ -765,20 +710,32 @@ export async function processTelegramSignalTick(params: {
       (sig.tpTargetsCount === 2 && sig.tp2Hit)
     ) {
       const targetPrice = sig.tpTargetsCount === 1 ? sig.tp1 : (sig.tp2 ?? sig.tp1);
+      const hitStatus = sig.tpTargetsCount === 1 ? "TP1_HIT" : "TP2_HIT";
       finalizeCompletedSignal(
         sig,
         targetPrice,
-        sig.tpTargetsCount === 1 ? "TP1_HIT" : "TP2_HIT",
+        hitStatus,
         cfg.pipSize,
         now
       );
       state.completedSignals.unshift(sig);
       dirty = true;
+      if (cfg.autoUpdatesEnabled) {
+        await editSignalCardIfPresent(cfg, sig);
+        await deliverOrQueue(
+          state,
+          cfg.channelId,
+          `🏆 Target Complete (${hitStatus.replace("_", " ")}) @ ${targetPrice.toFixed(2)} (+${sig.netPips.toFixed(1)} pips)\n\n${formatTodaySummaryBlock(state.completedSignals, now)}`
+        );
+      }
       continue;
     }
 
-    // Virtual Breakeven / Profit Lock / Trailing Stop
-    const trail = evaluateVirtualSignalTrailing(sig, livePrice, cfg);
+    // Virtual Breakeven / Profit Lock / Structure-Based Trailing Stop
+    const trail = evaluateVirtualSignalTrailing(sig, livePrice, cfg, {
+      candles,
+      atr: analysis.overview.atr,
+    });
     if (trail.eventKind) {
       sig.currentSl = trail.newSl;
       if (trail.eventKind === "BREAKEVEN") sig.breakevenMoved = true;

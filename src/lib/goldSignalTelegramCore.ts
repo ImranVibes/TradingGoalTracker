@@ -279,10 +279,37 @@ export function formatTelegramPerformanceReport(
   ].join("\n");
 }
 
+export function formatTodaySummaryBlock(
+  completedSignals: TelegramTrackedSignal[],
+  now = Date.now()
+): string {
+  const utc = new Date(now);
+  const dayStart = Date.UTC(utc.getUTCFullYear(), utc.getUTCMonth(), utc.getUTCDate(), 0, 0, 0);
+  const stats = computeSignalPnlStats(completedSignals, "Today", dayStart, now);
+  const netSign = stats.netPips >= 0 ? "+" : "";
+  return [
+    "📊 Today's Summary:",
+    `• Trades: ${stats.totalSignals} (✅ ${stats.wins}W / ❌ ${stats.losses}L${stats.breakevens > 0 ? ` / ⚖️ ${stats.breakevens}BE` : ""})`,
+    `• Profit: +${stats.winningPips.toFixed(1)} Pips`,
+    `• Loss: -${stats.losingPips.toFixed(1)} Pips`,
+    `• Net: ${netSign}${stats.netPips.toFixed(1)} Pips`,
+  ].join("\n");
+}
+
+/**
+ * Structure-aware (S/R flip & swing pivot) + trailing stop evaluator.
+ * - BUY SL only moves UP; SELL SL only moves DOWN.
+ * - When candle structure is supplied, anchors SL behind broken resistance-turned-support (BUY)
+ *   or above broken support-turned-resistance (SELL) + ATR buffer so normal pullbacks don't wick it out.
+ */
 export function evaluateVirtualSignalTrailing(
   sig: TelegramTrackedSignal,
   livePrice: number,
-  cfg: GoldTelegramSignalConfig
+  cfg: GoldTelegramSignalConfig,
+  marketCtx?: {
+    candles?: Array<{ high: number; low: number; close: number }>;
+    atr?: number;
+  }
 ): {
   newSl: number;
   prevSl: number;
@@ -311,12 +338,68 @@ export function evaluateVirtualSignalTrailing(
   }
 
   if (cfg.trailingEnabled && profitPips >= cfg.trailingStartPips) {
-    const trailDist = pipsToPriceDelta(cfg.trailingDistancePips, cfg.pipSize);
-    const trailSl = sig.side === "BUY" ? livePrice - trailDist : livePrice + trailDist;
-    if ((sig.side === "BUY" && trailSl > candidateSl) || (sig.side === "SELL" && trailSl < candidateSl)) {
-      if (Math.abs(trailSl - prevSl) >= cfg.pipSize) {
-        candidateSl = trailSl;
-        eventKind = "TRAILING";
+    const minStep = Math.max(cfg.pipSize * 5, 0.5); // require >= $0.50 move to avoid spam
+    const candles = marketCtx?.candles;
+    const atr = Math.max(0.5, marketCtx?.atr ?? 2.0);
+    const srBuffer = Math.max(cfg.pipSize * 5, atr * 0.28);
+    let trailSl: number | null = null;
+
+    if (candles && candles.length >= 12) {
+      const recent = candles.slice(-45, -1); // closed candles only
+      const swingHighs: number[] = [];
+      const swingLows: number[] = [];
+      for (let i = 2; i < recent.length - 2; i++) {
+        if (
+          recent[i].high >= recent[i - 1].high &&
+          recent[i].high >= recent[i - 2].high &&
+          recent[i].high >= recent[i + 1].high &&
+          recent[i].high >= recent[i + 2].high
+        ) {
+          swingHighs.push(recent[i].high);
+        }
+        if (
+          recent[i].low <= recent[i - 1].low &&
+          recent[i].low <= recent[i - 2].low &&
+          recent[i].low <= recent[i + 1].low &&
+          recent[i].low <= recent[i + 2].low
+        ) {
+          swingLows.push(recent[i].low);
+        }
+      }
+
+      if (sig.side === "BUY") {
+        // Broken resistance turned support OR confirmed higher low, safely below livePrice & above entry
+        const validLevels = [
+          ...swingHighs.filter((h) => h < livePrice - srBuffer * 1.5 && h > entry + cfg.pipSize * 2),
+          ...swingLows.filter((l) => l < livePrice - srBuffer && l > entry + cfg.pipSize * 2),
+        ];
+        if (validLevels.length > 0) {
+          const bestAnchor = Math.max(...validLevels);
+          trailSl = bestAnchor - srBuffer;
+        }
+      } else {
+        // Broken support turned resistance OR confirmed lower high, safely above livePrice & below entry
+        const validLevels = [
+          ...swingLows.filter((l) => l > livePrice + srBuffer * 1.5 && l < entry - cfg.pipSize * 2),
+          ...swingHighs.filter((h) => h > livePrice + srBuffer && h < entry - cfg.pipSize * 2),
+        ];
+        if (validLevels.length > 0) {
+          const bestAnchor = Math.min(...validLevels);
+          trailSl = bestAnchor + srBuffer;
+        }
+      }
+    } else {
+      // Fallback for unit/simple calls without candle history
+      const trailDist = pipsToPriceDelta(cfg.trailingDistancePips, cfg.pipSize);
+      trailSl = sig.side === "BUY" ? livePrice - trailDist : livePrice + trailDist;
+    }
+
+    if (trailSl !== null) {
+      if ((sig.side === "BUY" && trailSl > candidateSl) || (sig.side === "SELL" && trailSl < candidateSl)) {
+        if (Math.abs(trailSl - prevSl) >= minStep) {
+          candidateSl = trailSl;
+          eventKind = "TRAILING";
+        }
       }
     }
   }

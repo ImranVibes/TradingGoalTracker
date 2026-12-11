@@ -509,6 +509,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
 
     await processTelegramSignalTick({
       livePrice,
+      candles,
       analysis,
       secondaryAnalysis: secondaryTgAnalysis,
       newsLocked: Boolean(newsLockout.isLocked),
