@@ -122,7 +122,10 @@ export async function startAutoScanJob(params: {
     status: "RUNNING",
     pct: 2,
     label: `Starting Auto-Scan (${validTfs.join(", ")})`,
-    detail: `Preparing ${params.years}y candle scan at >= ${params.minWinRate}% win rate...`,
+    detail:
+      params.minWinRate <= 0
+        ? `Preparing ${params.years}y candle scan (Profit-Only, any Win%)...`
+        : `Preparing ${params.years}y candle scan at >= ${params.minWinRate}% win rate...`,
     timeframes: validTfs,
     years: params.years,
     minWinRate: params.minWinRate,
@@ -326,10 +329,11 @@ async function runAutoScanJobWorker(
     job.appliedStrategies = enabledStrategies;
     job.completedAt = Date.now();
     job.label = "Auto-Scan Complete";
+    const filterLabel = job.minWinRate <= 0 ? "Profit-Only" : `>= ${job.minWinRate}% WR`;
     job.detail =
       enabledStrategies.length > 0
-        ? `Auto-selected ${enabledStrategies.length} winning strategies across ${activeTfs.join(", ")} (>= ${job.minWinRate}% WR)`
-        : `No strategies met >= ${job.minWinRate}% win rate across ${job.timeframes.join(", ")}`;
+        ? `Auto-selected ${enabledStrategies.length} winning strategies across ${activeTfs.join(", ")} (${filterLabel})`
+        : `No strategies met ${filterLabel} across ${job.timeframes.join(", ")}`;
     g.__goldAutoScanRunningId = null;
     await persistJob(job);
   } catch (err: any) {

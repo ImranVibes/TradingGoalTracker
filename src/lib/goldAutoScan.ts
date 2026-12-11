@@ -37,10 +37,18 @@ export interface StrategyTfScanCell {
   passed: boolean;
 }
 
+export interface ProfitableTfInfo {
+  timeframe: GoldTimeframe;
+  trades: number;
+  winRate: number;
+  netProfit: number;
+}
+
 export interface StrategyScanSummaryRow {
   strategyId: GoldStrategyId;
   strategyName: string;
   passedTimeframes: GoldTimeframe[];
+  profitableTimeframes: ProfitableTfInfo[];
   totalTrades: number;
   avgWinRate: number;
   totalNetProfit: number;
@@ -66,10 +74,11 @@ export function buildAutoScanMatrixAndSummary(
   const byStrategy = new Map<GoldStrategyId, { name: string; cells: StrategyTfScanCell[] }>();
 
   for (const cell of cells) {
+    const passesWinRate = minWinRate <= 0 || cell.winRate >= minWinRate;
     const passes =
       !cell.decayingRecently &&
       cell.trades >= 3 &&
-      cell.winRate >= minWinRate &&
+      passesWinRate &&
       cell.netProfit > 0 &&
       cell.oosNetProfit > 0;
 
@@ -93,6 +102,16 @@ export function buildAutoScanMatrixAndSummary(
     const passedTimeframes = passedCells.map((c) => c.timeframe);
     for (const tf of passedTimeframes) enabledSet.add(strategyId);
 
+    const profitableTimeframes: ProfitableTfInfo[] = group.cells
+      .filter((c) => c.trades >= 1 && c.netProfit > 0)
+      .sort((a, b) => b.netProfit - a.netProfit)
+      .map((c) => ({
+        timeframe: c.timeframe,
+        trades: c.trades,
+        winRate: c.winRate,
+        netProfit: c.netProfit,
+      }));
+
     const totalTrades = group.cells.reduce((s, c) => s + c.trades, 0);
     const weightedWins = group.cells.reduce((s, c) => s + (c.winRate / 100) * c.trades, 0);
     const avgWinRate = totalTrades > 0 ? Number(((weightedWins / totalTrades) * 100).toFixed(1)) : 0;
@@ -105,6 +124,7 @@ export function buildAutoScanMatrixAndSummary(
       strategyId,
       strategyName: group.name,
       passedTimeframes,
+      profitableTimeframes,
       totalTrades,
       avgWinRate,
       totalNetProfit,

@@ -31,7 +31,8 @@ export async function POST(req: NextRequest) {
       const timeframes = (Array.isArray(body?.timeframes) ? body.timeframes : []) as GoldTimeframe[];
       const yearsRaw = Number(body?.years || 1);
       const years: 1 | 2 | 3 = yearsRaw === 2 ? 2 : yearsRaw === 3 ? 3 : 1;
-      const minWinRate = Math.max(30, Math.min(95, Number(body?.minWinRate || 65)));
+      const rawMinWr = body?.minWinRate !== undefined ? Number(body.minWinRate) : 65;
+      const minWinRate = Number.isFinite(rawMinWr) ? (rawMinWr <= 0 ? 0 : Math.max(30, Math.min(95, rawMinWr))) : 65;
 
       const job = await startAutoScanJob({
         timeframes,

@@ -2748,6 +2748,7 @@ export default function GoldTradingPortalPage() {
                           onChange={(e) => setStratScanMinWinRate(Number(e.target.value))}
                           className="bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-[10px] font-mono text-emerald-300"
                         >
+                          <option value={0}>Profit-Only (Any Win%)</option>
                           <option value={40}>Min Win Rate: 40%</option>
                           <option value={45}>Min Win Rate: 45%</option>
                           <option value={50}>Min Win Rate: 50%</option>
@@ -2800,9 +2801,9 @@ export default function GoldTradingPortalPage() {
                         </div>
                       )}
                       {stratScanSummary.length > 0 && (
-                        <div className="max-h-48 overflow-y-auto border border-slate-800 rounded-lg bg-slate-950 p-1.5">
+                        <div className="max-h-56 overflow-y-auto border border-slate-800 rounded-lg bg-slate-950 p-1.5">
                           <div className="text-[10px] font-bold text-slate-300 mb-1 px-1">
-                            Scan Summary (Trades, Win%, Profit & Selected TFs)
+                            Scan Summary (Trades, Win%, Profit, Profitable TFs & Selected TFs)
                           </div>
                           <table className="w-full text-[9px] font-mono">
                             <thead>
@@ -2811,29 +2812,42 @@ export default function GoldTradingPortalPage() {
                                 <th className="py-1 px-1">Trd</th>
                                 <th className="py-1 px-1">Win%</th>
                                 <th className="py-1 px-1">Net$</th>
-                                <th className="py-1 px-1 text-right">Selected TFs</th>
+                                <th className="py-1 px-1">Profitable TFs</th>
+                                <th className="py-1 px-1 text-right">Selected</th>
                               </tr>
                             </thead>
                             <tbody>
-                              {stratScanSummary.map((row) => (
-                                <tr key={row.strategyId} className="border-b border-slate-900">
-                                  <td className="py-1 px-1 font-sans text-slate-200 truncate max-w-[110px]">
-                                    {row.strategyName}
-                                  </td>
-                                  <td className="py-1 px-1 text-slate-300">{row.totalTrades}</td>
-                                  <td className="py-1 px-1 text-slate-300">{row.avgWinRate}%</td>
-                                  <td
-                                    className={`py-1 px-1 font-bold ${
-                                      row.totalNetProfit >= 0 ? "text-emerald-400" : "text-rose-400"
-                                    }`}
-                                  >
-                                    ${row.totalNetProfit}
-                                  </td>
-                                  <td className="py-1 px-1 text-right text-amber-300">
-                                    {row.passedTimeframes.length > 0 ? row.passedTimeframes.join(",") : "None"}
-                                  </td>
-                                </tr>
-                              ))}
+                              {stratScanSummary.map((row) => {
+                                const profTfs = Array.isArray(row.profitableTimeframes)
+                                  ? row.profitableTimeframes
+                                  : row.bestTimeframe
+                                    ? [{ timeframe: row.bestTimeframe, trades: row.totalTrades, winRate: row.avgWinRate, netProfit: row.totalNetProfit }]
+                                    : [];
+                                return (
+                                  <tr key={row.strategyId} className="border-b border-slate-900">
+                                    <td className="py-1 px-1 font-sans text-slate-200 truncate max-w-[100px]">
+                                      {row.strategyName}
+                                    </td>
+                                    <td className="py-1 px-1 text-slate-300">{row.totalTrades}</td>
+                                    <td className="py-1 px-1 text-slate-300">{row.avgWinRate}%</td>
+                                    <td
+                                      className={`py-1 px-1 font-bold ${
+                                        row.totalNetProfit >= 0 ? "text-emerald-400" : "text-rose-400"
+                                      }`}
+                                    >
+                                      ${row.totalNetProfit}
+                                    </td>
+                                    <td className="py-1 px-1 text-emerald-300">
+                                      {profTfs.length > 0
+                                        ? profTfs.map((p) => `${p.timeframe}(+$${Math.round(p.netProfit)}/${p.winRate}%)`).join(" ")
+                                        : "None"}
+                                    </td>
+                                    <td className="py-1 px-1 text-right text-amber-300">
+                                      {row.passedTimeframes.length > 0 ? row.passedTimeframes.join(",") : "None"}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
                             </tbody>
                           </table>
                         </div>

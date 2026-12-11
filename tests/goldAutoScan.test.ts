@@ -84,5 +84,60 @@ test("buildAutoScanMatrixAndSummary assigns only winning, non-decaying timeframe
   assert.equal(summary[0].strategyId, "LIQUIDITY_FVG");
   assert.equal(summary[0].totalTrades, 78);
   assert.deepEqual(summary[0].passedTimeframes, ["5m", "30m"]);
+  assert.deepEqual(
+    summary[0].profitableTimeframes.map((p) => p.timeframe),
+    ["5m", "30m"]
+  );
   assert.deepEqual(summary[1].passedTimeframes, []);
+  assert.deepEqual(
+    summary[1].profitableTimeframes.map((p) => p.timeframe),
+    ["5m"]
+  );
+});
+
+test("buildAutoScanMatrixAndSummary supports Profit-Only mode (minWinRate=0) and exposes profitableTimeframes under high WR filter", () => {
+  const cells: StrategyTfScanCell[] = [
+    {
+      strategyId: "LIQUIDITY_FVG",
+      strategyName: "Liquidity Sweep + FVG",
+      timeframe: "5m",
+      trades: 30,
+      winRate: 46,
+      netProfit: 410,
+      oosNetProfit: 140,
+      profitFactor: 1.45,
+      recencyScore: 190,
+      decayingRecently: false,
+      passed: false,
+    },
+    {
+      strategyId: "LIQUIDITY_FVG",
+      strategyName: "Liquidity Sweep + FVG",
+      timeframe: "15m",
+      trades: 25,
+      winRate: 54,
+      netProfit: -120,
+      oosNetProfit: -40,
+      profitFactor: 0.88,
+      recencyScore: -90,
+      decayingRecently: false,
+      passed: false,
+    },
+  ];
+
+  // With 50% minWinRate, 5m is NOT auto-selected, yet profitableTimeframes still shows 5m!
+  const filtered = buildAutoScanMatrixAndSummary(cells, ["5m", "15m"], 50);
+  assert.deepEqual(filtered.strategiesByTimeframe["5m"], []);
+  assert.deepEqual(filtered.summary[0].passedTimeframes, []);
+  assert.deepEqual(
+    filtered.summary[0].profitableTimeframes.map((p) => p.timeframe),
+    ["5m"]
+  );
+
+  // With Profit-Only (minWinRate=0), 5m (46% WR, +$410) IS selected, and 15m (54% WR, -$120) is rejected!
+  const profitOnly = buildAutoScanMatrixAndSummary(cells, ["5m", "15m"], 0);
+  assert.deepEqual(profitOnly.strategiesByTimeframe["5m"], ["LIQUIDITY_FVG"]);
+  assert.deepEqual(profitOnly.strategiesByTimeframe["15m"], []);
+  assert.deepEqual(profitOnly.enabledStrategies, ["LIQUIDITY_FVG"]);
+  assert.deepEqual(profitOnly.summary[0].passedTimeframes, ["5m"]);
 });
