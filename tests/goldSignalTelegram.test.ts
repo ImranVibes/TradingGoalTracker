@@ -100,19 +100,19 @@ test("virtual trailing stop moves monotonically (BUY up only, SELL down only)", 
     conditionAtCreation: "STRONG_BULL_TREND",
   };
 
-  // +30 pips (+$3.00) triggers trailing stop at livePrice - $1.50 = 4201.50
-  const up = evaluateVirtualSignalTrailing(baseBuy, 4203, DEFAULT_GOLD_TG_SIGNAL_CONFIG);
+  // +60 pips (+$6.00 = 1.5R on $4 SL) triggers trailing stop at livePrice - $2.50 = 4203.50
+  const up = evaluateVirtualSignalTrailing(baseBuy, 4206, DEFAULT_GOLD_TG_SIGNAL_CONFIG);
   assert.equal(up.eventKind, "TRAILING");
-  assert.equal(up.newSl, 4201.5);
+  assert.equal(up.newSl, 4203.5);
 
   // Pullback must NEVER move BUY SL downward
   const pullback = evaluateVirtualSignalTrailing(
-    { ...baseBuy, currentSl: 4201.5, breakevenMoved: true, trailingActive: true },
-    4202,
+    { ...baseBuy, currentSl: 4203.5, breakevenMoved: true, trailingActive: true },
+    4204,
     DEFAULT_GOLD_TG_SIGNAL_CONFIG
   );
   assert.equal(pullback.eventKind, null);
-  assert.equal(pullback.newSl, 4201.5);
+  assert.equal(pullback.newSl, 4203.5);
 });
 
 test("PNL calculation and Daily/Weekly/Monthly report formatting match spec", () => {
@@ -215,8 +215,8 @@ test("structure-based trailing places SELL SL above broken support-turned-resist
     entryMid: 4200,
     filledPrice: 4200,
     filledAt: 1000,
-    initialSl: 4206,
-    currentSl: 4206,
+    initialSl: 4203,
+    currentSl: 4203,
     tp1: 4192,
     tp2: 4188,
     tp3: 4184,

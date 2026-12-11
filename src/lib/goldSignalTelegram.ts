@@ -541,9 +541,19 @@ export async function processTelegramSignalTick(params: {
   analysis: ReturnType<typeof analyzeGoldSignals>;
   secondaryAnalysis?: ReturnType<typeof analyzeGoldSignals> | null;
   newsLocked: boolean;
+  botAutoBreakeven?: boolean;
+  botAutoTrailingStop?: boolean;
   now?: number;
 }): Promise<void> {
-  const { livePrice, candles, analysis, secondaryAnalysis, newsLocked } = params;
+  const {
+    livePrice,
+    candles,
+    analysis,
+    secondaryAnalysis,
+    newsLocked,
+    botAutoBreakeven,
+    botAutoTrailingStop,
+  } = params;
   const now = params.now ?? Date.now();
   if (!Number.isFinite(livePrice) || livePrice <= 0) return;
 
@@ -788,10 +798,12 @@ export async function processTelegramSignalTick(params: {
       continue;
     }
 
-    // Virtual Breakeven / Profit Lock / Structure-Based Trailing Stop
+    // Virtual Breakeven / Profit Lock / Structure-Based Trailing Stop (aligned 1:1 with real bot 1.0R / 1.5R)
     const trail = evaluateVirtualSignalTrailing(sig, livePrice, cfg, {
       candles,
       atr: analysis.overview.atr,
+      botAutoBreakeven,
+      botAutoTrailingStop,
     });
     if (trail.eventKind) {
       sig.currentSl = trail.newSl;

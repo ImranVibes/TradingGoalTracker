@@ -59,14 +59,14 @@ export const DEFAULT_GOLD_TG_SIGNAL_CONFIG: GoldTelegramSignalConfig = {
   invalidationDistanceUsd: 8.0,
   pipSize: 0.1,
   trailingEnabled: true,
-  trailingStartPips: 25,
-  trailingDistancePips: 15,
+  trailingStartPips: 60,
+  trailingDistancePips: 25,
   trailingNotifyEnabled: true,
   breakevenEnabled: true,
-  breakevenTriggerPips: 15,
-  profitLockEnabled: true,
-  profitLockTriggerPips: 35,
-  profitLockOffsetPips: 12,
+  breakevenTriggerPips: 40,
+  profitLockEnabled: false,
+  profitLockTriggerPips: 50,
+  profitLockOffsetPips: 15,
   dailyReportEnabled: true,
   weeklyReportEnabled: true,
   monthlyReportEnabled: true,
@@ -361,6 +361,8 @@ export function evaluateVirtualSignalTrailing(
   marketCtx?: {
     candles?: Array<{ high: number; low: number; close: number }>;
     atr?: number;
+    botAutoBreakeven?: boolean;
+    botAutoTrailingStop?: boolean;
   }
 ): {
   newSl: number;
@@ -374,9 +376,16 @@ export function evaluateVirtualSignalTrailing(
 
   const profitPrice = sig.side === "BUY" ? livePrice - entry : entry - livePrice;
   const profitPips = priceDeltaToPips(profitPrice, cfg.pipSize);
+  const initialSlDist = Math.abs(entry - sig.initialSl);
+  const curR = initialSlDist > 0.1 ? profitPrice / initialSlDist : 0;
 
-  if (cfg.breakevenEnabled && !sig.breakevenMoved && profitPips >= cfg.breakevenTriggerPips) {
-    candidateSl = entry;
+  const allowBe = cfg.breakevenEnabled && (marketCtx?.botAutoBreakeven ?? true);
+  const allowTrail = cfg.trailingEnabled && (marketCtx?.botAutoTrailingStop ?? true);
+
+  // Match real trading bot 1:1: Breakeven only triggers at >= 1.0R (100% of SL distance)
+  const beReached = initialSlDist > 0.1 ? curR >= 1.0 : profitPips >= cfg.breakevenTriggerPips;
+  if (allowBe && !sig.breakevenMoved && beReached) {
+    candidateSl = Number((sig.side === "BUY" ? entry + 0.15 : entry - 0.15).toFixed(2));
     eventKind = "BREAKEVEN";
   }
 
@@ -389,7 +398,9 @@ export function evaluateVirtualSignalTrailing(
     }
   }
 
-  if (cfg.trailingEnabled && profitPips >= cfg.trailingStartPips) {
+  // Match real trading bot 1:1: Trailing Stop only activates at >= 1.5R
+  const trailReached = initialSlDist > 0.1 ? curR >= 1.5 : profitPips >= cfg.trailingStartPips;
+  if (allowTrail && trailReached) {
     const minStep = Math.max(cfg.pipSize * 5, 0.5); // require >= $0.50 move to avoid spam
     const candles = marketCtx?.candles;
     const atr = Math.max(0.5, marketCtx?.atr ?? 2.0);

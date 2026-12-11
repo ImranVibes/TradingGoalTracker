@@ -513,6 +513,8 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       analysis,
       secondaryAnalysis: secondaryTgAnalysis,
       newsLocked: Boolean(newsLockout.isLocked),
+      botAutoBreakeven: config.autoBreakeven,
+      botAutoTrailingStop: config.autoTrailingStop,
     }).catch((err) => {
       console.error("[goldSignalTelegram] tick error:", err?.message || err);
     });
