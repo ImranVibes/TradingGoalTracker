@@ -38,7 +38,7 @@ test("all 10 Pro strategies are registered in ALL_GOLD_STRATEGIES", () => {
   for (const id of PRO_IDS) {
     assert.ok(registered.has(id), `Missing strategy ${id}`);
   }
-  assert.equal(ALL_GOLD_STRATEGIES.length, 38);
+  assert.equal(ALL_GOLD_STRATEGIES.length, 43);
 });
 
 test("evaluateProStrategies returns empty when atr <= 0 or candles < 60", () => {

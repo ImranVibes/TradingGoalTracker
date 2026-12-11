@@ -56,6 +56,7 @@ import type {
 } from "@/lib/ctrader";
 import {
   ALL_GOLD_STRATEGIES,
+  SCALP_GOLD_STRATEGIES,
   RECOMMENDED_SWING_STRATEGIES,
   RETIRED_STRATEGIES,
   STRATEGY_VERDICT_NOTE,
@@ -2752,6 +2753,42 @@ export default function GoldTradingPortalPage() {
                           />
                         </div>
                       ))}
+                    </div>
+                    <div className="space-y-1 pt-1">
+                      <div className="text-[10px] text-slate-400">Active Scalping Strategies (Separate from Intraday)</div>
+                      <div className="flex flex-wrap gap-1">
+                        {SCALP_GOLD_STRATEGIES.map((st) => {
+                          const enabledList =
+                            config.scalpSettings?.enabledStrategies ||
+                            SCALP_GOLD_STRATEGIES.map((x) => x.id);
+                          const isOn = enabledList.includes(st.id);
+                          return (
+                            <button
+                              key={st.id}
+                              type="button"
+                              title={st.desc}
+                              onClick={() => {
+                                const next = isOn
+                                  ? enabledList.filter((id) => id !== st.id)
+                                  : [...enabledList, st.id];
+                                updateConfig({
+                                  scalpSettings: {
+                                    ...(config.scalpSettings || {}),
+                                    enabledStrategies: next,
+                                  } as any,
+                                });
+                              }}
+                              className={`px-2 py-1 rounded text-[10px] font-mono border transition ${
+                                isOn
+                                  ? "bg-sky-500/20 border-sky-400/50 text-sky-200"
+                                  : "bg-slate-950 border-slate-800 text-slate-500 hover:text-slate-300"
+                              }`}
+                            >
+                              {st.name.replace("Scalp: ", "")}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
                   </div>
                 )}

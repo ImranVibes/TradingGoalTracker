@@ -158,7 +158,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
   const [btFreq, setBtFreq] = useState<"BALANCED" | "AGGRESSIVE" | "CONSERVATIVE">("BALANCED");
   const [btConfluence, setBtConfluence] = useState<number>(1);
   const [expandedSignalId, setExpandedSignalId] = useState<string | null>(null);
-  const [signalFilter, setSignalFilter] = useState<"ALL" | "ACTIVE" | "BUY" | "SELL" | "FILTERED">("ALL");
+  const [signalFilter, setSignalFilter] = useState<"ALL" | "ACTIVE" | "SCALP" | "BUY" | "SELL" | "FILTERED">("ALL");
   const [histDirFilter, setHistDirFilter] = useState<"ALL" | "BUY" | "SELL">("ALL");
   const [histResFilter, setHistResFilter] = useState<"ALL" | "WIN" | "LOSS">("ALL");
   const [histSearch, setHistSearch] = useState("");
@@ -642,7 +642,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                 </span>
               </div>
               <div className="flex items-center gap-1 flex-wrap">
-                {(["ALL", "ACTIVE", "BUY", "SELL", "FILTERED"] as const).map((f) => (
+                {(["ALL", "ACTIVE", "SCALP", "BUY", "SELL", "FILTERED"] as const).map((f) => (
                   <button
                     key={f}
                     onClick={() => setSignalFilter(f)}
@@ -660,6 +660,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
 
             {combinedSignals.filter((s) => {
               if (signalFilter === "ACTIVE") return s.status === "ACTIVE";
+              if (signalFilter === "SCALP") return s.style === "SCALPING" || s.strategy.startsWith("SCALP_");
               if (signalFilter === "BUY") return s.side === "BUY";
               if (signalFilter === "SELL") return s.side === "SELL";
               if (signalFilter === "FILTERED") return s.status === "CONFLICT_FILTERED" || s.status === "BLOCKED_RISK" || s.status === "MONITOR_ONLY";
@@ -673,6 +674,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                 {combinedSignals
                   .filter((s) => {
                     if (signalFilter === "ACTIVE") return s.status === "ACTIVE";
+                    if (signalFilter === "SCALP") return s.style === "SCALPING" || s.strategy.startsWith("SCALP_");
                     if (signalFilter === "BUY") return s.side === "BUY";
                     if (signalFilter === "SELL") return s.side === "SELL";
                     if (signalFilter === "FILTERED") return s.status === "CONFLICT_FILTERED" || s.status === "BLOCKED_RISK" || s.status === "MONITOR_ONLY";
@@ -707,6 +709,15 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                               {sig.side}
                             </span>
                             <span className="text-sm font-semibold text-white">{sig.strategyLabel}</span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold ${
+                                sig.style === "SCALPING" || sig.strategy.startsWith("SCALP_")
+                                  ? "bg-sky-500/20 text-sky-300 border border-sky-500/30"
+                                  : "bg-amber-500/15 text-amber-300 border border-amber-500/30"
+                              }`}
+                            >
+                              {sig.style === "SCALPING" || sig.strategy.startsWith("SCALP_") ? "SCALP" : "INTRADAY"}
+                            </span>
                             <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-[11px] font-mono">
                               {sig.timeframe} • {sig.confirmation || "CONFIRMED"}
                             </span>

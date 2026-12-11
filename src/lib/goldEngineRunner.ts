@@ -479,10 +479,11 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       });
     }
 
-    // Evaluate Dedicated Gold Scalping Strategies when SCALPING or BOTH is active
-    if (effectiveStyle === "SCALPING" || effectiveStyle === "BOTH") {
+    // Evaluate Dedicated Gold Scalping Strategies (always when SCALPING/BOTH or Telegram needs SCALP signals)
+    let latestScalpSignals: GoldSignal[] = [];
+    if (effectiveStyle === "SCALPING" || effectiveStyle === "BOTH" || true) {
       const m5ForTrend = timeframe === "5m" ? candles : (await fetchGoldFeed("5m", 100, false)).candles;
-      const scalpSignals: typeof combinedSignals = [];
+      const scalpSignals: GoldSignal[] = [];
       for (const stf of scalpCfg.timeframes) {
         try {
           const sc = stf === timeframe ? candles : (await fetchGoldFeed(stf, 120, false)).candles;
@@ -546,13 +547,14 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
           }
         } catch {}
       }
+      latestScalpSignals = scalpSignals;
       if (effectiveStyle === "SCALPING") {
         // Keep MONITOR_ONLY pulse if no scalp fired, otherwise use scalpSignals
         combinedSignals =
           scalpSignals.length > 0
             ? scalpSignals
             : combinedSignals.filter((s) => s.status === "MONITOR_ONLY");
-      } else {
+      } else if (effectiveStyle === "BOTH") {
         combinedSignals = [...scalpSignals, ...combinedSignals].sort(
           (a, b) => b.confidence - a.confidence
         );
@@ -666,6 +668,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       candles,
       analysis,
       secondaryAnalysis: secondaryTgAnalysis,
+      scalpSignals: latestScalpSignals,
       newsLocked: Boolean(newsLockout.isLocked),
       botAutoBreakeven: config.autoBreakeven,
       botAutoTrailingStop: config.autoTrailingStop,

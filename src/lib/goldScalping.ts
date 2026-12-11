@@ -5,6 +5,7 @@ export type TradingStyleMode = "INTRADAY" | "SCALPING" | "BOTH";
 
 export interface ScalpSettingsConfig {
   timeframes: GoldTimeframe[];
+  enabledStrategies: GoldStrategyId[];
   riskPct: number;
   maxSlUsd: number;
   tp1Pips: number;
@@ -17,8 +18,17 @@ export interface ScalpSettingsConfig {
   cooldownMinutes: number;
 }
 
+export const SCALP_STRATEGY_IDS: GoldStrategyId[] = [
+  "SCALP_COMPRESSION_BREAKOUT",
+  "SCALP_BB_RSI_SNAPBACK",
+  "SCALP_MTF_EMA_PULLBACK",
+  "SCALP_SESSION_ORB",
+  "SCALP_VWAP_SNAP",
+];
+
 export const DEFAULT_SCALP_SETTINGS: ScalpSettingsConfig = {
   timeframes: ["1m", "3m", "5m"],
+  enabledStrategies: [...SCALP_STRATEGY_IDS],
   riskPct: 2.0,
   maxSlUsd: 3.5,
   tp1Pips: 15, // $1.50 per 0.01 lot
@@ -30,14 +40,6 @@ export const DEFAULT_SCALP_SETTINGS: ScalpSettingsConfig = {
   maxPositions: 2,
   cooldownMinutes: 3,
 };
-
-export const SCALP_STRATEGY_IDS: GoldStrategyId[] = [
-  "SCALP_COMPRESSION_BREAKOUT",
-  "SCALP_BB_RSI_SNAPBACK",
-  "SCALP_MTF_EMA_PULLBACK",
-  "SCALP_SESSION_ORB",
-  "SCALP_VWAP_SNAP",
-];
 
 /**
  * Compute fee-aware breakeven+ price and minimum fee-cleared TP1 distance.
@@ -402,5 +404,9 @@ export function evaluateScalpingStrategies(params: {
     }
   }
 
-  return out;
+  const enabledSet =
+    scalpSettings.enabledStrategies && scalpSettings.enabledStrategies.length > 0
+      ? new Set(scalpSettings.enabledStrategies)
+      : null;
+  return enabledSet ? out.filter((c) => enabledSet.has(c.strategyId)) : out;
 }

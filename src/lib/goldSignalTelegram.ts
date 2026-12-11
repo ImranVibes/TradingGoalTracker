@@ -1,6 +1,6 @@
 import { getSettingValue, setSettingValue } from "./db";
 import { DEFAULT_BINARY_TELEGRAM_BOT_TOKEN } from "./binaryTelegram";
-import type { analyzeGoldSignals, MarketCondition } from "./goldEngine";
+import type { analyzeGoldSignals, GoldSignal, MarketCondition } from "./goldEngine";
 import {
   checkNextMilestonePct,
   computeOrderedTpLevels,
@@ -715,6 +715,7 @@ export async function processTelegramSignalTick(params: {
   candles?: ChartCardCandle[];
   analysis: ReturnType<typeof analyzeGoldSignals>;
   secondaryAnalysis?: ReturnType<typeof analyzeGoldSignals> | null;
+  scalpSignals?: GoldSignal[];
   newsLocked: boolean;
   botAutoBreakeven?: boolean;
   botAutoTrailingStop?: boolean;
@@ -725,6 +726,7 @@ export async function processTelegramSignalTick(params: {
     candles,
     analysis,
     secondaryAnalysis,
+    scalpSignals = [],
     newsLocked,
     botAutoBreakeven,
     botAutoTrailingStop,
@@ -1062,16 +1064,26 @@ export async function processTelegramSignalTick(params: {
     const newsOk = cfg.allowDuringHighImpactNews || !newsLocked;
 
     if (condAllowed && cooldownOk && dailyCapOk && newsOk) {
-      const pickActive = (src?: ReturnType<typeof analyzeGoldSignals> | null) =>
-        src?.signals.find((s) => {
+      const pickFromList = (list?: GoldSignal[]) =>
+        list?.find((s) => {
           if (s.id.startsWith("MONITOR_") || s.status !== "ACTIVE") return false;
           if (s.side === "BUY" && !cfg.allowBuy) return false;
           if (s.side === "SELL" && !cfg.allowSell) return false;
           return true;
         });
+      const tgStyle = cfg.tradingStyle || "INTRADAY";
+      const intradayCandidate =
+        tgStyle === "SCALPING"
+          ? undefined
+          : pickFromList(analysis.signals) ||
+            (cfg.multiTimeframeScan ? pickFromList(secondaryAnalysis?.signals) : undefined);
+      const scalpCandidate = tgStyle === "INTRADAY" ? undefined : pickFromList(scalpSignals);
       const candidate =
-        pickActive(analysis) ||
-        (cfg.multiTimeframeScan ? pickActive(secondaryAnalysis) : undefined);
+        tgStyle === "SCALPING"
+          ? scalpCandidate
+          : tgStyle === "BOTH"
+            ? scalpCandidate || intradayCandidate
+            : intradayCandidate;
 
       if (candidate) {
         // Prevent duplicate signals for same side while one is already active/pending

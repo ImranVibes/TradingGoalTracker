@@ -160,7 +160,15 @@ export const ALL_GOLD_STRATEGIES: {
   { id: "SCORED_FVG_OB", name: "Scored FVG + Order Block", category: "ICT / SMC", desc: "0-100 quality-scored 3-candle FVG + displacement + Order Block confluence retest (non-repaint)" },
   { id: "MTF_DONCHIAN_VOL", name: "MTF Donchian + Vol Gate", category: "Breakout", desc: "20-bar Donchian breakout aligned with EMA200 & HTF sentiment under volatility health gate (non-repaint)" },
   { id: "SQUEEZE_KALMAN_BREAK", name: "Kalman Squeeze Breakout", category: "Breakout", desc: "Compressed ATR + flat Kalman drift followed by 15-bar expansion breakout (non-repaint)" },
+  { id: "SCALP_COMPRESSION_BREAKOUT", name: "Scalp: Compression Breakout", category: "Breakout", desc: "5–10m tight BB squeeze breakout on 1.45x+ volume spike for 15–45 pip bursts (fee-aware)" },
+  { id: "SCALP_BB_RSI_SNAPBACK", name: "Scalp: BB + RSI(7) Snapback", category: "Liquidity", desc: "Asian/Late-NY range mean reversion when outer BB pierces with RSI(7) extreme & ADX < 25" },
+  { id: "SCALP_MTF_EMA_PULLBACK", name: "Scalp: 5m Trend + 9 EMA Pullback", category: "Trend", desc: "5m EMA20/50 trend with 1m/3m 9 EMA dip/rejection inside healthy ATR middle band" },
+  { id: "SCALP_SESSION_ORB", name: "Scalp: London/NY Open Breakout", category: "Breakout", desc: "London & NY Open 6-bar range momentum scalp with tight equity-capped SL" },
+  { id: "SCALP_VWAP_SNAP", name: "Scalp: VWAP + 9 EMA Snap", category: "Orderflow", desc: "Quick VWAP & 9 EMA liquidity wick reclaim/rejection scalp (10–30 pips)" },
 ];
+
+export const SCALP_GOLD_STRATEGIES = ALL_GOLD_STRATEGIES.filter((s) => s.id.startsWith("SCALP_"));
+export const INTRADAY_GOLD_STRATEGIES = ALL_GOLD_STRATEGIES.filter((s) => !s.id.startsWith("SCALP_"));
 
 export type GoldTimeframe = "1m" | "3m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d";
 

@@ -10,6 +10,11 @@ import {
   GoldPortalConfig,
   SignalFrequencyMode,
 } from "./goldEngine";
+import {
+  DEFAULT_SCALP_SETTINGS,
+  evaluateScalpingStrategies,
+  SCALP_STRATEGY_IDS,
+} from "./goldScalping";
 
 /** Conservative default overnight swap for 1 lot of gold (broker dependent). */
 export const DEFAULT_GOLD_SWAP_PER_LOT_PER_DAY = -0.35;
@@ -594,7 +599,51 @@ function createGoldBacktestRunner(candles: GoldCandle[], params: BacktestParams)
           config: cfg,
           equity: Math.max(100, equity),
         });
-        const candidate = res.signals.find((s) => s.status === "ACTIVE");
+        let candidate = res.signals.find((s) => s.status === "ACTIVE");
+        if (!candidate && cfg.enabledStrategies.some((id) => SCALP_STRATEGY_IDS.includes(id))) {
+          const scalpCands = evaluateScalpingStrategies({
+            candles: windowSlice,
+            atr: res.overview.atr,
+            adx: res.overview.adx,
+            vwap: res.overview.vwap,
+            session: res.overview.session === "NY_OVERLAP" ? "NY_OVERLAP" : res.overview.session === "LONDON" ? "LONDON" : res.overview.session === "NEW_YORK" ? "NEW_YORK" : "ASIAN",
+            scalpSettings: { ...DEFAULT_SCALP_SETTINGS, enabledStrategies: cfg.enabledStrategies.filter((id) => SCALP_STRATEGY_IDS.includes(id)) },
+            equityUsd: Math.max(100, equity),
+            spreadUsd: params.spreadUsd,
+            now: new Date(candles[i].time * 1000),
+          });
+          const sc = scalpCands[0];
+          if (sc) {
+            const px = candles[i].close;
+            const dir = sc.side === "BUY" ? 1 : -1;
+            candidate = {
+              id: `${sc.strategyId}_${i}`,
+              strategy: sc.strategyId,
+              strategyLabel: sc.strategyLabel,
+              side: sc.side,
+              timeframe: params.timeframe,
+              confidence: sc.confidence,
+              confirmation: "CONFIRMED",
+              entryPrice: px,
+              stopLoss: px - dir * sc.slDist,
+              takeProfit: px + dir * sc.tp2Dist,
+              tp1: px + dir * sc.tp1Dist,
+              tp2: px + dir * sc.tp2Dist,
+              tp3: px + dir * sc.tp3Dist,
+              slDistance: sc.slDist,
+              tpDistance: sc.tp2Dist,
+              rrRatio: Number((sc.tp2Dist / Math.max(0.5, sc.slDist)).toFixed(2)),
+              suggestedLots: 0.01,
+              estimatedRiskUsd: Number((sc.slDist).toFixed(2)),
+              marketDirection: res.overview.h1,
+              marketCondition: res.overview.condition,
+              reason: sc.reason,
+              timestamp: candles[i].time * 1000,
+              status: "ACTIVE",
+              style: "SCALPING",
+            };
+          }
+        }
         const guard: string | null = candidate ? checkPostCloseGuard(lastClosed, candidate, res.overview.atr) : null;
         if (guard && candidate) {
           blockedReentries.push({ time: candidate.timestamp, reason: guard });
@@ -941,7 +990,52 @@ export async function runMultiStrategyScanAsync(
           equity: Math.max(100, params.startingBalance),
         });
         const nextBar = candles[i + 1];
-        for (const sig of res.signals) {
+        const signalsToEvaluate = [...res.signals];
+        const activeScalpIds = flatStrategies.filter((id) => SCALP_STRATEGY_IDS.includes(id));
+        if (activeScalpIds.length > 0) {
+          const scalpCands = evaluateScalpingStrategies({
+            candles: windowSlice,
+            atr: res.overview.atr,
+            adx: res.overview.adx,
+            vwap: res.overview.vwap,
+            session: res.overview.session === "NY_OVERLAP" ? "NY_OVERLAP" : res.overview.session === "LONDON" ? "LONDON" : res.overview.session === "NEW_YORK" ? "NEW_YORK" : "ASIAN",
+            scalpSettings: { ...DEFAULT_SCALP_SETTINGS, enabledStrategies: activeScalpIds },
+            equityUsd: Math.max(100, params.startingBalance),
+            spreadUsd: params.spreadUsd,
+            now: new Date(candles[i].time * 1000),
+          });
+          for (const sc of scalpCands) {
+            const px = candles[i].close;
+            const dir = sc.side === "BUY" ? 1 : -1;
+            signalsToEvaluate.push({
+              id: `${sc.strategyId}_${i}`,
+              strategy: sc.strategyId,
+              strategyLabel: sc.strategyLabel,
+              side: sc.side,
+              timeframe: params.timeframe,
+              confidence: sc.confidence,
+              confirmation: "CONFIRMED",
+              entryPrice: px,
+              stopLoss: px - dir * sc.slDist,
+              takeProfit: px + dir * sc.tp2Dist,
+              tp1: px + dir * sc.tp1Dist,
+              tp2: px + dir * sc.tp2Dist,
+              tp3: px + dir * sc.tp3Dist,
+              slDistance: sc.slDist,
+              tpDistance: sc.tp2Dist,
+              rrRatio: Number((sc.tp2Dist / Math.max(0.5, sc.slDist)).toFixed(2)),
+              suggestedLots: 0.01,
+              estimatedRiskUsd: Number((sc.slDist).toFixed(2)),
+              marketDirection: res.overview.h1,
+              marketCondition: res.overview.condition,
+              reason: sc.reason,
+              timestamp: candles[i].time * 1000,
+              status: "ACTIVE",
+              style: "SCALPING",
+            });
+          }
+        }
+        for (const sig of signalsToEvaluate) {
           if (sig.status !== "ACTIVE") continue;
           const tr = trackers.get(sig.strategy);
           if (!tr || tr.openPos) continue;
