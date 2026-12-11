@@ -120,7 +120,9 @@ export const DEFAULT_LOCAL_DEMO_SETTINGS: LocalDemoSettings = {
   leverage: 100,
   currency: "USD",
   spreadUsd: 0.25,
-  commissionPerLot: 6.0,
+  // Exness gold is spread-only: default the paper account to the same cost model so demo and
+  // live results are comparable. Existing demo accounts keep whatever they saved.
+  commissionPerLot: 0,
   swapPerLotNight: -2.5,
   slippageUsd: 0.08,
   maxWeeklyLossPct: 8.0,

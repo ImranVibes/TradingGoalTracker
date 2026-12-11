@@ -9,6 +9,7 @@ import {
   computeWeightedSignalPips,
   evaluateVirtualSignalTrailing,
   formatTelegramPerformanceReport as formatCorePerformanceReport,
+  formatSignalUsd,
   formatTelegramSignalMessage,
   formatTodaySummaryBlock,
   type TelegramShadowSignal,
@@ -318,6 +319,18 @@ export function pipsToPriceDelta(pips: number, pipSize = 0.1): number {
   return Number((pips * safePip).toFixed(2));
 }
 
+/**
+ * Some stored or relayed messages arrive with literal \uXXXX escapes instead of
+ * real characters (for example \uD83D\uDCCA instead of the chart emoji).
+ * Decode those escapes so Telegram shows the emoji, not the escape text.
+ */
+export function decodeEscapedUnicode(text: string): string {
+  if (!text || !text.includes("\\u")) return text;
+  return text
+    .replace(/\\\\u([0-9a-fA-F]{4})/g, "\\u$1")
+    .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+}
+
 export async function sendChannelTelegramRaw(params: {
   channelId: string;
   text: string;
@@ -333,7 +346,7 @@ export async function sendChannelTelegramRaw(params: {
   const endpoint = params.editMessageId ? "editMessageText" : "sendMessage";
   const payload: Record<string, any> = {
     chat_id: chatId,
-    text: params.text,
+    text: decodeEscapedUnicode(params.text),
     disable_web_page_preview: true,
   };
   if (params.editMessageId) {
@@ -382,7 +395,8 @@ export async function sendChannelTelegramPhoto(params: {
   try {
     const form = new FormData();
     form.append("chat_id", chatId);
-    if (params.caption) form.append("caption", Array.from(params.caption).slice(0, 1024).join(""));
+    if (params.caption)
+      form.append("caption", Array.from(decodeEscapedUnicode(params.caption)).slice(0, 1024).join(""));
     if (params.replyToMessageId) {
       form.append("reply_to_message_id", String(params.replyToMessageId));
       form.append("allow_sending_without_reply", "true");
@@ -575,7 +589,12 @@ function formatCloseBalanceLine(
   const usdSign = usd >= 0 ? "+" : "-";
   const growthPct = ((state.currentBalanceUsd - cfg.initialBalanceUsd) / cfg.initialBalanceUsd) * 100;
   const gSign = growthPct >= 0 ? "+" : "";
-  return `\n💼 Trade PnL: ${usdSign}$${Math.abs(usd).toFixed(2)} • Signal Balance: $${state.currentBalanceUsd.toFixed(2)} (${gSign}${growthPct.toFixed(2)}%)`;
+  return [
+    "",
+    `💼 Trade PnL: ${usdSign}${formatSignalUsd(usd)}`,
+    `🏦 Signal Balance (Current): ${formatSignalUsd(state.currentBalanceUsd)} (${gSign}${growthPct.toFixed(2)}%)`,
+    `🏁 Initial Balance: ${formatSignalUsd(cfg.initialBalanceUsd)}`,
+  ].join("\n");
 }
 
 async function handleClosedSignalExtras(params: {

@@ -811,7 +811,9 @@ export async function getExnessGoldTrades(cfg: StoredGoldExnessConfig, days = 14
         };
       })
       .sort((a, b) => b.timestamp - a.timestamp);
-  } catch {
+  } catch (err: any) {
+    // A silent empty history would zero the daily-loss circuit breaker — log it.
+    console.error("[Exness] Trade history fetch failed:", err?.message || err);
     return [];
   }
 }

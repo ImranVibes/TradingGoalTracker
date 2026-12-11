@@ -228,6 +228,11 @@ export async function POST(req: NextRequest) {
           recentRejects: rejects.count,
           lastRejectMs: rejects.lastMs,
           candleAgeMin: ageMin,
+          feedSource: "EXNESS_API",
+          quoteAgeSec:
+            lastBarMs && (candleInfo.serverTimeMs ?? snapshot.timeMs)
+              ? Math.max(0, Math.round(((candleInfo.serverTimeMs ?? snapshot.timeMs ?? 0) - lastBarMs) / 1000))
+              : null,
           newsLocked: newsLock.isLocked,
           newsReason: newsLock.reason,
         },

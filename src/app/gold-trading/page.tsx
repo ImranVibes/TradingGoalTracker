@@ -150,6 +150,10 @@ export default function GoldTradingPortalPage() {
   const selectedTfRef = useRef(selectedTf);
   selectedTfRef.current = selectedTf;
   const chartCandlesTfRef = useRef<string>("");
+  // Consecutive polls where the engine feed diverged from the chart by >0.5%. After a few in a
+  // row the feed (not the chart) is considered truth, so a diverged chart self-heals instead of
+  // freezing until a manual reload.
+  const divergedPollsRef = useRef(0);
   const [indicators, setIndicators] = useState<IndicatorSettings>(DEFAULT_INDICATOR_SETTINGS);
   const [showIndicatorsModal, setShowIndicatorsModal] = useState(false);
   const [showProvidersModal, setShowProvidersModal] = useState(false);
@@ -402,7 +406,12 @@ export default function GoldTradingPortalPage() {
       if (engineRes.ok) {
         const e = await engineRes.json();
         if (e.config) setConfig(e.config);
-        if (Array.isArray(e.candles) && e.candles.length > 0 && activeTf === selectedTfRef.current) {
+        // The engine result is produced by the background worker for its configured timeframe.
+        // If the user just switched timeframes, the freshest cycle may still be on the old one —
+        // don't paint the wrong timeframe's candles or overview.
+        const engineTf = e.config?.timeframe;
+        const tfMatches = !engineTf || engineTf === activeTf;
+        if (Array.isArray(e.candles) && e.candles.length > 0 && activeTf === selectedTfRef.current && tfMatches) {
           setCandles(e.candles);
           // Merge latest live candles into full historical chartCandles without mixing timeframes or prices
           setChartCandles((prev) => {
@@ -415,19 +424,27 @@ export default function GoldTradingPortalPage() {
             const prevLast = prev[prev.length - 1];
             const incomingLast = incoming[incoming.length - 1];
             // Never stitch a different feed (or a stale print) onto this chart.
-            if (
+            const diverged =
               prevLast.close > 0 &&
               incomingLast.close > 0 &&
-              Math.abs(incomingLast.close - prevLast.close) / prevLast.close > 0.005
-            ) {
+              Math.abs(incomingLast.close - prevLast.close) / prevLast.close > 0.005;
+            if (diverged) {
+              divergedPollsRef.current += 1;
+              // A persistent divergence means the engine moved to a different feed: adopt it
+              // rather than keeping a frozen chart. A single bad print is still ignored.
+              if (divergedPollsRef.current >= 4) {
+                divergedPollsRef.current = 0;
+                return incoming;
+              }
               return prev;
             }
+            divergedPollsRef.current = 0;
             // Live engine candles win for their slots; older history stays untouched.
             return mergeGoldCandles(incoming, prev, activeTf);
           });
         }
-        if (e.telemetry) setTelemetry(e.telemetry);
-        if (e.overview) setOverview(e.overview);
+        if (e.telemetry && tfMatches) setTelemetry(e.telemetry);
+        if (e.overview && tfMatches) setOverview(e.overview);
         if (e.news) setNewsState(e.news);
         if (e.localDemo) setLocalDemo(e.localDemo);
         if (e.exness) setExnessInfo(e.exness);
@@ -494,6 +511,7 @@ export default function GoldTradingPortalPage() {
     setSelectedTf(tf);
     selectedTfRef.current = tf;
     chartCandlesTfRef.current = "";
+    divergedPollsRef.current = 0;
     setChartCandles([]);
     localStorage.setItem("gold_portal_timeframe", tf);
     setJumpDate("");
@@ -1358,6 +1376,15 @@ export default function GoldTradingPortalPage() {
     : connected
     ? snapshot?.equity ?? 0
     : localDemo?.metrics?.equity ?? 10000;
+  const balanceAccountLabel = exnessActive
+    ? `Balance · ${exnessInfo?.label || "Exness"}${exnessInfo?.isDemo ? " Demo" : ""}`
+    : mt5Active
+    ? `Balance · ${mt5Info?.label || "MT5"}${mt5Info?.isDemo ? " Demo" : ""}`
+    : binanceActive
+    ? `Balance · ${binanceInfo?.label || "Binance"}${binanceInfo?.isDemo ? " Demo" : ""}`
+    : connected
+    ? `Balance · cTrader ${activeAccount?.isLive ? "LIVE" : "Demo"}`
+    : "Balance · Local Demo (paper)";
   const balanceVal = exnessActive
     ? exnessInfo.snapshot.balance ?? 0
     : mt5Active
@@ -1831,7 +1858,7 @@ export default function GoldTradingPortalPage() {
         </div>
 
         {[
-          { label: "Balance", value: `$${balanceVal.toFixed(2)}`, accent: "text-white" },
+          { label: balanceAccountLabel, value: `$${balanceVal.toFixed(2)}`, accent: "text-white" },
           { label: "Equity", value: `$${equity.toFixed(2)}`, accent: "text-white" },
           {
             label: "Floating PnL",

@@ -49,7 +49,9 @@ describe("Binary AI 6-Strategy & Regime Engine", () => {
 
   it("detects PUT on Triple-Exhaustion Extreme Bounce above BB(2.5) + RSI(7) > 82", () => {
     const flat = Array.from({ length: 45 }, () => 100);
-    const surge = [101.2, 103.5, 106.8, 111.0];
+    // Gradual ramp: the last bar must NOT be a violent spike (>3.2x ATR) or the engine's
+    // spike filter correctly refuses to fade it.
+    const surge = [100.4, 100.9, 101.5, 102.2, 103.0, 103.9, 104.9, 106.0];
     const candles = generateCandles([...flat, ...surge], 0.05);
     const res = analyzeBinarySignal(candles, {
       enabledStrategies: ["TRIPLE_EXHAUSTION"],

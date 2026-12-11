@@ -9,7 +9,7 @@
  */
 
 import { getSettingValue, setSettingValue } from "./db";
-import { evaluateGoldGuards, type GoldExecutionGuards, type GoldSessionWindow } from "./goldGuards";
+import { evaluateGoldGuards, DEFAULT_GOLD_GUARDS, type GoldExecutionGuards, type GoldGuardInput, type GoldSessionWindow } from "./goldGuards";
 import { evaluateLiveCircuitBreaker } from "./goldRiskGuards";
 import {
   candleAgeMinutes,
@@ -71,21 +71,32 @@ export const DEFAULT_GOLD_RISK: GoldRiskSettings = {
   requireTakeProfit: true,
   contractSizeOz: GOLD_CONTRACT_OZ,
   requireBrokerFeed: true,
-  session: { allowAsian: true, allowLondon: true, allowNewYork: true, rolloverBufferMins: 5 },
+  // Single source of truth: the session windows live in DEFAULT_GOLD_GUARDS (goldGuards.ts).
+  session: { ...DEFAULT_GOLD_GUARDS.session },
 };
 
+const LEGACY_MIGRATION_FLAG = "__legacyDefaultsMigrated";
+
 export async function getGoldRiskSettings(): Promise<GoldRiskSettings> {
-  const saved = await getSettingValue<Partial<GoldRiskSettings>>(GOLD_RISK_SETTINGS_KEY);
-  const merged: GoldRiskSettings = {
+  const saved = await getSettingValue<Partial<GoldRiskSettings> & Record<string, unknown>>(GOLD_RISK_SETTINGS_KEY);
+  if (!saved) return { ...DEFAULT_GOLD_RISK, session: { ...DEFAULT_GOLD_RISK.session } };
+
+  // One-time auto-upgrade of legacy broken defaults that blocked even 0.01 lot Gold
+  // ($3,700+ notional). It runs exactly once and is then persisted with a flag, so a
+  // user's deliberately saved $500 exposure is respected on every later read.
+  if (!saved[LEGACY_MIGRATION_FLAG]) {
+    if (saved.maxExposureUsd === 500) saved.maxExposureUsd = DEFAULT_GOLD_RISK.maxExposureUsd;
+    if (saved.minFreeMarginPct === 25) saved.minFreeMarginPct = DEFAULT_GOLD_RISK.minFreeMarginPct;
+    if (saved.minMarginLevelPct === 300) saved.minMarginLevelPct = DEFAULT_GOLD_RISK.minMarginLevelPct;
+    saved[LEGACY_MIGRATION_FLAG] = true;
+    await setSettingValue(GOLD_RISK_SETTINGS_KEY, saved);
+  }
+
+  return {
     ...DEFAULT_GOLD_RISK,
-    ...(saved || {}),
-    session: { ...DEFAULT_GOLD_RISK.session, ...((saved?.session as GoldSessionWindow) || {}) },
+    ...(saved as Partial<GoldRiskSettings>),
+    session: { ...DEFAULT_GOLD_RISK.session, ...((saved.session as GoldSessionWindow) || {}) },
   };
-  // Auto-upgrade legacy broken defaults that blocked even 0.01 lot Gold ($3,700+ notional)
-  if (merged.maxExposureUsd === 500) merged.maxExposureUsd = DEFAULT_GOLD_RISK.maxExposureUsd;
-  if (merged.minFreeMarginPct === 25) merged.minFreeMarginPct = DEFAULT_GOLD_RISK.minFreeMarginPct;
-  if (merged.minMarginLevelPct === 300) merged.minMarginLevelPct = DEFAULT_GOLD_RISK.minMarginLevelPct;
-  return merged;
 }
 
 export async function saveGoldRiskSettings(patch: Partial<GoldRiskSettings>): Promise<GoldRiskSettings> {
@@ -131,6 +142,10 @@ export interface GoldEntryRequest {
   newsLocked: boolean;
   newsReason: string | null;
   now?: Date;
+  /** Which feed produced the entry price — a proxy feed (Binance XAUUSDT) must never auto-trade. */
+  feedSource: string;
+  /** Age in seconds of the quote/tick behind the entry price, when known. */
+  quoteAgeSec: number | null;
 }
 
 export interface GoldEntryVerdict {
@@ -156,8 +171,8 @@ export function evaluateGoldEntry(req: GoldEntryRequest, settings: GoldRiskSetti
     {
       now,
       spreadUsd: req.spreadUsd,
-      quoteAgeSec: null,
-      feedSource: "MT5_BROKER",
+      quoteAgeSec: req.quoteAgeSec ?? null,
+      feedSource: req.feedSource as GoldGuardInput["feedSource"],
       openPositions: req.openPositions.map((p) => ({ lots: p.lots, entryPrice: p.entryPrice, currentPrice: p.currentPrice, side: p.side })),
       newLots: req.lots,
       entryPrice: req.entryPrice,

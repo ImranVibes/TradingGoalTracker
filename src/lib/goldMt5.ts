@@ -311,8 +311,10 @@ export async function getMt5GoldTrades(cfg: StoredGoldMt5Config, days = 14) {
     const res = await mt5Fetch<{ trades: any[] }>(cfg, "GET", `/history?days=${days}`, undefined, 15000, 2);
     return res.trades || [];
   } catch (err: any) {
+    // A silent empty history would zero the daily-loss circuit breaker — log it.
+    console.error("[MT5] Trade history fetch failed:", err?.message || err);
     if (String(err?.message || "").includes("not connected") || String(err?.message || "").includes("503")) {
-      await ensureMt5Connected(cfg).catch(() => {});
+      await ensureMt5Connected(cfg).catch((e) => console.error("[MT5] reconnect failed:", e?.message || e));
     }
     return [];
   }

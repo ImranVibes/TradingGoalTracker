@@ -1904,7 +1904,8 @@ export function analyzeGoldSignals(params: {
     });
     rawCandidates.push({
       id: `MONITOR_${pulseSide}_${cLast.time}`,
-      strategy: effectiveStrategies[0] || config.enabledStrategies[0] || "LIQUIDITY_FVG",
+      // Never borrow the name of a real enabled strategy: this pulse is candle pressure only.
+      strategy: "LIVE_FLOW_MONITOR",
       strategyLabel: "24/7 Live Flow Monitor",
       side: pulseSide,
       timeframe: config.timeframe,

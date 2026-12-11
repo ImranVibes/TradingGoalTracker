@@ -128,6 +128,7 @@ function describeWorkerError(err: any): string {
 const g = globalThis as unknown as {
   __goldCycleInFlight?: Promise<any> | null;
   __goldBgWorkerStarted?: boolean;
+  __goldLastCycleResult?: { result: any; finishedAt: number } | null;
   __goldBgWorkerStats?: {
     running: boolean;
     startedAt: number;
@@ -136,6 +137,17 @@ const g = globalThis as unknown as {
     lastError: string | null;
   };
 };
+
+/** The most recent engine cycle result, cached for read-only polling (GET must never run a cycle). */
+export function getLastGoldCycleResult(): { result: any; finishedAt: number } | null {
+  return g.__goldLastCycleResult || null;
+}
+
+/** A failed stop amend or close must never vanish silently: a silent failure in trading costs money. */
+function logBrokerFailure(action: string, err: any, ctx?: Record<string, unknown>): void {
+  const msg = err?.message || String(err || "unknown error");
+  console.error(`[GoldWorker] ${action} failed: ${msg}`, ctx && Object.keys(ctx).length > 0 ? JSON.stringify(ctx) : "");
+}
 
 export function getGoldBackgroundWorkerStatus() {
   return (
@@ -236,7 +248,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       try {
         // A bridge or terminal restart must never leave the bot blind: the saved session is
         // resumed automatically (rate-limited), so no manual "reconnect" is needed to trade.
-        await ensureMt5Connected(mt5Cfg).catch(() => {});
+        await ensureMt5Connected(mt5Cfg).catch((err) => logBrokerFailure("MT5 reconnect", err));
         mt5Snap = await getMt5GoldSnapshot(mt5Cfg);
       } catch (err: any) {
         void notifyGoldError({
@@ -309,7 +321,9 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
           timeframe,
           240
         );
-      } catch {}
+      } catch (err) {
+        logBrokerFailure("cTrader snapshot/candles fetch", err);
+      }
     }
 
     const [fallbackCandles, h1Candles, h4Candles, d1Candles, cal, macro, newsRestrictions, localDemo, seasonality] =
@@ -399,7 +413,8 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
               currentPrice: livePrice,
             });
             return ea.signals.map((s) => ({ ...s, id: `${s.id}_${etf}` }));
-          } catch {
+          } catch (err) {
+            logBrokerFailure(`Extra-timeframe analysis (${etf})`, err);
             return [];
           }
         })
@@ -505,7 +520,9 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
             currentPrice: livePrice,
           });
         }
-      } catch {}
+      } catch (err) {
+        logBrokerFailure(`Secondary ${compTf} analysis`, err);
+      }
     }
 
     await processTelegramSignalTick({
@@ -621,25 +638,51 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
               });
 
         const curIds = new Set(curLiveList.map((p) => p.id));
-        for (const prevPos of prevLiveList) {
-          if (!curIds.has(prevPos.id)) {
-            const estPnl = prevPos.side === "BUY" ? livePrice - prevPos.entryPrice : prevPos.entryPrice - livePrice;
-            const liveTrades = state.liveStrategyTrades || [];
-            liveTrades.unshift({ strategy: prevPos.strategy, netPnl: estPnl });
-            state.liveStrategyTrades = liveTrades.slice(0, 60);
+        const closedPositions = prevLiveList.filter((p) => !curIds.has(p.id));
+        // Read the broker's real closed-deal numbers instead of estimating from the live price:
+        // the stop may have filled minutes before this poll, at a very different price.
+        let brokerDeals: any[] | null = null;
+        if (isSpotBrokerLive && closedPositions.length > 0) {
+          brokerDeals = (
+            isExnessLive && exnessCfg
+              ? await getExnessGoldTrades(exnessCfg, 2).catch((err) => {
+                  logBrokerFailure("[Broker] Closed-deal history for journal", err);
+                  return [];
+                })
+              : mt5Cfg
+              ? await getMt5GoldTrades(mt5Cfg, 2).catch((err) => {
+                  logBrokerFailure("[Broker] Closed-deal history for journal", err);
+                  return [];
+                })
+              : []
+          ) as any[];
+        }
+        for (const prevPos of closedPositions) {
+          const posIdNum = Number(String(prevPos.id).split("_").pop());
+          const realDeal = (brokerDeals || []).find(
+            (d) => Number(d?.positionId) === posIdNum && (!d?.side || d.side === prevPos.side)
+          );
+          const estPnl = prevPos.side === "BUY" ? livePrice - prevPos.entryPrice : prevPos.entryPrice - livePrice;
+          const netPnl = Number.isFinite(Number(realDeal?.netPnl)) && Number(realDeal?.netPnl) !== 0
+            ? Number(realDeal.netPnl)
+            : estPnl;
+          const exitPx = Number(realDeal?.exitPrice || 0) || Number(livePrice.toFixed(2));
+          const liveTrades = state.liveStrategyTrades || [];
+          liveTrades.unshift({ strategy: prevPos.strategy, netPnl });
+          state.liveStrategyTrades = liveTrades.slice(0, 60);
 
             // Remember EVERY closed live position (TP or SL) so the same side is
             // not instantly re-entered around the level we just exited.
             state.lastClosedPosition = {
               side: prevPos.side,
               entryPrice: prevPos.entryPrice,
-              exitPrice: Number(livePrice.toFixed(2)),
+              exitPrice: exitPx,
               closedAt: now,
-              reason: estPnl >= 0 ? "TP" : "SL",
+              reason: netPnl >= 0 ? "TP" : "SL",
               strategy: prevPos.strategy,
             };
 
-            if (estPnl < 0 && prevPos.stopLoss) {
+            if (netPnl < 0 && prevPos.stopLoss) {
               const slDist = Math.max(1.0, Math.abs(prevPos.entryPrice - prevPos.stopLoss));
               state.lastStoppedOutContext = {
                 side: prevPos.side,
@@ -653,7 +696,6 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
               };
             }
           }
-        }
         state.lastLivePositions = curLiveList;
       }
 
@@ -685,7 +727,9 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
                     type: "SLTP_MANAGE",
                     message: `[Binance] SL ($${pos.stopLoss}) was past Liq ($${pos.liquidationPrice}) -> Tightened SL safely to $${safeSl}.`,
                   });
-                } catch {}
+                } catch (err) {
+                  logBrokerFailure(`[Binance] Liquidation-rescue SL amend (${pos.side} #${pos.entryPrice})`, err);
+                }
               }
             }
           }
@@ -723,7 +767,9 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
                     ? `[Binance] TP1 Partial filled -> Immediately moved ${pos.side} SL to Breakeven+ ($${bePrice}).`
                     : `[Binance] Moved ${pos.side} SL to Breakeven+ ($${bePrice}) at 0.7R.`,
                 });
-              } catch {}
+              } catch (err) {
+                logBrokerFailure(`[Binance] Breakeven SL amend (${pos.side})`, err, { entryPrice: pos.entryPrice });
+              }
             }
           }
 
@@ -749,7 +795,9 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
                   type: "SLTP_MANAGE",
                   message: `[Binance] Progressive Trail (${rNow.toFixed(1)}R) moved ${pos.side} SL tighter to $${targetSl}.`,
                 });
-              } catch {}
+              } catch (err) {
+                logBrokerFailure(`[Binance] Trailing SL amend (${pos.side})`, err, { entryPrice: pos.entryPrice });
+              }
             }
           }
 
@@ -765,7 +813,9 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
                   type: "SLTP_MANAGE",
                   message: `[Binance] ${early.reason}`,
                 });
-              } catch {}
+              } catch (err) {
+                logBrokerFailure(`[Binance] Opposite-flow early exit (${pos.side})`, err, { entryPrice: pos.entryPrice });
+              }
             }
           }
         }
@@ -798,7 +848,9 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
                   type: "SLTP_MANAGE",
                   message: `Moved #${pos.positionId} (${pos.side}) SL to Breakeven+ ($${bePrice}) at 0.7R.`,
                 });
-              } catch {}
+              } catch (err) {
+                logBrokerFailure(`[cTrader] Breakeven SL amend (#${pos.positionId})`, err);
+              }
             }
           }
 
@@ -824,7 +876,9 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
                   type: "SLTP_MANAGE",
                   message: `Progressive Trail (${rNow.toFixed(1)}R) moved #${pos.positionId} (${pos.side}) SL to $${targetSl}.`,
                 });
-              } catch {}
+              } catch (err) {
+                logBrokerFailure(`[cTrader] Trailing SL amend (#${pos.positionId})`, err);
+              }
             }
           }
 
@@ -846,7 +900,9 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
                   type: "SLTP_MANAGE",
                   message: `${early.reason} (#${pos.positionId})`,
                 });
-              } catch {}
+              } catch (err) {
+                logBrokerFailure(`[cTrader] Opposite-flow early exit (#${pos.positionId})`, err);
+              }
             }
           }
         }
@@ -903,7 +959,9 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
                   message: `[${brokerTag}] ${early.reason} (#${pos.positionId})`,
                 });
                 continue;
-              } catch {}
+              } catch (err) {
+                logBrokerFailure(`[${brokerTag}] Opposite-flow early exit (#${pos.positionId})`, err);
+              }
             }
           }
 
@@ -937,7 +995,9 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
                 type: "SLTP_MANAGE",
                 message: `[${brokerTag}] Moved SL -> $${nextSl} (#${pos.positionId}, ${curR.toFixed(2)}R)`,
               });
-            } catch {}
+            } catch (err) {
+              logBrokerFailure(`[${brokerTag}] SL amend (#${pos.positionId})`, err, { newSl: nextSl });
+            }
           }
         }
       }
@@ -1759,7 +1819,10 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
 
   g.__goldCycleInFlight = exec;
   try {
-    return await exec;
+    const result = await exec;
+    // Cache every finished cycle (success or skip) so read-only polling can serve the latest state.
+    g.__goldLastCycleResult = { result, finishedAt: Date.now() };
+    return result;
   } finally {
     g.__goldCycleInFlight = null;
   }

@@ -14,6 +14,13 @@ import {
 
 type PeriodMode = "daily" | "weekly" | "monthly" | "custom";
 
+function formatUsd(amount: number): string {
+  return `$ ${Math.abs(Number(amount) || 0).toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
 export default function GoldTelegramTab() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
@@ -530,21 +537,27 @@ export default function GoldTelegramTab() {
               <div className="text-[11px] font-semibold text-amber-300">
                 Signal Virtual Account &amp; Growth Tracker
               </div>
-              <div className="flex items-center gap-1.5 text-[11px] font-mono">
-                <span className="text-slate-400">Initial:</span>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono">
+                <span className="text-slate-400">🏁 Initial:</span>
                 <span className="text-slate-200 font-bold">
-                  ${Number(accountGrowth.initialBalanceUsd || config.initialBalanceUsd || 1000).toFixed(2)}
+                  {formatUsd(Number(accountGrowth.initialBalanceUsd || config.initialBalanceUsd || 1000))}
                 </span>
                 <span className="text-slate-600">→</span>
-                <span className="text-slate-400">Current:</span>
+                <span className="text-slate-400">🏦 Signal Balance (virtual Telegram account, not your broker):</span>
                 <span
                   className={`font-bold ${
                     Number(accountGrowth.totalNetUsd || 0) >= 0 ? "text-emerald-400" : "text-rose-400"
                   }`}
                 >
-                  ${Number(accountGrowth.currentBalanceUsd ?? config.initialBalanceUsd ?? 1000).toFixed(2)} (
-                  {Number(accountGrowth.totalNetUsd || 0) >= 0 ? "+" : "-"}$
-                  {Math.abs(Number(accountGrowth.totalNetUsd || 0)).toFixed(2)} /{" "}
+                  {formatUsd(Number(accountGrowth.currentBalanceUsd ?? config.initialBalanceUsd ?? 1000))}
+                </span>
+                <span
+                  className={`${
+                    Number(accountGrowth.totalNetUsd || 0) >= 0 ? "text-emerald-400" : "text-rose-400"
+                  }`}
+                >
+                  {Number(accountGrowth.totalNetUsd || 0) >= 0 ? "📈 +" : "📉 -"}{" "}
+                  {formatUsd(Number(accountGrowth.totalNetUsd || 0))} ({" "}
                   {Number(accountGrowth.totalGrowthPct || 0) >= 0 ? "+" : ""}
                   {Number(accountGrowth.totalGrowthPct || 0).toFixed(2)}%)
                 </span>

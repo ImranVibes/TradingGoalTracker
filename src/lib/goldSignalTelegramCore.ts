@@ -477,6 +477,11 @@ export function checkNextMilestonePct(
   return highest;
 }
 
+export function formatSignalUsd(amount: number): string {
+  const value = Math.abs(Number(amount) || 0);
+  return `$ ${value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
 export function formatTelegramPerformanceReport(
   title: string,
   stats: SignalPnlReportStats,
@@ -518,9 +523,9 @@ export function formatTelegramPerformanceReport(
     lines.push(
       "",
       `💼 Signal Account Growth:`,
-      `• Initial Balance: $${balanceInfo.initialBalanceUsd.toFixed(2)}`,
-      `• Current Balance: $${balanceInfo.currentBalanceUsd.toFixed(2)}`,
-      `• Total PnL: ${usdSign}$${Math.abs(netUsd).toFixed(2)} (${pctSign}${growthPct.toFixed(2)}%)`
+      `🏁 Initial Balance: ${formatSignalUsd(balanceInfo.initialBalanceUsd)}`,
+      `🏦 Current Balance: ${formatSignalUsd(balanceInfo.currentBalanceUsd)}`,
+      `📈 Total PnL: ${usdSign}${formatSignalUsd(netUsd)} (${pctSign}${growthPct.toFixed(2)}%)`
     );
   }
 

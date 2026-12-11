@@ -36,7 +36,10 @@ export type GoldStrategyId =
   | "KALMAN_OU_REGIME"
   | "SCORED_FVG_OB"
   | "MTF_DONCHIAN_VOL"
-  | "SQUEEZE_KALMAN_BREAK";
+  | "SQUEEZE_KALMAN_BREAK"
+  // Not a real strategy: id for the 24/7 monitor pulse signal so it never borrows a real
+  // strategy's name in the feed, stats or Telegram.
+  | "LIVE_FLOW_MONITOR";
 
 export const ALL_GOLD_STRATEGIES: {
   id: GoldStrategyId;

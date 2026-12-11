@@ -324,6 +324,53 @@ function checkPostCloseGuard(
   return null;
 }
 
+/** Base-timeframe length in minutes, used to aggregate HTF context inside the backtest. */
+const TF_MINUTES: Record<string, number> = { "1m": 1, "3m": 3, "5m": 5, "15m": 15, "30m": 30, "1h": 60, "4h": 240, "1d": 1440 };
+
+/** Aggregate base-timeframe candles into a higher timeframe by wall-clock bucket (closed bars only). */
+function aggregateCandles(candles: GoldCandle[], bucketMin: number): GoldCandle[] {
+  if (candles.length === 0 || bucketMin <= 0) return candles;
+  const bucketSec = bucketMin * 60;
+  const out: GoldCandle[] = [];
+  let cur: GoldCandle | null = null;
+  for (const c of candles) {
+    const b = Math.floor(c.time / bucketSec) * bucketSec;
+    if (!cur || cur.time !== b) {
+      if (cur) out.push(cur);
+      cur = { time: b, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume || 0 };
+    } else {
+      cur.high = Math.max(cur.high, c.high);
+      cur.low = Math.min(cur.low, c.low);
+      cur.close = c.close;
+      cur.volume = (cur.volume || 0) + (c.volume || 0);
+    }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+/**
+ * The live engine passes real 1H/4H/1D broker candles into analyzeGoldSignals. The backtest only
+ * has the base timeframe, so aggregate the closed history into the same HTF series — otherwise
+ * HTF-bias strategies backtest with NEUTRAL context and their backtest win rates say nothing
+ * about live results. Macro is genuinely unavailable historically and stays neutral (as before).
+ */
+function buildBacktestHtf(history: GoldCandle[], baseTf: string): {
+  h1Candles?: GoldCandle[];
+  h4Candles?: GoldCandle[];
+  d1Candles?: GoldCandle[];
+} {
+  const m = TF_MINUTES[baseTf] ?? 5;
+  const h1 = m < 60 ? aggregateCandles(history, 60) : history;
+  const h4 = m < 240 ? aggregateCandles(m <= 60 ? h1 : history, 240) : history;
+  const d1 = m < 1440 ? aggregateCandles(m <= 240 ? h4 : history, 1440) : history;
+  return {
+    h1Candles: h1.length >= 25 ? h1 : undefined,
+    h4Candles: h4.length >= 25 ? h4 : undefined,
+    d1Candles: d1.length >= 25 ? d1 : undefined,
+  };
+}
+
 function createGoldBacktestRunner(candles: GoldCandle[], params: BacktestParams) {
   const n = candles.length;
   const trainEnd = Math.floor(n * 0.6);
@@ -406,7 +453,8 @@ function createGoldBacktestRunner(candles: GoldCandle[], params: BacktestParams)
         const hitTp2 = bar.high - halfSpread >= openPos.tp2;
 
         if (hitSl) {
-          fullExitPrice = openPos.stopLoss - params.slippageUsd;
+          // Gap-aware: if the bar opened through the stop, the fill is the (worse) open price.
+          fullExitPrice = Math.min(openPos.stopLoss, bar.open) - params.slippageUsd;
           exitReason = openPos.movedBe ? "Breakeven / Trail" : "Stop Loss";
         } else {
           if (hitTp1 && openPos.remainingLots >= 0.02) {
@@ -441,7 +489,8 @@ function createGoldBacktestRunner(candles: GoldCandle[], params: BacktestParams)
         const hitTp2 = bar.low + halfSpread <= openPos.tp2;
 
         if (hitSl) {
-          fullExitPrice = openPos.stopLoss + params.slippageUsd;
+          // Gap-aware: if the bar opened through the stop, the fill is the (worse) open price.
+          fullExitPrice = Math.max(openPos.stopLoss, bar.open) + params.slippageUsd;
           exitReason = openPos.movedBe ? "Breakeven / Trail" : "Stop Loss";
         } else {
           if (hitTp1 && openPos.remainingLots >= 0.02) {
@@ -531,14 +580,17 @@ function createGoldBacktestRunner(candles: GoldCandle[], params: BacktestParams)
     // 2. Evaluate new signal strictly on closed history `0..i` — the candle at
     // index i is the "live" in-progress bar and must never feed the analysis,
     // exactly like the production engine (which slices off the last candle).
-    // This makes the backtest 1:1 non-repainting with live signals.
+    // HTF context is aggregated from the same closed bars and macro stays neutral,
+    // so this stays as close to the live signal path as historical data allows.
     if (!openPos && i + 1 < n) {
       // Give the engine enough history for EMA200, the 20-bar Donchian window
       // and the 50-bar Bollinger bandwidth percentile (still only closed bars).
       const windowSlice = candles.slice(Math.max(0, i - 300), i + 1);
       if (windowSlice.length >= 120) {
+        const htf = buildBacktestHtf(windowSlice, params.timeframe);
         const res = analyzeGoldSignals({
           candles: windowSlice,
+          ...htf,
           config: cfg,
           equity: Math.max(100, equity),
         });
@@ -798,7 +850,8 @@ export async function runMultiStrategyScanAsync(
         const hitTp1 = !pos.tp1Hit && bar.high - halfSpread >= pos.tp1;
         const hitTp2 = bar.high - halfSpread >= pos.tp2;
         if (hitSl) {
-          fullExitPrice = pos.stopLoss - params.slippageUsd;
+          // Gap-aware: if the bar opened through the stop, the fill is the (worse) open price.
+          fullExitPrice = Math.min(pos.stopLoss, bar.open) - params.slippageUsd;
         } else {
           if (hitTp1 && pos.remainingLots >= 0.02) {
             const partLots = Number((pos.remainingLots * 0.5).toFixed(2));
@@ -828,7 +881,8 @@ export async function runMultiStrategyScanAsync(
         const hitTp1 = !pos.tp1Hit && bar.low + halfSpread <= pos.tp1;
         const hitTp2 = bar.low + halfSpread <= pos.tp2;
         if (hitSl) {
-          fullExitPrice = pos.stopLoss + params.slippageUsd;
+          // Gap-aware: if the bar opened through the stop, the fill is the (worse) open price.
+          fullExitPrice = Math.max(pos.stopLoss, bar.open) + params.slippageUsd;
         } else {
           if (hitTp1 && pos.remainingLots >= 0.02) {
             const partLots = Number((pos.remainingLots * 0.5).toFixed(2));
@@ -879,8 +933,10 @@ export async function runMultiStrategyScanAsync(
     if (flatStrategies.length > 0 && i + 1 < n) {
       const windowSlice = candles.slice(Math.max(0, i - 300), i + 1);
       if (windowSlice.length >= 120) {
+        const htf = buildBacktestHtf(windowSlice, params.timeframe);
         const res = analyzeGoldSignals({
           candles: windowSlice,
+          ...htf,
           config: { ...baseCfg, enabledStrategies: flatStrategies },
           equity: Math.max(100, params.startingBalance),
         });

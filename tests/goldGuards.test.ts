@@ -57,10 +57,11 @@ test("risk cap and a missing stop both block", () => {
 
 test("asian session can be switched off", () => {
   const asian = { ...base, now: new Date("2026-12-07T03:00:00Z") };
-  assert.equal(evaluateGoldGuards(asian, lst({})).allowed, false);
+  // Default now lives in one place (DEFAULT_GOLD_GUARDS) and allows the Asian session.
+  assert.equal(evaluateGoldGuards(asian, lst({})).allowed, true);
   assert.equal(
-    evaluateGoldGuards(asian, lst({ session: { ...DEFAULT_GOLD_GUARDS.session, allowAsian: true } })).allowed,
-    true
+    evaluateGoldGuards(asian, lst({ session: { ...DEFAULT_GOLD_GUARDS.session, allowAsian: false } })).allowed,
+    false
   );
 });
 

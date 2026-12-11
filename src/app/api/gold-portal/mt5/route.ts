@@ -217,10 +217,14 @@ export async function POST(req: NextRequest) {
 
         // Feed freshness, measured on the terminal clock that produced the last candle.
         let candleAge: number | null = null;
+        let candleAgeSec: number | null = null;
         try {
           const fresh = await getMt5GoldCandlesFresh(cfg, "15m", 2);
           const last = fresh.candles[fresh.candles.length - 1];
           candleAge = candleAgeMinutes(last ? last.time : null, fresh.serverTimeMs);
+          if (last && fresh.serverTimeMs) {
+            candleAgeSec = Math.max(0, Math.round((fresh.serverTimeMs - last.time * 1000) / 1000));
+          }
         } catch {
           candleAge = null;
         }
@@ -267,6 +271,8 @@ export async function POST(req: NextRequest) {
             recentRejects: rejects.count,
             lastRejectMs: rejects.lastMs,
             candleAgeMin: candleAge,
+            feedSource: "MT5_BROKER",
+            quoteAgeSec: candleAgeSec,
             newsLocked,
             newsReason,
           },

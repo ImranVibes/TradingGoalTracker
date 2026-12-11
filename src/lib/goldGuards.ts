@@ -33,8 +33,10 @@ export const DEFAULT_GOLD_GUARDS: GoldExecutionGuards = {
   maxExposureUsd: 10000,
   maxOpenPositions: 1,
   maxRiskPerTradeUsd: 20,
+  // Single source of truth for session defaults: DEFAULT_GOLD_RISK in goldRisk.ts derives its
+  // session from this object, so the two guard files can never drift apart again.
   session: {
-    allowAsian: false,
+    allowAsian: true,
     allowLondon: true,
     allowNewYork: true,
     rolloverBufferMins: 5,
