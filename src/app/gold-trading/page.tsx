@@ -162,6 +162,8 @@ export default function GoldTradingPortalPage() {
   const [jumpDate, setJumpDate] = useState<string>("");
   const [focusTimestamp, setFocusTimestamp] = useState<number | null>(null);
   const [selectedTf, setSelectedTf] = useState<"1m" | "3m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d">("5m");
+  const selectedTfRef = useRef(selectedTf);
+  selectedTfRef.current = selectedTf;
   const [indicators, setIndicators] = useState<IndicatorSettings>(DEFAULT_INDICATOR_SETTINGS);
   const [showIndicatorsModal, setShowIndicatorsModal] = useState(false);
   const [showProvidersModal, setShowProvidersModal] = useState(false);
@@ -412,14 +414,22 @@ export default function GoldTradingPortalPage() {
       if (engineRes.ok) {
         const e = await engineRes.json();
         if (e.config) setConfig(e.config);
-        if (Array.isArray(e.candles) && e.candles.length > 0) {
+        if (Array.isArray(e.candles) && e.candles.length > 0 && activeTf === selectedTfRef.current) {
           setCandles(e.candles);
-          // Merge latest live candles into full historical chartCandles without losing scroll-back history
+          // Merge latest live candles into full historical chartCandles without mixing timeframes or prices
           setChartCandles((prev) => {
             if (prev.length === 0) return e.candles;
-            const prevLast = prev[prev.length - 1].time;
-            const incomingFirst = e.candles[0].time;
-            if (incomingFirst > prevLast + 86400 * 7) return prev; // don't overwrite if viewing an older jumped date
+            const prevLast = prev[prev.length - 1];
+            const incomingFirst = e.candles[0];
+            const incomingLast = e.candles[e.candles.length - 1];
+            if (incomingFirst.time > prevLast.time + 86400 * 7) return prev;
+            if (
+              prevLast.close > 0 &&
+              incomingLast.close > 0 &&
+              Math.abs(incomingLast.close - prevLast.close) / prevLast.close > 0.03
+            ) {
+              return prev;
+            }
             const map = new Map<number, GoldCandle>();
             for (const c of prev) map.set(c.time, c);
             for (const c of e.candles) map.set(c.time, c);

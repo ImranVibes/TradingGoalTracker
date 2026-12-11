@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState, useCallback } from "react";
+import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import {
   createChart,
   ColorType,
@@ -336,6 +336,8 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
     const volSeries = chart.addHistogramSeries({
       priceFormat: { type: "volume" },
       priceScaleId: "volume",
+      priceLineVisible: false,
+      lastValueVisible: false,
     });
     chart.priceScale("volume").applyOptions({
       scaleMargins: { top: 0.84, bottom: 0 },
@@ -468,27 +470,60 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
     };
   }, [mode, showSubPane, candles, indicators.rsi, indicators.macd, indicators.atr]);
 
+  // Sanitize, deduplicate by timestamp, and sort ascending so lightweight-charts never scatters bars
+  const cleanCandles = useMemo(() => {
+    if (!candles || candles.length === 0) return [];
+    const map = new Map<number, GoldCandle>();
+    for (const c of candles) {
+      if (
+        !c ||
+        !Number.isFinite(c.time) ||
+        c.time <= 0 ||
+        !Number.isFinite(c.open) ||
+        !Number.isFinite(c.high) ||
+        !Number.isFinite(c.low) ||
+        !Number.isFinite(c.close) ||
+        c.open <= 0 ||
+        c.high <= 0 ||
+        c.low <= 0 ||
+        c.close <= 0
+      ) {
+        continue;
+      }
+      const t = Math.floor(c.time);
+      map.set(t, {
+        time: t,
+        open: c.open,
+        high: Math.max(c.high, c.open, c.close),
+        low: Math.min(c.low, c.open, c.close),
+        close: c.close,
+        volume: Number.isFinite(c.volume) ? Math.max(0, c.volume) : 0,
+      });
+    }
+    return Array.from(map.values()).sort((a, b) => a.time - b.time);
+  }, [candles]);
+
   // Populate candles, indicators, price levels, and markers
   useEffect(() => {
-    if (mode !== "engine" || !candleSeriesRef.current || !chartRef.current || candles.length === 0) {
+    if (mode !== "engine" || !candleSeriesRef.current || !chartRef.current || cleanCandles.length === 0) {
       return;
     }
 
-    const firstTime = candles[0].time;
+    const firstTime = cleanCandles[0].time;
     const tfChanged = prevTfRef.current !== timeframe;
     const prepended =
       !tfChanged &&
       prevFirstTimeRef.current !== null &&
       firstTime < prevFirstTimeRef.current &&
-      candles.length > prevLenRef.current;
+      cleanCandles.length > prevLenRef.current;
     const isInitialOrReset = tfChanged || prevLenRef.current === 0;
-    const multiNewBars = !isInitialOrReset && !prepended && Math.abs(candles.length - prevLenRef.current) >= 2;
+    const multiNewBars = !isInitialOrReset && !prepended && Math.abs(cleanCandles.length - prevLenRef.current) >= 2;
 
     if (prepended) {
       const currentRange = chartRef.current.timeScale().getVisibleLogicalRange();
-      const addedBars = candles.length - prevLenRef.current;
+      const addedBars = cleanCandles.length - prevLenRef.current;
 
-      candleSeriesRef.current.setData(candles as any);
+      candleSeriesRef.current.setData(cleanCandles as any);
       if (currentRange) {
         chartRef.current.timeScale().setVisibleLogicalRange({
           from: currentRange.from + addedBars,
@@ -496,8 +531,8 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
         });
       }
     } else if (isInitialOrReset) {
-      candleSeriesRef.current.setData(candles as any);
-      const total = candles.length;
+      candleSeriesRef.current.setData(cleanCandles as any);
+      const total = cleanCandles.length;
       if (total > 160 && !focusTimestamp) {
         chartRef.current.timeScale().setVisibleLogicalRange({
           from: total - 160,
@@ -505,27 +540,19 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
         });
       }
     } else if (multiNewBars) {
-      const currentRange = chartRef.current.timeScale().getVisibleLogicalRange();
-      const addedBars = candles.length - prevLenRef.current;
-      candleSeriesRef.current.setData(candles as any);
-      if (currentRange && addedBars > 0) {
-        chartRef.current.timeScale().setVisibleLogicalRange({
-          from: currentRange.from + addedBars,
-          to: currentRange.to + addedBars,
-        });
-      }
+      candleSeriesRef.current.setData(cleanCandles as any);
     } else {
-      if (candles.length === prevLenRef.current + 1 && candles.length >= 2) {
-        candleSeriesRef.current.update(candles[candles.length - 2] as any);
+      if (cleanCandles.length === prevLenRef.current + 1 && cleanCandles.length >= 2) {
+        candleSeriesRef.current.update(cleanCandles[cleanCandles.length - 2] as any);
       }
-      const last = candles[candles.length - 1];
+      const last = cleanCandles[cleanCandles.length - 1];
       candleSeriesRef.current.update(last as any);
     }
 
     // Update overlay indicators
     volSeriesRef.current?.setData(
       indicators.volume.enabled
-        ? (candles.map((c) => ({
+        ? (cleanCandles.map((c: GoldCandle) => ({
             time: c.time,
             value: c.volume,
             color: c.close >= c.open ? "rgba(16,185,129,0.28)" : "rgba(239,68,68,0.28)",
@@ -533,14 +560,14 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
         : []
     );
 
-    ema9Ref.current?.setData(indicators.ema9.enabled ? (computeEmaLine(candles, indicators.ema9.period) as any) : []);
-    ema21Ref.current?.setData(indicators.ema21.enabled ? (computeEmaLine(candles, indicators.ema21.period) as any) : []);
-    ema50Ref.current?.setData(indicators.ema50.enabled ? (computeEmaLine(candles, indicators.ema50.period) as any) : []);
-    ema200Ref.current?.setData(indicators.ema200.enabled ? (computeEmaLine(candles, indicators.ema200.period) as any) : []);
-    vwapRef.current?.setData(indicators.vwap.enabled ? (computeVwapLine(candles) as any) : []);
+    ema9Ref.current?.setData(indicators.ema9.enabled ? (computeEmaLine(cleanCandles, indicators.ema9.period) as any) : []);
+    ema21Ref.current?.setData(indicators.ema21.enabled ? (computeEmaLine(cleanCandles, indicators.ema21.period) as any) : []);
+    ema50Ref.current?.setData(indicators.ema50.enabled ? (computeEmaLine(cleanCandles, indicators.ema50.period) as any) : []);
+    ema200Ref.current?.setData(indicators.ema200.enabled ? (computeEmaLine(cleanCandles, indicators.ema200.period) as any) : []);
+    vwapRef.current?.setData(indicators.vwap.enabled ? (computeVwapLine(cleanCandles) as any) : []);
 
     if (indicators.bollinger.enabled) {
-      const bb = computeBollingerSeries(candles, indicators.bollinger.period, indicators.bollinger.stdDev);
+      const bb = computeBollingerSeries(cleanCandles, indicators.bollinger.period, indicators.bollinger.stdDev);
       bbUpperRef.current?.setData(bb.upper as any);
       bbMidRef.current?.setData(bb.middle as any);
       bbLowerRef.current?.setData(bb.lower as any);
@@ -551,7 +578,7 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
     }
 
     prevFirstTimeRef.current = firstTime;
-    prevLenRef.current = candles.length;
+    prevLenRef.current = cleanCandles.length;
     prevTfRef.current = timeframe;
 
     // Clear & re-apply price lines (positions + liquidity/structure levels)
