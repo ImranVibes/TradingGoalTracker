@@ -55,6 +55,10 @@ interface GoldBottomDockProps {
     adx: number;
     spreadUsd: number | null;
   } | null;
+  styleStats?: {
+    scalp: { trades: number; wins: number; losses: number; winRate: number; netPnl: number };
+    intraday: { trades: number; wins: number; losses: number; winRate: number; netPnl: number };
+  } | null;
   signalHistory: GoldSignal[];
   onExecuteSignal: (sig: GoldSignal) => void;
   deals: CTraderDeal[];
@@ -113,6 +117,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
   activeSignals,
   readiness,
   tradeStatus,
+  styleStats,
   signalHistory,
   onExecuteSignal,
   deals,
@@ -830,7 +835,34 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
 
         {/* 3. TRADE HISTORY (Sortable & Filterable Table) */}
         {dockTab === "history" && (
-          connected ? (
+          <div className="space-y-3">
+            {styleStats && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-mono">
+                <div className="p-2.5 rounded-xl bg-sky-500/5 border border-sky-500/25 flex items-center justify-between">
+                  <div>
+                    <div className="text-[10px] text-sky-300 font-bold uppercase">Scalping Performance</div>
+                    <div className="text-slate-300">
+                      {styleStats.scalp.trades} Trades • {styleStats.scalp.wins}W/{styleStats.scalp.losses}L ({styleStats.scalp.winRate}%)
+                    </div>
+                  </div>
+                  <div className={`font-bold ${styleStats.scalp.netPnl >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                    {styleStats.scalp.netPnl >= 0 ? "+" : "-"}${Math.abs(styleStats.scalp.netPnl).toFixed(2)}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-xl bg-amber-500/5 border border-amber-500/25 flex items-center justify-between">
+                  <div>
+                    <div className="text-[10px] text-amber-300 font-bold uppercase">Intraday Performance</div>
+                    <div className="text-slate-300">
+                      {styleStats.intraday.trades} Trades • {styleStats.intraday.wins}W/{styleStats.intraday.losses}L ({styleStats.intraday.winRate}%)
+                    </div>
+                  </div>
+                  <div className={`font-bold ${styleStats.intraday.netPnl >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                    {styleStats.intraday.netPnl >= 0 ? "+" : "-"}${Math.abs(styleStats.intraday.netPnl).toFixed(2)}
+                  </div>
+                </div>
+              </div>
+            )}
+          {connected ? (
             deals.length === 0 ? (
               <div className="text-center py-10 text-xs text-slate-400">
                 No recent XAUUSD deals found on your cTrader account in the last 72 hours.
@@ -1253,6 +1285,8 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
               )}
             </div>
           )
+        }
+          </div>
         )}
 
         {/* 4. NEWS & MACRO */}

@@ -72,6 +72,7 @@ export default function GoldTelegramTab() {
     autoPinActiveSignal: false,
     milestoneAlertsEnabled: false,
     autoWrapCardEnabled: false,
+    tradingStyle: "INTRADAY",
   });
   const [accountGrowth, setAccountGrowth] = useState<any>({
     initialBalanceUsd: 1000,
@@ -298,17 +299,28 @@ export default function GoldTelegramTab() {
 
         {/* 2. SIGNAL PARAMETERS & VIRTUAL TRAILING STOP */}
         <div className="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-semibold text-slate-100">
               Signal Rules & Virtual Trailing Stop (Independent of Account)
             </span>
-            <button
-              disabled={busy !== null}
-              onClick={() => callAction("save_config", { config })}
-              className="px-2.5 py-1 rounded-md bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-[11px]"
-            >
-              Save All Rules
-            </button>
+            <div className="flex items-center gap-2">
+              <select
+                value={config.tradingStyle || "INTRADAY"}
+                onChange={(e) => setConfig({ ...config, tradingStyle: e.target.value })}
+                className="px-2 py-1 rounded-md bg-slate-950 border border-slate-700 text-amber-300 text-[11px] font-semibold"
+              >
+                <option value="INTRADAY">Style: Intraday</option>
+                <option value="SCALPING">Style: Scalping</option>
+                <option value="BOTH">Style: Both</option>
+              </select>
+              <button
+                disabled={busy !== null}
+                onClick={() => callAction("save_config", { config })}
+                className="px-2.5 py-1 rounded-md bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-[11px]"
+              >
+                Save All Rules
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">

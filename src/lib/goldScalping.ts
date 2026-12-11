@@ -1,0 +1,406 @@
+import type { GoldCandle } from "./ctrader";
+import type { GoldStrategyId, GoldTimeframe } from "./goldConstants";
+
+export type TradingStyleMode = "INTRADAY" | "SCALPING" | "BOTH";
+
+export interface ScalpSettingsConfig {
+  timeframes: GoldTimeframe[];
+  riskPct: number;
+  maxSlUsd: number;
+  tp1Pips: number;
+  tp2Pips: number;
+  tp3Pips: number;
+  maxSpreadUsd: number;
+  commissionPer001Lot: number;
+  beExtraProfitUsd: number;
+  maxPositions: number;
+  cooldownMinutes: number;
+}
+
+export const DEFAULT_SCALP_SETTINGS: ScalpSettingsConfig = {
+  timeframes: ["1m", "3m", "5m"],
+  riskPct: 2.0,
+  maxSlUsd: 3.5,
+  tp1Pips: 15, // $1.50 per 0.01 lot
+  tp2Pips: 25, // $2.50 per 0.01 lot
+  tp3Pips: 45, // $4.50 per 0.01 lot
+  maxSpreadUsd: 0.45,
+  commissionPer001Lot: 0.2, // $0.20 round-trip per 0.01 lot on Exness
+  beExtraProfitUsd: 0.15, // +$0.15 net profit AFTER covering spread + commission
+  maxPositions: 2,
+  cooldownMinutes: 3,
+};
+
+export const SCALP_STRATEGY_IDS: GoldStrategyId[] = [
+  "SCALP_COMPRESSION_BREAKOUT",
+  "SCALP_BB_RSI_SNAPBACK",
+  "SCALP_MTF_EMA_PULLBACK",
+  "SCALP_SESSION_ORB",
+  "SCALP_VWAP_SNAP",
+];
+
+/**
+ * Compute fee-aware breakeven+ price and minimum fee-cleared TP1 distance.
+ * Ensures every "breakeven" exit nets at least `beExtraProfitUsd` AFTER commission & spread.
+ */
+export function computeFeeAwareScalpLevels(params: {
+  side: "BUY" | "SELL";
+  entryPrice: number;
+  lots: number;
+  spreadUsd: number | null;
+  commissionPer001Lot: number;
+  beExtraProfitUsd: number;
+  pipSize?: number;
+}): {
+  roundTripCostUsd: number;
+  costInPrice: number;
+  netPositiveBePrice: number;
+  minTp1Price: number;
+} {
+  const lots = Math.max(0.01, params.lots || 0.01);
+  const spread = Math.max(0.05, params.spreadUsd ?? 0.25);
+  const pipSize = Math.max(0.001, params.pipSize ?? 0.1);
+  // 1.00 lot XAUUSD = 100 oz -> $1 price move = $100 * lots
+  const usdPerDollarMove = 100 * lots;
+  const commissionUsd = Math.max(0, params.commissionPer001Lot) * (lots / 0.01);
+  const spreadCostUsd = spread * usdPerDollarMove;
+  const roundTripCostUsd = Number((commissionUsd + spreadCostUsd).toFixed(2));
+  const totalNeededUsd = roundTripCostUsd + Math.max(0.05, params.beExtraProfitUsd);
+  const beOffsetPrice = totalNeededUsd / usdPerDollarMove;
+  const dir = params.side === "BUY" ? 1 : -1;
+
+  const netPositiveBePrice = Number((params.entryPrice + dir * beOffsetPrice).toFixed(2));
+  const minTp1Dist = Math.max(10 * pipSize, beOffsetPrice + 8 * pipSize);
+  const minTp1Price = Number((params.entryPrice + dir * minTp1Dist).toFixed(2));
+
+  return {
+    roundTripCostUsd,
+    costInPrice: Number((roundTripCostUsd / usdPerDollarMove).toFixed(3)),
+    netPositiveBePrice,
+    minTp1Price,
+  };
+}
+
+/**
+ * Smart Max-SL Cap relative to account equity so small ($20-$50) accounts
+ * never suffer catastrophic $10-$20 single-trade losses.
+ */
+export function computeSmartMaxSlDist(params: {
+  equityUsd: number;
+  lots: number;
+  configuredMaxSlUsd: number;
+  spreadUsd: number | null;
+  isScalp: boolean;
+}): number {
+  const lots = Math.max(0.01, params.lots || 0.01);
+  const usdPerDollar = 100 * lots;
+  const eq = Math.max(5, params.equityUsd || 50);
+  // For <= $100 accounts, cap single-trade SL to 12% of equity or configured maxSlUsd (whichever is tighter, min $1.50)
+  const equityCapUsd = eq <= 100 ? Math.max(1.5, Math.min(params.configuredMaxSlUsd, eq * 0.12)) : params.configuredMaxSlUsd;
+  const maxDistFromUsd = equityCapUsd / usdPerDollar;
+  const minSafeDist = Math.max(params.isScalp ? 1.2 : 1.5, (params.spreadUsd ?? 0.25) * 2.5);
+  return Number(Math.max(minSafeDist, maxDistFromUsd).toFixed(2));
+}
+
+/**
+ * Detect 5 PM EST daily rollover spread blowout window (21:50 - 22:15 UTC).
+ */
+export function isDailyRolloverWindow(now = new Date()): boolean {
+  const mins = now.getUTCHours() * 60 + now.getUTCMinutes();
+  return mins >= 21 * 60 + 50 && mins <= 22 * 60 + 15;
+}
+
+/**
+ * Auto-detect actual commission per 0.01 lot from recent closed broker trades when available.
+ */
+export function detectBrokerCommissionPer001Lot(
+  trades: Array<{ lots?: number; fee?: number; commission?: number }>,
+  fallback = 0.2
+): number {
+  const samples = (trades || [])
+    .slice(0, 12)
+    .map((t) => {
+      const lots = Math.max(0, Number(t.lots || 0));
+      const fee = Math.abs(Number(t.commission ?? t.fee ?? 0));
+      if (lots <= 0 || fee <= 0) return null;
+      return (fee / lots) * 0.01;
+    })
+    .filter((v): v is number => v !== null && Number.isFinite(v) && v >= 0.02 && v <= 1.5);
+  if (samples.length === 0) return fallback;
+  const avg = samples.reduce((s, v) => s + v, 0) / samples.length;
+  return Number(avg.toFixed(2));
+}
+
+function calcEma(values: number[], period: number): number[] {
+  if (values.length === 0) return [];
+  const k = 2 / (period + 1);
+  const out = [values[0]];
+  for (let i = 1; i < values.length; i++) {
+    out.push(values[i] * k + out[i - 1] * (1 - k));
+  }
+  return out;
+}
+
+function calcRsi(closes: number[], period: number): number {
+  if (closes.length <= period) return 50;
+  let gains = 0;
+  let losses = 0;
+  for (let i = closes.length - period; i < closes.length; i++) {
+    const diff = closes[i] - closes[i - 1];
+    if (diff >= 0) gains += diff;
+    else losses += Math.abs(diff);
+  }
+  if (losses === 0) return 100;
+  const rs = gains / losses;
+  return 100 - 100 / (1 + rs);
+}
+
+function calcBollinger(closes: number[], period = 20, stdMult = 2.0) {
+  const slice = closes.slice(-period);
+  if (slice.length < period) return null;
+  const mean = slice.reduce((s, v) => s + v, 0) / period;
+  const variance = slice.reduce((s, v) => s + (v - mean) ** 2, 0) / period;
+  const std = Math.sqrt(variance);
+  return {
+    mid: mean,
+    upper: mean + stdMult * std,
+    lower: mean - stdMult * std,
+    widthPct: mean > 0 ? ((2 * stdMult * std) / mean) * 100 : 0,
+  };
+}
+
+export interface ScalpCandidate {
+  strategyId: GoldStrategyId;
+  strategyLabel: string;
+  side: "BUY" | "SELL";
+  confidence: number;
+  slDist: number;
+  tp1Dist: number;
+  tp2Dist: number;
+  tp3Dist: number;
+  reason: string;
+}
+
+/**
+ * Evaluate the 5 dedicated Gold Scalping setups on 1m / 3m / 5m candles.
+ */
+export function evaluateScalpingStrategies(params: {
+  candles: GoldCandle[];
+  m5Candles?: GoldCandle[];
+  atr: number;
+  adx: number;
+  vwap: number;
+  session: "ASIAN" | "LONDON" | "NEW_YORK" | "NY_OVERLAP";
+  scalpSettings: ScalpSettingsConfig;
+  equityUsd: number;
+  spreadUsd: number | null;
+  now?: Date;
+}): ScalpCandidate[] {
+  const { candles, m5Candles, atr, adx, vwap, session, scalpSettings, equityUsd, spreadUsd } = params;
+  const now = params.now || new Date();
+  if (candles.length < 55 || atr <= 0) return [];
+  if (isDailyRolloverWindow(now)) return [];
+  if (spreadUsd !== null && spreadUsd > scalpSettings.maxSpreadUsd) return [];
+
+  const last = candles[candles.length - 1];
+  const prev = candles[candles.length - 2];
+  const closes = candles.map((c) => c.close);
+  const ema9 = calcEma(closes, 9);
+  const ema20 = calcEma(closes, 20);
+  const ema50 = calcEma(closes, 50);
+  const e9 = ema9[ema9.length - 1];
+  const e20 = ema20[ema20.length - 1];
+  const e50 = ema50[ema50.length - 1];
+  const rsi7 = calcRsi(closes, 7);
+  const rsi14 = calcRsi(closes, 14);
+  const bb = calcBollinger(closes, 20, 2.0);
+
+  const avgVol =
+    candles.slice(-21, -1).reduce((s, c) => s + Math.max(1, c.volume || 1), 0) / 20;
+  const volRatio = Math.max(1, last.volume || 1) / Math.max(1, avgVol);
+  const recentRanges = candles.slice(-11, -1).map((c) => c.high - c.low);
+  const avgRange = recentRanges.reduce((s, r) => s + r, 0) / Math.max(1, recentRanges.length);
+
+  const maxSlDist = computeSmartMaxSlDist({
+    equityUsd,
+    lots: 0.01,
+    configuredMaxSlUsd: scalpSettings.maxSlUsd,
+    spreadUsd,
+    isScalp: true,
+  });
+
+  const tp1Dist = Math.max(1.0, scalpSettings.tp1Pips * 0.1);
+  const tp2Dist = Math.max(tp1Dist + 0.8, scalpSettings.tp2Pips * 0.1);
+  const tp3Dist = Math.max(tp2Dist + 1.0, scalpSettings.tp3Pips * 0.1);
+
+  const out: ScalpCandidate[] = [];
+
+  // 1. Tight Compression Range Breakout (narrow BB + low recent ATR + volume spike)
+  if (
+    bb &&
+    (session === "LONDON" || session === "NEW_YORK" || session === "NY_OVERLAP") &&
+    bb.widthPct < 0.22 &&
+    volRatio >= 1.45
+  ) {
+    const box = candles.slice(-11, -1);
+    const boxHigh = Math.max(...box.map((c) => c.high));
+    const boxLow = Math.min(...box.map((c) => c.low));
+    if (last.close > boxHigh && last.close > last.open) {
+      out.push({
+        strategyId: "SCALP_COMPRESSION_BREAKOUT",
+        strategyLabel: "Compression Range Breakout",
+        side: "BUY",
+        confidence: 80,
+        slDist: Math.min(maxSlDist, Math.max(1.4, last.close - boxLow + 0.4)),
+        tp1Dist: Math.max(2.0, tp1Dist),
+        tp2Dist: Math.max(3.0, tp2Dist),
+        tp3Dist: Math.max(5.0, tp3Dist),
+        reason: `Tight BB squeeze (${bb.widthPct.toFixed(2)}%) broke high $${boxHigh.toFixed(2)} on ${volRatio.toFixed(1)}x vol`,
+      });
+    } else if (last.close < boxLow && last.close < last.open) {
+      out.push({
+        strategyId: "SCALP_COMPRESSION_BREAKOUT",
+        strategyLabel: "Compression Range Breakout",
+        side: "SELL",
+        confidence: 80,
+        slDist: Math.min(maxSlDist, Math.max(1.4, boxHigh - last.close + 0.4)),
+        tp1Dist: Math.max(2.0, tp1Dist),
+        tp2Dist: Math.max(3.0, tp2Dist),
+        tp3Dist: Math.max(5.0, tp3Dist),
+        reason: `Tight BB squeeze (${bb.widthPct.toFixed(2)}%) broke low $${boxLow.toFixed(2)} on ${volRatio.toFixed(1)}x vol`,
+      });
+    }
+  }
+
+  // 2. Session-Filtered BB + Extreme RSI Snapback (ADX < 25 safety filter)
+  if (bb && adx < 25 && (session === "ASIAN" || session === "NEW_YORK")) {
+    if (last.low <= bb.lower && (rsi7 <= 22 || rsi14 <= 30) && last.close > last.open) {
+      out.push({
+        strategyId: "SCALP_BB_RSI_SNAPBACK",
+        strategyLabel: "BB + RSI Snapback Scalp",
+        side: "BUY",
+        confidence: 78,
+        slDist: Math.min(maxSlDist, Math.max(1.4, atr * 1.2)),
+        tp1Dist: Math.max(1.5, Math.min(2.5, Math.abs(bb.mid - last.close))),
+        tp2Dist,
+        tp3Dist,
+        reason: `Lower BB pierce + RSI(7)=${rsi7.toFixed(0)} in range (ADX ${adx.toFixed(1)} < 25)`,
+      });
+    } else if (last.high >= bb.upper && (rsi7 >= 78 || rsi14 >= 70) && last.close < last.open) {
+      out.push({
+        strategyId: "SCALP_BB_RSI_SNAPBACK",
+        strategyLabel: "BB + RSI Snapback Scalp",
+        side: "SELL",
+        confidence: 78,
+        slDist: Math.min(maxSlDist, Math.max(1.4, atr * 1.2)),
+        tp1Dist: Math.max(1.5, Math.min(2.5, Math.abs(last.close - bb.mid))),
+        tp2Dist,
+        tp3Dist,
+        reason: `Upper BB pierce + RSI(7)=${rsi7.toFixed(0)} in range (ADX ${adx.toFixed(1)} < 25)`,
+      });
+    }
+  }
+
+  // 3. MTF 5m Trend + 1m/3m 20/50 EMA & 9 EMA Pullback (healthy ATR middle band)
+  const atrHealthy = atr >= Math.max(0.6, avgRange * 0.7) && atr <= Math.max(2.5, avgRange * 1.8);
+  const m5Closes = (m5Candles && m5Candles.length >= 50 ? m5Candles : candles).map((c) => c.close);
+  const m5Ema20 = calcEma(m5Closes, 20);
+  const m5Ema50 = calcEma(m5Closes, 50);
+  const m5Bull = m5Ema20[m5Ema20.length - 1] > m5Ema50[m5Ema50.length - 1];
+  const m5Bear = m5Ema20[m5Ema20.length - 1] < m5Ema50[m5Ema50.length - 1];
+
+  if (atrHealthy) {
+    if (m5Bull && e20 > e50 && last.low <= e9 + 0.35 && last.close > e9 && last.close > last.open) {
+      out.push({
+        strategyId: "SCALP_MTF_EMA_PULLBACK",
+        strategyLabel: "5m Trend + 9 EMA Scalp",
+        side: "BUY",
+        confidence: 79,
+        slDist: Math.min(maxSlDist, Math.max(1.4, atr * 1.3)),
+        tp1Dist,
+        tp2Dist,
+        tp3Dist,
+        reason: `5m EMA20>50 uptrend + 9 EMA dip bounce ($${e9.toFixed(2)})`,
+      });
+    } else if (m5Bear && e20 < e50 && last.high >= e9 - 0.35 && last.close < e9 && last.close < last.open) {
+      out.push({
+        strategyId: "SCALP_MTF_EMA_PULLBACK",
+        strategyLabel: "5m Trend + 9 EMA Scalp",
+        side: "SELL",
+        confidence: 79,
+        slDist: Math.min(maxSlDist, Math.max(1.4, atr * 1.3)),
+        tp1Dist,
+        tp2Dist,
+        tp3Dist,
+        reason: `5m EMA20<50 downtrend + 9 EMA rejection ($${e9.toFixed(2)})`,
+      });
+    }
+  }
+
+  // 4. London / NY Open Momentum Range Breakout
+  const utcHr = now.getUTCHours();
+  const isOpenWindow = (utcHr >= 7 && utcHr <= 9) || (utcHr >= 12 && utcHr <= 15);
+  if (isOpenWindow && volRatio >= 1.3) {
+    const prev6 = candles.slice(-7, -1);
+    const hi6 = Math.max(...prev6.map((c) => c.high));
+    const lo6 = Math.min(...prev6.map((c) => c.low));
+    if (last.close > hi6 && prev.close <= hi6) {
+      out.push({
+        strategyId: "SCALP_SESSION_ORB",
+        strategyLabel: "London/NY Open Scalp",
+        side: "BUY",
+        confidence: 77,
+        slDist: Math.min(maxSlDist, Math.max(1.5, atr * 1.35)),
+        tp1Dist: Math.max(1.8, tp1Dist),
+        tp2Dist,
+        tp3Dist,
+        reason: `${session} open breakout above $${hi6.toFixed(2)} (${volRatio.toFixed(1)}x vol)`,
+      });
+    } else if (last.close < lo6 && prev.close >= lo6) {
+      out.push({
+        strategyId: "SCALP_SESSION_ORB",
+        strategyLabel: "London/NY Open Scalp",
+        side: "SELL",
+        confidence: 77,
+        slDist: Math.min(maxSlDist, Math.max(1.5, atr * 1.35)),
+        tp1Dist: Math.max(1.8, tp1Dist),
+        tp2Dist,
+        tp3Dist,
+        reason: `${session} open breakdown below $${lo6.toFixed(2)} (${volRatio.toFixed(1)}x vol)`,
+      });
+    }
+  }
+
+  // 5. VWAP + 9 EMA Micro-Snap
+  if (vwap > 0) {
+    const bullWick = last.low <= vwap + 0.4 && last.close > vwap && last.close > e9 && last.close > last.open;
+    const bearWick = last.high >= vwap - 0.4 && last.close < vwap && last.close < e9 && last.close < last.open;
+    if (bullWick) {
+      out.push({
+        strategyId: "SCALP_VWAP_SNAP",
+        strategyLabel: "VWAP + 9 EMA Snap",
+        side: "BUY",
+        confidence: 76,
+        slDist: Math.min(maxSlDist, Math.max(1.3, atr * 1.25)),
+        tp1Dist,
+        tp2Dist,
+        tp3Dist,
+        reason: `VWAP ($${vwap.toFixed(2)}) & 9 EMA bullish reclaim`,
+      });
+    } else if (bearWick) {
+      out.push({
+        strategyId: "SCALP_VWAP_SNAP",
+        strategyLabel: "VWAP + 9 EMA Snap",
+        side: "SELL",
+        confidence: 76,
+        slDist: Math.min(maxSlDist, Math.max(1.3, atr * 1.25)),
+        tp1Dist,
+        tp2Dist,
+        tp3Dist,
+        reason: `VWAP ($${vwap.toFixed(2)}) & 9 EMA bearish rejection`,
+      });
+    }
+  }
+
+  return out;
+}

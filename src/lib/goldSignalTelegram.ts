@@ -77,6 +77,7 @@ export interface GoldTelegramSignalConfig {
   autoPinActiveSignal: boolean;
   milestoneAlertsEnabled: boolean;
   autoWrapCardEnabled: boolean;
+  tradingStyle: "INTRADAY" | "SCALPING" | "BOTH";
 }
 
 export const DEFAULT_GOLD_TG_SIGNAL_CONFIG: GoldTelegramSignalConfig = {
@@ -125,6 +126,7 @@ export const DEFAULT_GOLD_TG_SIGNAL_CONFIG: GoldTelegramSignalConfig = {
   autoPinActiveSignal: false,
   milestoneAlertsEnabled: false,
   autoWrapCardEnabled: false,
+  tradingStyle: "INTRADAY",
 };
 
 export type TelegramSignalStatus =

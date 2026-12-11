@@ -1,4 +1,9 @@
 import { getSettingValue, setSettingValue } from "./db";
+import {
+  DEFAULT_SCALP_SETTINGS,
+  type ScalpSettingsConfig,
+  type TradingStyleMode,
+} from "./goldScalping";
 import type { GoldCandle } from "./ctrader";
 import type { GoldStrategyId, GoldTimeframe } from "./goldConstants";
 import {
@@ -77,6 +82,11 @@ export interface GoldPortalConfig {
   allowNySession: boolean;
   skipDeadChop?: boolean;
   strategySetVersion?: number;
+  tradingStyle?: TradingStyleMode;
+  autoSessionSwitch?: boolean;
+  relaxHtfOnCleanStructure?: boolean;
+  intradayMaxSlUsd?: number;
+  scalpSettings?: ScalpSettingsConfig;
 }
 
 export interface GoldSignal {
@@ -104,6 +114,7 @@ export interface GoldSignal {
   timestamp: number;
   status: "ACTIVE" | "EXECUTED" | "BLOCKED_RISK" | "CONFLICT_FILTERED" | "MONITOR_ONLY";
   blockReason?: string;
+  style?: "INTRADAY" | "SCALPING";
 }
 
 export interface GoldAuditEntry {
@@ -255,6 +266,11 @@ export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
   oppositeFlowEarlyExitEnabled: true,
   progressiveTrailingEnabled: true,
   strategySetVersion: STRATEGY_SET_VERSION,
+  tradingStyle: "INTRADAY",
+  autoSessionSwitch: false,
+  relaxHtfOnCleanStructure: true,
+  intradayMaxSlUsd: 5.0,
+  scalpSettings: DEFAULT_SCALP_SETTINGS,
 };
 
 // One-time config migration. v4 replaces the untested default list with the strategies that
@@ -263,7 +279,14 @@ export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
 // hand is left alone.
 export async function getGoldPortalConfig(): Promise<GoldPortalConfig> {
   const saved = await getSettingValue<Partial<GoldPortalConfig>>(GOLD_CONFIG_KEY);
-  const merged: GoldPortalConfig = { ...DEFAULT_GOLD_CONFIG, ...(saved || {}) };
+  const merged: GoldPortalConfig = {
+    ...DEFAULT_GOLD_CONFIG,
+    ...(saved || {}),
+    scalpSettings: {
+      ...DEFAULT_SCALP_SETTINGS,
+      ...(saved?.scalpSettings || {}),
+    },
+  };
   const savedVersion = saved?.strategySetVersion ?? 1;
   const looksLikeLegacyDefault =
     savedVersion === 1 &&

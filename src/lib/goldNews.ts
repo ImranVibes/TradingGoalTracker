@@ -13,10 +13,10 @@ export interface GoldNewsRestrictions {
 
 export const DEFAULT_NEWS_RESTRICTIONS: GoldNewsRestrictions = {
   enabled: true,
-  veryHighMins: 45,
+  veryHighMins: 30,
   highMins: 30,
-  mediumMins: 15,
-  lowMins: 5,
+  mediumMins: 10,
+  lowMins: 0,
   blockUsdOnly: false,
 };
 

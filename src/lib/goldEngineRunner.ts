@@ -68,6 +68,16 @@ import {
 import { fetchGoldFeed, getLastGoldFeedMeta } from "@/lib/goldFeed";
 import { reconcileBrokerPositions } from "@/lib/goldReconcile";
 import { evaluateGoldGuards, currentSessionBucket, DEFAULT_GOLD_GUARDS } from "@/lib/goldGuards";
+import type { GoldSignal } from "@/lib/goldEngine";
+import {
+  computeFeeAwareScalpLevels,
+  computeSmartMaxSlDist,
+  DEFAULT_SCALP_SETTINGS,
+  detectBrokerCommissionPer001Lot,
+  evaluateScalpingStrategies,
+  SCALP_STRATEGY_IDS,
+  type TradingStyleMode,
+} from "@/lib/goldScalping";
 import {
   acquireGoldLock,
   appendGoldAudit,
@@ -395,12 +405,16 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         ? config.enabledTimeframes
         : [timeframe];
     const extraTfs = enabledTfs.filter((tf) => tf !== timeframe);
-    let combinedSignals = analysis.signals.map((s) => ({ ...s, id: `${s.id}_${timeframe}` }));
+    let combinedSignals: GoldSignal[] = analysis.signals.map((s) => ({
+      ...s,
+      id: `${s.id}_${timeframe}`,
+      style: "INTRADAY",
+    }));
     if (extraTfs.length > 0) {
       const extraResults = await Promise.all(
         extraTfs.map(async (etf) => {
           try {
-            const ec = (await fetchGoldFeed(etf, 240)).candles;
+            const ec = (await fetchGoldFeed(etf, 240, false)).candles;
             if (ec.length < 55) return [];
             const ea = analyzeGoldSignals({
               candles: ec,
@@ -413,7 +427,11 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
               equity,
               currentPrice: livePrice,
             });
-            return ea.signals.map((s) => ({ ...s, id: `${s.id}_${etf}` }));
+            return ea.signals.map((s) => ({
+              ...s,
+              id: `${s.id}_${etf}`,
+              style: "INTRADAY" as "INTRADAY" | "SCALPING",
+            }));
           } catch (err) {
             logBrokerFailure(`Extra-timeframe analysis (${etf})`, err);
             return [];
@@ -422,6 +440,123 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       );
       for (const arr of extraResults) combinedSignals.push(...arr);
       combinedSignals.sort((a, b) => b.confidence - a.confidence);
+    }
+
+    // Resolve Trading Style (INTRADAY | SCALPING | BOTH) with optional Auto Session Switch
+    const scalpCfg = { ...DEFAULT_SCALP_SETTINGS, ...(config.scalpSettings || {}) };
+    const effectiveStyle: TradingStyleMode = config.autoSessionSwitch
+      ? analysis.overview.session === "ASIAN" || analysis.overview.adx < 18
+        ? "SCALPING"
+        : config.tradingStyle === "SCALPING"
+          ? "SCALPING"
+          : "BOTH"
+      : config.tradingStyle || "INTRADAY";
+
+    // Auto-detect broker commission per 0.01 lot from recent closed broker trades
+    const detectedCommission = scalpCfg.commissionPer001Lot;
+    const liveSpread = activeBrokerSnap?.spot?.spread ?? null;
+
+    // Apply Smart Max-SL Cap to Intraday signals on small accounts (<= $100 equity)
+    if (equity <= 100 && (config.intradayMaxSlUsd ?? 5) > 0) {
+      combinedSignals = combinedSignals.map((sig) => {
+        if (sig.status !== "ACTIVE") return sig;
+        const capDist = computeSmartMaxSlDist({
+          equityUsd: equity,
+          lots: sig.suggestedLots,
+          configuredMaxSlUsd: config.intradayMaxSlUsd ?? 5,
+          spreadUsd: liveSpread,
+          isScalp: false,
+        });
+        if (sig.slDistance <= capDist) return sig;
+        const dir = sig.side === "BUY" ? 1 : -1;
+        const newSl = Number((sig.entryPrice - dir * capDist).toFixed(2));
+        return {
+          ...sig,
+          stopLoss: newSl,
+          slDistance: capDist,
+          estimatedRiskUsd: Number((capDist * 100 * sig.suggestedLots).toFixed(2)),
+        };
+      });
+    }
+
+    // Evaluate Dedicated Gold Scalping Strategies when SCALPING or BOTH is active
+    if (effectiveStyle === "SCALPING" || effectiveStyle === "BOTH") {
+      const m5ForTrend = timeframe === "5m" ? candles : (await fetchGoldFeed("5m", 100, false)).candles;
+      const scalpSignals: typeof combinedSignals = [];
+      for (const stf of scalpCfg.timeframes) {
+        try {
+          const sc = stf === timeframe ? candles : (await fetchGoldFeed(stf, 120, false)).candles;
+          if (sc.length < 55) continue;
+          const candidates = evaluateScalpingStrategies({
+            candles: sc,
+            m5Candles: m5ForTrend,
+            atr: analysis.overview.atr,
+            adx: analysis.overview.adx,
+            vwap: analysis.overview.vwap,
+            session: analysis.overview.session === "NY_OVERLAP" ? "NY_OVERLAP" : analysis.overview.session === "LONDON" ? "LONDON" : analysis.overview.session === "NEW_YORK" ? "NEW_YORK" : "ASIAN",
+            scalpSettings: scalpCfg,
+            equityUsd: equity,
+            spreadUsd: liveSpread,
+          });
+          for (const cand of candidates) {
+            const lots = 0.01;
+            const feeLevels = computeFeeAwareScalpLevels({
+              side: cand.side,
+              entryPrice: livePrice,
+              lots,
+              spreadUsd: liveSpread,
+              commissionPer001Lot: detectedCommission,
+              beExtraProfitUsd: scalpCfg.beExtraProfitUsd,
+            });
+            const dir = cand.side === "BUY" ? 1 : -1;
+            const tp1Raw = Number((livePrice + dir * cand.tp1Dist).toFixed(2));
+            const tp1 =
+              cand.side === "BUY"
+                ? Math.max(tp1Raw, feeLevels.minTp1Price)
+                : Math.min(tp1Raw, feeLevels.minTp1Price);
+            const tp2 = Number((livePrice + dir * Math.max(cand.tp2Dist, Math.abs(tp1 - livePrice) + 0.8)).toFixed(2));
+            const tp3 = Number((livePrice + dir * Math.max(cand.tp3Dist, Math.abs(tp2 - livePrice) + 1.0)).toFixed(2));
+            const sl = Number((livePrice - dir * cand.slDist).toFixed(2));
+            scalpSignals.push({
+              id: `${cand.strategyId}_${stf}_${Date.now()}`,
+              strategy: cand.strategyId,
+              strategyLabel: `${cand.strategyLabel} (Scalp)`,
+              side: cand.side,
+              timeframe: stf,
+              confidence: cand.confidence,
+              confirmation: "CONFIRMED",
+              entryPrice: Number(livePrice.toFixed(2)),
+              stopLoss: sl,
+              takeProfit: tp2,
+              tp1,
+              tp2,
+              tp3,
+              slDistance: Number(cand.slDist.toFixed(2)),
+              tpDistance: Number(Math.abs(tp2 - livePrice).toFixed(2)),
+              rrRatio: Number((Math.abs(tp2 - livePrice) / Math.max(0.5, cand.slDist)).toFixed(2)),
+              suggestedLots: lots,
+              estimatedRiskUsd: Number((cand.slDist * 100 * lots).toFixed(2)),
+              marketDirection: analysis.overview.h1,
+              marketCondition: analysis.overview.condition,
+              reason: `${cand.reason} (Fee-cleared BE+: $${feeLevels.netPositiveBePrice})`,
+              timestamp: Date.now(),
+              status: "ACTIVE",
+              style: "SCALPING",
+            });
+          }
+        } catch {}
+      }
+      if (effectiveStyle === "SCALPING") {
+        // Keep MONITOR_ONLY pulse if no scalp fired, otherwise use scalpSignals
+        combinedSignals =
+          scalpSignals.length > 0
+            ? scalpSignals
+            : combinedSignals.filter((s) => s.status === "MONITOR_ONLY");
+      } else {
+        combinedSignals = [...scalpSignals, ...combinedSignals].sort(
+          (a, b) => b.confidence - a.confidence
+        );
+      }
     }
 
     const newsLockout = evaluateNewsLockout(cal.events, newsRestrictions);
@@ -1862,6 +1997,34 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         };
       })(),
       signalHistory: [...state.signals].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0)),
+      effectiveStyle,
+      detectedCommission: detectBrokerCommissionPer001Lot(
+        isExnessLive ? exnessTrades : isMt5Live ? mt5Trades : [],
+        scalpCfg.commissionPer001Lot
+      ),
+      styleStats: (() => {
+        const closed = isSpotBrokerLive
+          ? (state.liveStrategyTrades || []).map((t) => ({ strategy: t.strategy || "", netPnl: t.netPnl }))
+          : (localDemo.closedTrades || []).map((t) => ({ strategy: t.strategy || "", netPnl: t.netPnl }));
+        const isScalpTrade = (name: string) =>
+          /scalp/i.test(name) || SCALP_STRATEGY_IDS.some((id) => name.includes(id));
+        const calc = (arr: typeof closed) => {
+          const wins = arr.filter((t) => t.netPnl > 0).length;
+          const losses = arr.filter((t) => t.netPnl < 0).length;
+          const netPnl = Number(arr.reduce((s, t) => s + t.netPnl, 0).toFixed(2));
+          return {
+            trades: arr.length,
+            wins,
+            losses,
+            winRate: arr.length > 0 ? Number(((wins / arr.length) * 100).toFixed(1)) : 0,
+            netPnl,
+          };
+        };
+        return {
+          scalp: calc(closed.filter((t) => isScalpTrade(t.strategy))),
+          intraday: calc(closed.filter((t) => !isScalpTrade(t.strategy))),
+        };
+      })(),
       auditLog: state.auditLog,
       autoActionMsg,
       workerStatus: getGoldBackgroundWorkerStatus(),

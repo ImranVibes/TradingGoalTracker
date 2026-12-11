@@ -93,6 +93,7 @@ export default function GoldTradingPortalPage() {
   const [activeSignals, setActiveSignals] = useState<GoldSignal[]>([]);
   const [readiness, setReadiness] = useState<any>(null);
   const [tradeStatus, setTradeStatus] = useState<any>(null);
+  const [styleStats, setStyleStats] = useState<any>(null);
   const [signalHistory, setSignalHistory] = useState<GoldSignal[]>([]);
   const [auditLog, setAuditLog] = useState<GoldAuditEntry[]>([]);
 
@@ -468,6 +469,7 @@ export default function GoldTradingPortalPage() {
         if (e.activeSignals) setActiveSignals(e.activeSignals);
         if (e.readiness !== undefined) setReadiness(e.readiness);
         if (e.tradeStatus !== undefined) setTradeStatus(e.tradeStatus);
+        if (e.styleStats !== undefined) setStyleStats(e.styleStats);
         if (e.signalHistory) setSignalHistory(e.signalHistory);
         if (e.auditLog) setAuditLog(e.auditLog);
         if (e.autoActionMsg) {
@@ -2115,6 +2117,7 @@ export default function GoldTradingPortalPage() {
             activeSignals={activeSignals}
             readiness={readiness}
             tradeStatus={tradeStatus}
+            styleStats={styleStats}
             signalHistory={signalHistory}
             onExecuteSignal={(sig) => executeOrder(sig.side, sig.suggestedLots, sig.slDistance, sig.tpDistance, `Sig:${sig.strategyLabel}`)}
             deals={deals}
@@ -2622,6 +2625,137 @@ export default function GoldTradingPortalPage() {
           ) : (
             config && (
               <div className="p-4 space-y-4">
+                {/* Trading Style Mode Switcher (Intraday | Scalping | Both) */}
+                <div className="p-3 rounded-xl bg-slate-900/80 border border-amber-500/25 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold uppercase tracking-wide text-amber-300">
+                      Trading Style Mode
+                    </span>
+                    <span className="text-[10px] font-mono text-slate-400">
+                      {config.tradingStyle || "INTRADAY"}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1 bg-slate-950 border border-slate-800 rounded-lg p-0.5">
+                    {(["INTRADAY", "SCALPING", "BOTH"] as const).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => updateConfig({ tradingStyle: m }, true)}
+                        className={`py-1.5 rounded text-[11px] font-mono font-semibold border transition ${
+                          (config.tradingStyle || "INTRADAY") === m
+                            ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
+                            : "text-slate-400 border-transparent hover:text-white"
+                        }`}
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex flex-wrap gap-3 text-[11px] text-slate-300 pt-0.5">
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(config.autoSessionSwitch)}
+                        onChange={(e) => updateConfig({ autoSessionSwitch: e.target.checked })}
+                        className="accent-amber-500"
+                      />
+                      <span>Auto Session Switch (Scalp Asian / Intraday London-NY)</span>
+                    </label>
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={config.relaxHtfOnCleanStructure !== false}
+                        onChange={(e) => updateConfig({ relaxHtfOnCleanStructure: e.target.checked })}
+                        className="accent-emerald-500"
+                      />
+                      <span>Relax HTF on Clean 1m/3m/5m</span>
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <div>
+                      <label className="block text-[10px] text-slate-400 mb-0.5">Intraday Max SL Cap ($)</label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        min="1.5"
+                        value={config.intradayMaxSlUsd ?? 5}
+                        onChange={(e) =>
+                          updateConfig({ intradayMaxSlUsd: Math.max(1.5, Number(e.target.value) || 5) })
+                        }
+                        className="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1 text-xs font-mono text-white"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Dedicated Fee-Aware Scalping Settings */}
+                {((config.tradingStyle || "INTRADAY") !== "INTRADAY" || config.autoSessionSwitch) && (
+                  <div className="p-3 rounded-xl bg-sky-500/5 border border-sky-500/25 space-y-2.5 text-xs">
+                    <div className="text-[11px] font-bold uppercase tracking-wide text-sky-300">
+                      Scalping Settings (Fee-Aware 1m / 3m / 5m)
+                    </div>
+                    <div className="flex gap-1">
+                      {(["1m", "3m", "5m"] as const).map((stf) => {
+                        const list = config.scalpSettings?.timeframes || ["1m", "3m", "5m"];
+                        const on = list.includes(stf);
+                        return (
+                          <button
+                            key={stf}
+                            type="button"
+                            onClick={() => {
+                              const next = on
+                                ? list.length > 1
+                                  ? list.filter((x) => x !== stf)
+                                  : list
+                                : [...list, stf];
+                              updateConfig({
+                                scalpSettings: { ...(config.scalpSettings || {}), timeframes: next } as any,
+                              });
+                            }}
+                            className={`flex-1 py-1 rounded text-[10px] font-mono font-bold border ${
+                              on
+                                ? "bg-sky-500/20 border-sky-400/50 text-sky-200"
+                                : "bg-slate-950 border-slate-800 text-slate-500"
+                            }`}
+                          >
+                            {stf}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {[
+                        { k: "maxSlUsd", label: "Scalp Max SL ($)", step: "0.5" },
+                        { k: "tp1Pips", label: "Scalp TP1 (Pips)", step: "1" },
+                        { k: "tp2Pips", label: "Scalp TP2 (Pips)", step: "1" },
+                        { k: "tp3Pips", label: "Scalp TP3 (Pips)", step: "1" },
+                        { k: "commissionPer001Lot", label: "Fee / 0.01 Lot ($)", step: "0.02" },
+                        { k: "beExtraProfitUsd", label: "BE+ Net Profit ($)", step: "0.05" },
+                        { k: "maxSpreadUsd", label: "Scalp Max Spread ($)", step: "0.05" },
+                        { k: "cooldownMinutes", label: "Scalp Cooldown (m)", step: "1" },
+                      ].map((f) => (
+                        <div key={f.k}>
+                          <label className="block text-[10px] text-slate-400 mb-0.5">{f.label}</label>
+                          <input
+                            type="number"
+                            step={f.step}
+                            value={(config.scalpSettings as any)?.[f.k] ?? ""}
+                            onChange={(e) =>
+                              updateConfig({
+                                scalpSettings: {
+                                  ...(config.scalpSettings || {}),
+                                  [f.k]: Number(e.target.value),
+                                } as any,
+                              })
+                            }
+                            className="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1 text-xs font-mono text-white"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
                     <label className="text-xs font-semibold text-slate-300">

@@ -37,6 +37,11 @@ export type GoldStrategyId =
   | "SCORED_FVG_OB"
   | "MTF_DONCHIAN_VOL"
   | "SQUEEZE_KALMAN_BREAK"
+  | "SCALP_COMPRESSION_BREAKOUT"
+  | "SCALP_BB_RSI_SNAPBACK"
+  | "SCALP_MTF_EMA_PULLBACK"
+  | "SCALP_SESSION_ORB"
+  | "SCALP_VWAP_SNAP"
   // Not a real strategy: id for the 24/7 monitor pulse signal so it never borrows a real
   // strategy's name in the feed, stats or Telegram.
   | "LIVE_FLOW_MONITOR";
