@@ -490,7 +490,7 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
       ) {
         continue;
       }
-      const t = Math.floor(c.time);
+      const t = c.time > 1e12 ? Math.floor(c.time / 1000) : Math.floor(c.time);
       map.set(t, {
         time: t,
         open: c.open,

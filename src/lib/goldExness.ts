@@ -513,12 +513,16 @@ export async function getExnessGoldCandles(
 export async function getExnessGoldCandlesFresh(
   cfg: StoredGoldExnessConfig,
   timeframe: string,
-  count = 500
+  count = 500,
+  endTimeSec?: number
 ): Promise<{ candles: GoldCandle[]; serverTimeMs: number | null }> {
   const symbol = cfg.symbol?.trim() || "XAUUSD";
   const tf = TIMEFRAME_MAP[timeframe] || "M5";
   const clampedCount = Math.min(1000, Math.max(1, Math.round(count)));
-  const fromIso = new Date().toISOString();
+  const fromIso =
+    endTimeSec && Number.isFinite(endTimeSec) && endTimeSec > 0
+      ? new Date(endTimeSec * 1000).toISOString()
+      : new Date().toISOString();
   const qs = `?instrument=${encodeURIComponent(symbol)}&timeframe=${encodeURIComponent(tf)}&from=${encodeURIComponent(fromIso)}&count=-${clampedCount}&price_type=bid`;
 
   const { data } = await exnessAccountFetch<{

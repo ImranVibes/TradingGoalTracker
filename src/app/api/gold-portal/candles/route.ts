@@ -5,6 +5,7 @@ import {
   SupportedTimeframe,
 } from "@/lib/goldData";
 import { fetchGoldFeed } from "@/lib/goldFeed";
+import { getExnessGoldCandlesFresh, getGoldExnessConfig } from "@/lib/goldExness";
 
 export const dynamic = "force-dynamic";
 
@@ -53,6 +54,38 @@ export async function GET(req: NextRequest) {
           feedSource: feed.source,
           feedError: feed.error,
         });
+      }
+    }
+
+    // When scrolling back or jumping to a date while Exness is active, paginate Exness XAUUSD first
+    // so we never stitch Binance XAUUSDT candles onto an Exness XAUUSD chart.
+    if (resolvedEndTimeSec) {
+      try {
+        const exnessCfg = await getGoldExnessConfig();
+        if (exnessCfg?.enabled && exnessCfg.apiKey) {
+          const { candles } = await getExnessGoldCandlesFresh(
+            exnessCfg,
+            timeframe,
+            Math.min(targetCount, 1000),
+            resolvedEndTimeSec
+          );
+          const older = candles.filter((c) => c.time < resolvedEndTimeSec!);
+          if (older.length > 0) {
+            return NextResponse.json({
+              success: true,
+              timeframe,
+              candles: older,
+              totalLoaded: older.length,
+              oldestTimestamp: older[0]?.time ?? null,
+              newestTimestamp: older[older.length - 1]?.time ?? null,
+              hasMoreHistory: older.length >= 200,
+              source: `Exness API (${exnessCfg.symbol || "XAUUSD"})`,
+              feedSource: "EXNESS_API",
+            });
+          }
+        }
+      } catch {
+        // Fall through to deep historical archive if Exness cannot serve older range
       }
     }
 

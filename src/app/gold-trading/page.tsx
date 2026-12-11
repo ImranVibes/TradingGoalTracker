@@ -164,6 +164,7 @@ export default function GoldTradingPortalPage() {
   const [selectedTf, setSelectedTf] = useState<"1m" | "3m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d">("5m");
   const selectedTfRef = useRef(selectedTf);
   selectedTfRef.current = selectedTf;
+  const chartCandlesTfRef = useRef<string>("");
   const [indicators, setIndicators] = useState<IndicatorSettings>(DEFAULT_INDICATOR_SETTINGS);
   const [showIndicatorsModal, setShowIndicatorsModal] = useState(false);
   const [showProvidersModal, setShowProvidersModal] = useState(false);
@@ -342,7 +343,9 @@ export default function GoldTradingPortalPage() {
         });
         if (!res.ok) return;
         const data = await res.json();
+        if (tf !== selectedTfRef.current) return;
         if (data.success && Array.isArray(data.candles)) {
+          chartCandlesTfRef.current = tf;
           setChartCandles(data.candles);
           setHasMoreHistory(Boolean(data.hasMoreHistory));
           if (data.source) setCandleSource(data.source);
@@ -376,7 +379,9 @@ export default function GoldTradingPortalPage() {
       if (!res.ok) return;
       const data = await res.json();
       if (data.success && Array.isArray(data.candles) && data.candles.length > 0) {
+        if (selectedTf !== selectedTfRef.current) return;
         setChartCandles((prev) => {
+          if (chartCandlesTfRef.current !== selectedTf) return prev;
           const map = new Map<number, GoldCandle>();
           for (const c of data.candles) map.set(c.time, c);
           for (const c of prev) map.set(c.time, c);
@@ -418,7 +423,10 @@ export default function GoldTradingPortalPage() {
           setCandles(e.candles);
           // Merge latest live candles into full historical chartCandles without mixing timeframes or prices
           setChartCandles((prev) => {
-            if (prev.length === 0) return e.candles;
+            if (prev.length === 0 || chartCandlesTfRef.current !== activeTf) {
+              chartCandlesTfRef.current = activeTf;
+              return e.candles;
+            }
             const prevLast = prev[prev.length - 1];
             const incomingFirst = e.candles[0];
             const incomingLast = e.candles[e.candles.length - 1];
@@ -484,7 +492,7 @@ export default function GoldTradingPortalPage() {
     }
 
     const savedTf = localStorage.getItem("gold_portal_timeframe") as any;
-    const validTfs = ["1m", "5m", "15m", "30m", "1h", "4h", "1d"];
+    const validTfs = ["1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d"];
     const initTf = validTfs.includes(savedTf) ? savedTf : "5m";
     setSelectedTf(initTf);
 
@@ -500,8 +508,11 @@ export default function GoldTradingPortalPage() {
     return () => clearInterval(id);
   }, [refreshPortal, selectedTf]);
 
-  const handleTimeframeChange = async (tf: "1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d") => {
+  const handleTimeframeChange = async (tf: "1m" | "3m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d") => {
     setSelectedTf(tf);
+    selectedTfRef.current = tf;
+    chartCandlesTfRef.current = "";
+    setChartCandles([]);
     localStorage.setItem("gold_portal_timeframe", tf);
     setJumpDate("");
     setFocusTimestamp(null);

@@ -265,8 +265,9 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       }));
       const reconciled = reconcileBrokerPositions(state.lastLivePositions || [], brokerPositions);
       if (reconciled.changed) {
+        const prefix = exnessSnap ? "exn" : "mt5";
         state.lastLivePositions = brokerPositions.map((p) => ({
-          id: String(p.positionId),
+          id: `${prefix}_${p.positionId}`,
           side: (p.side === "BUY" ? "BUY" : "SELL") as "BUY" | "SELL",
           entryPrice: p.entryPrice,
           stopLoss: p.stopLoss ?? undefined,

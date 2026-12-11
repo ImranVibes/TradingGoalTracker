@@ -27,6 +27,14 @@ export interface ReconciliationResult {
 }
 
 /**
+ * Strip broker-type prefixes (`exn_`, `mt5_`, `ct_`, `bn_`) so believed state IDs
+ * match raw broker `positionId` values consistently.
+ */
+function normalizePositionId(raw: string | number): string {
+  return String(raw).replace(/^(exn|mt5|ct|bn)_/i, "");
+}
+
+/**
  * Compare the positions the bot believes it holds with the ones the broker reports.
  * Broker is the source of truth: unknown positions get adopted, vanished ones get closed.
  */
@@ -38,11 +46,11 @@ export function reconcileBrokerPositions(
   const adopted: BrokerPositionView[] = [];
   const closed: Array<{ id: string; reason: string }> = [];
 
-  const believedIds = new Set(believed.map((p) => String(p.id)));
-  const actualIds = new Set(actual.map((p) => String(p.positionId)));
+  const believedIds = new Set(believed.map((p) => normalizePositionId(p.id)));
+  const actualIds = new Set(actual.map((p) => normalizePositionId(p.positionId)));
 
   for (const pos of actual) {
-    if (!believedIds.has(String(pos.positionId))) {
+    if (!believedIds.has(normalizePositionId(pos.positionId))) {
       adopted.push(pos);
       notes.push(
         `Adopted orphaned broker position #${pos.positionId} (${pos.side} ${pos.lots} ${pos.symbol} @ ${pos.entryPrice})`
@@ -51,7 +59,7 @@ export function reconcileBrokerPositions(
   }
 
   for (const pos of believed) {
-    if (!actualIds.has(String(pos.id))) {
+    if (!actualIds.has(normalizePositionId(pos.id))) {
       closed.push({ id: String(pos.id), reason: "Position no longer exists at the broker (closed, stopped out, or terminal restart)" });
       notes.push(`Marked #${pos.id} closed: it is no longer open at the broker`);
     }
