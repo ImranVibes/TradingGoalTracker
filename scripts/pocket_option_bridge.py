@@ -5,6 +5,7 @@ Supports DEMO, REAL, and TOURNAMENT account modes.
 """
 
 import asyncio
+import importlib
 import json
 import os
 import re
@@ -17,6 +18,29 @@ from typing import Any, Dict, List, Optional
 
 from aiohttp import web
 from loguru import logger
+
+import pocketoptionapi_async as _poa
+
+# pocketoptionapi-async 2.0.1 (latest) has a packaging bug: connection_keep_alive.py uses
+# absolute imports ("from models import ...", "from constants import ...") that only resolve
+# when the package directory itself is on sys.path. Without this shim every connect() dies
+# with "No module named 'models'". Register the package's own modules under their bare names.
+for _name in (
+    "models",
+    "constants",
+    "exceptions",
+    "config",
+    "utils",
+    "monitoring",
+    "websocket_client",
+    "connection_monitor",
+    "connection_keep_alive",
+):
+    if _name not in sys.modules:
+        try:
+            sys.modules[_name] = importlib.import_module(f"pocketoptionapi_async.{_name}")
+        except Exception:  # noqa: BLE001 - only the modules that exist will register
+            pass
 
 from pocketoptionapi_async import AsyncPocketOptionClient
 from pocketoptionapi_async.constants import ASSETS
