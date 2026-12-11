@@ -45,6 +45,89 @@ export const DEFAULT_INDICATOR_SETTINGS: IndicatorSettings = {
   tradingSignals: { enabled: true },
 };
 
+export const TIMEFRAME_SECONDS: Record<string, number> = {
+  "1m": 60,
+  "3m": 180,
+  "5m": 300,
+  "15m": 900,
+  "30m": 1800,
+  "1h": 3600,
+  "4h": 14400,
+  "1d": 86400,
+};
+
+/**
+ * Makes candle data safe for a candlestick chart:
+ * - drops empty / impossible bars
+ * - converts millisecond timestamps to seconds
+ * - snaps every timestamp to its timeframe bucket
+ * - merges candles that fall into the same bucket (open kept, close kept,
+ *   high/low extended, volume added) so two bars never share a slot
+ * The result is sorted by time and always has one candle per timeframe slot.
+ */
+export function normalizeGoldCandles(candles: GoldCandle[], timeframe: string): GoldCandle[] {
+  if (!Array.isArray(candles) || candles.length === 0) return [];
+  const tfSec = TIMEFRAME_SECONDS[timeframe] || 0;
+
+  // Keep the real timestamp for ordering, so the open and close of a merged
+  // slot always come from the earliest and latest candle.
+  const prepared: Array<GoldCandle & { rawTime: number }> = [];
+  for (const c of candles) {
+    if (!c) continue;
+    const rawTime = Number(c.time);
+    const open = Number(c.open);
+    const high = Number(c.high);
+    const low = Number(c.low);
+    const close = Number(c.close);
+    if (!Number.isFinite(rawTime) || rawTime <= 0) continue;
+    if (![open, high, low, close].every((v) => Number.isFinite(v) && v > 0)) continue;
+    let time = rawTime > 1e12 ? Math.floor(rawTime / 1000) : Math.floor(rawTime);
+    if (tfSec > 1) time = Math.floor(time / tfSec) * tfSec;
+    prepared.push({
+      rawTime,
+      time,
+      open,
+      high: Math.max(high, open, close),
+      low: Math.min(low, open, close),
+      close,
+      volume: Number.isFinite(Number(c.volume)) ? Math.max(0, Number(c.volume)) : 0,
+    });
+  }
+
+  prepared.sort((a, b) => a.rawTime - b.rawTime || a.time - b.time);
+
+  const out: GoldCandle[] = [];
+  for (const c of prepared) {
+    const last = out[out.length - 1];
+    if (last && last.time === c.time) {
+      last.high = Math.max(last.high, c.high);
+      last.low = Math.min(last.low, c.low);
+      last.close = c.close;
+      last.volume += c.volume;
+    } else {
+      out.push({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume });
+    }
+  }
+  return out;
+}
+
+/**
+ * Combines two candle lists without mixing sources inside one bar:
+ * `preferred` wins for any bucket it already has, `extra` only fills gaps.
+ */
+export function mergeGoldCandles(
+  preferred: GoldCandle[],
+  extra: GoldCandle[],
+  timeframe: string
+): GoldCandle[] {
+  const preferredNorm = normalizeGoldCandles(preferred, timeframe);
+  const extraNorm = normalizeGoldCandles(extra, timeframe);
+  const map = new Map<number, GoldCandle>();
+  for (const c of extraNorm) map.set(c.time, c);
+  for (const c of preferredNorm) map.set(c.time, c);
+  return Array.from(map.values()).sort((a, b) => a.time - b.time);
+}
+
 export interface PriceLevelLine {
   price: number;
   label: string;

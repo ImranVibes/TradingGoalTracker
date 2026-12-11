@@ -26,6 +26,7 @@ import {
   computeVwapLine,
   DEFAULT_INDICATOR_SETTINGS,
   IndicatorSettings,
+  normalizeGoldCandles,
 } from "@/lib/goldIndicators";
 import {
   MousePointer,
@@ -470,38 +471,12 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
     };
   }, [mode, showSubPane, candles, indicators.rsi, indicators.macd, indicators.atr]);
 
-  // Sanitize, deduplicate by timestamp, and sort ascending so lightweight-charts never scatters bars
-  const cleanCandles = useMemo(() => {
-    if (!candles || candles.length === 0) return [];
-    const map = new Map<number, GoldCandle>();
-    for (const c of candles) {
-      if (
-        !c ||
-        !Number.isFinite(c.time) ||
-        c.time <= 0 ||
-        !Number.isFinite(c.open) ||
-        !Number.isFinite(c.high) ||
-        !Number.isFinite(c.low) ||
-        !Number.isFinite(c.close) ||
-        c.open <= 0 ||
-        c.high <= 0 ||
-        c.low <= 0 ||
-        c.close <= 0
-      ) {
-        continue;
-      }
-      const t = c.time > 1e12 ? Math.floor(c.time / 1000) : Math.floor(c.time);
-      map.set(t, {
-        time: t,
-        open: c.open,
-        high: Math.max(c.high, c.open, c.close),
-        low: Math.min(c.low, c.open, c.close),
-        close: c.close,
-        volume: Number.isFinite(c.volume) ? Math.max(0, c.volume) : 0,
-      });
-    }
-    return Array.from(map.values()).sort((a, b) => a.time - b.time);
-  }, [candles]);
+  // Snap to the timeframe grid, drop invalid bars, and merge duplicates so every
+  // candle gets exactly one slot (no scattered, doubled or stretched candles).
+  const cleanCandles = useMemo(
+    () => normalizeGoldCandles(candles, timeframe),
+    [candles, timeframe]
+  );
 
   // Populate candles, indicators, price levels, and markers
   useEffect(() => {
@@ -517,21 +492,13 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
       firstTime < prevFirstTimeRef.current &&
       cleanCandles.length > prevLenRef.current;
     const isInitialOrReset = tfChanged || prevLenRef.current === 0;
-    const multiNewBars = !isInitialOrReset && !prepended && Math.abs(cleanCandles.length - prevLenRef.current) >= 2;
 
-    if (prepended) {
-      const currentRange = chartRef.current.timeScale().getVisibleLogicalRange();
-      const addedBars = cleanCandles.length - prevLenRef.current;
+    // Always replace the whole series. A partial `update()` cannot fix a restated
+    // older bar and can leave stale or doubled candles on the chart.
+    const currentRange = chartRef.current.timeScale().getVisibleLogicalRange();
+    candleSeriesRef.current.setData(cleanCandles as any);
 
-      candleSeriesRef.current.setData(cleanCandles as any);
-      if (currentRange) {
-        chartRef.current.timeScale().setVisibleLogicalRange({
-          from: currentRange.from + addedBars,
-          to: currentRange.to + addedBars,
-        });
-      }
-    } else if (isInitialOrReset) {
-      candleSeriesRef.current.setData(cleanCandles as any);
+    if (isInitialOrReset) {
       const total = cleanCandles.length;
       if (total > 160 && !focusTimestamp) {
         chartRef.current.timeScale().setVisibleLogicalRange({
@@ -539,14 +506,12 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
           to: total + 6,
         });
       }
-    } else if (multiNewBars) {
-      candleSeriesRef.current.setData(cleanCandles as any);
-    } else {
-      if (cleanCandles.length === prevLenRef.current + 1 && cleanCandles.length >= 2) {
-        candleSeriesRef.current.update(cleanCandles[cleanCandles.length - 2] as any);
-      }
-      const last = cleanCandles[cleanCandles.length - 1];
-      candleSeriesRef.current.update(last as any);
+    } else if (prepended && currentRange) {
+      const addedBars = cleanCandles.length - prevLenRef.current;
+      chartRef.current.timeScale().setVisibleLogicalRange({
+        from: currentRange.from + addedBars,
+        to: currentRange.to + addedBars,
+      });
     }
 
     // Update overlay indicators
@@ -589,7 +554,7 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
     }
     priceLinesRef.current = [];
 
-    const { levels, sweeps, zones } = computeChartPriceLevels(candles, indicators);
+    const { levels, sweeps, zones } = computeChartPriceLevels(cleanCandles, indicators);
     zonesPrimitiveRef.current.setZones(zones);
 
     // Compact non-cluttered B / S signal markers (only if Trading Signals overlay is enabled)
