@@ -10,7 +10,7 @@ import { BinaryMarketMatrixStats } from "@/components/binary/BinaryMarketMatrixS
 import { BinaryNewsPanel } from "@/components/binary/BinaryNewsPanel";
 import { BinaryTradeCalendar } from "@/components/binary/BinaryTradeCalendar";
 import { BinaryAccountMenu } from "@/components/binary/BinaryAccountMenu";
-import { PocketOptionTerminal } from "@/components/binary/PocketOptionTerminal";
+import { useRouter } from "next/navigation";
 import { NumericInput } from "@/components/binary/NumericInput";
 import {
   Activity,
@@ -175,6 +175,13 @@ function playTradeSound(outcome: "WIN" | "LOSS" | "TIE") {
 
 export default function BinaryTradingPage() {
   const [pocketOptionMode, setPocketOptionMode] = useState(false);
+
+  // Legacy in-app flag support: any code path that still flips the old flag lands the user on
+  // the real /pocket-option route so the URL always matches the workspace on screen.
+  const router = useRouter();
+  useEffect(() => {
+    if (pocketOptionMode) router.replace("/pocket-option");
+  }, [pocketOptionMode, router]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [config, setConfig] = useState<BinaryConfigView | null>(null);
@@ -1111,7 +1118,8 @@ export default function BinaryTradingPage() {
     : aiState.replace("_", " ");
 
   if (pocketOptionMode) {
-    return <PocketOptionTerminal onExitPocketOption={() => setPocketOptionMode(false)} />;
+    // Redirecting to /pocket-option (the permanent route) — brief blank frame during navigation.
+    return null;
   }
 
   return (
@@ -1217,7 +1225,7 @@ export default function BinaryTradingPage() {
             <div className="flex flex-wrap items-center gap-2.5">
               {/* Pocket Option Tournament Mode Switch */}
               <button
-                onClick={() => setPocketOptionMode(true)}
+                onClick={() => router.push("/pocket-option")}
                 className="px-3.5 py-2 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-300 hover:bg-amber-500/25 transition-all text-xs font-bold flex items-center gap-1.5 shadow-[0_0_20px_rgba(245,158,11,0.15)]"
                 title="Switch entire workspace to Pocket Option Tournament & Trading Desk"
               >

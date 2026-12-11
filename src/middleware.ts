@@ -47,6 +47,9 @@ function isBinarySurface(pathname: string): boolean {
   if (pathname === "/" || pathname === "/binary-trading" || pathname.startsWith("/binary-trading/")) {
     return true;
   }
+  if (pathname === "/pocket-option" || pathname.startsWith("/pocket-option/")) {
+    return true;
+  }
   if (pathname.startsWith("/api/binary/")) return true;
   if (pathname === "/api/profile" || pathname.startsWith("/api/profile/")) return true;
   if (pathname === "/api/admin" || pathname.startsWith("/api/admin/")) return true;
