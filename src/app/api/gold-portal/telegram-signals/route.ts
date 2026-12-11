@@ -233,6 +233,7 @@ export async function POST(req: Request) {
         await sendChannelTelegramRaw({
           channelId: cfg.channelId,
           text: `🚫 Signal Cancelled: ${sig.side} setup (${sig.entryLow.toFixed(2)}–${sig.entryHigh.toFixed(2)}) manually closed.`,
+          replyToMessageId: sig.telegramMessageId,
         });
       }
       return NextResponse.json({ success: true });

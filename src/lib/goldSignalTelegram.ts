@@ -177,6 +177,7 @@ export interface TelegramFailedMessage {
   channelId: string;
   text: string;
   editMessageId?: number | null;
+  replyToMessageId?: number | null;
   error: string;
   createdAt: number;
   attempts: number;
@@ -321,6 +322,7 @@ export async function sendChannelTelegramRaw(params: {
   channelId: string;
   text: string;
   editMessageId?: number | null;
+  replyToMessageId?: number | null;
 }): Promise<{ ok: boolean; messageId: number | null; error?: string }> {
   const token = getBotToken();
   const chatId = normalizeChannelId(params.channelId);
@@ -336,6 +338,9 @@ export async function sendChannelTelegramRaw(params: {
   };
   if (params.editMessageId) {
     payload.message_id = params.editMessageId;
+  } else if (params.replyToMessageId) {
+    payload.reply_to_message_id = params.replyToMessageId;
+    payload.allow_sending_without_reply = true;
   }
 
   try {
@@ -367,6 +372,7 @@ export async function sendChannelTelegramPhoto(params: {
   pngBuffer: Buffer;
   caption?: string;
   filename?: string;
+  replyToMessageId?: number | null;
 }): Promise<{ ok: boolean; messageId: number | null; error?: string }> {
   const token = getBotToken();
   const chatId = normalizeChannelId(params.channelId);
@@ -377,6 +383,10 @@ export async function sendChannelTelegramPhoto(params: {
     const form = new FormData();
     form.append("chat_id", chatId);
     if (params.caption) form.append("caption", Array.from(params.caption).slice(0, 1024).join(""));
+    if (params.replyToMessageId) {
+      form.append("reply_to_message_id", String(params.replyToMessageId));
+      form.append("allow_sending_without_reply", "true");
+    }
     const blob = new Blob([new Uint8Array(params.pngBuffer)], { type: "image/png" });
     form.append("photo", blob, params.filename || "xauusd-chart.png");
     const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/sendPhoto`, {
@@ -427,15 +437,17 @@ async function deliverOrQueue(
   state: GoldTelegramSignalState,
   channelId: string,
   text: string,
-  editMessageId?: number | null
+  editMessageId?: number | null,
+  replyToMessageId?: number | null
 ): Promise<{ ok: boolean; messageId: number | null; error?: string }> {
-  const res = await sendChannelTelegramRaw({ channelId, text, editMessageId });
+  const res = await sendChannelTelegramRaw({ channelId, text, editMessageId, replyToMessageId });
   if (!res.ok) {
     state.failedDeliveries.unshift({
       id: `tgf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       channelId,
       text,
       editMessageId: editMessageId ?? null,
+      replyToMessageId: replyToMessageId ?? null,
       error: res.error || "Unknown Telegram error",
       createdAt: Date.now(),
       attempts: 1,
@@ -518,6 +530,7 @@ export async function retryFailedTelegramDelivery(failedId: string): Promise<{
     channelId: item.channelId,
     text: item.text,
     editMessageId: item.editMessageId,
+    replyToMessageId: item.replyToMessageId,
   });
 
   if (res.ok) {
@@ -595,15 +608,16 @@ async function handleClosedSignalExtras(params: {
           pngBuffer: png,
           caption,
           filename: `xauusd-close-${sig.id}.png`,
+          replyToMessageId: sig.telegramMessageId,
         });
         if (!photoRes.ok) {
-          await deliverOrQueue(state, cfg.channelId, caption);
+          await deliverOrQueue(state, cfg.channelId, caption, null, sig.telegramMessageId);
         }
       } catch {
-        await deliverOrQueue(state, cfg.channelId, caption);
+        await deliverOrQueue(state, cfg.channelId, caption, null, sig.telegramMessageId);
       }
     } else {
-      await deliverOrQueue(state, cfg.channelId, caption);
+      await deliverOrQueue(state, cfg.channelId, caption, null, sig.telegramMessageId);
     }
   }
   if (cfg.milestoneAlertsEnabled && milestoneCrossed !== null) {
@@ -747,7 +761,9 @@ export async function processTelegramSignalTick(params: {
           await deliverOrQueue(
             state,
             cfg.channelId,
-            `⏰ Signal Expired: ${sig.side} entry zone (${sig.entryLow.toFixed(2)}–${sig.entryHigh.toFixed(2)}) was not reached in time.`
+            `⏰ Signal Expired: ${sig.side} entry zone (${sig.entryLow.toFixed(2)}–${sig.entryHigh.toFixed(2)}) was not reached in time.`,
+            null,
+            sig.telegramMessageId
           );
         }
         continue;
@@ -776,7 +792,9 @@ export async function processTelegramSignalTick(params: {
           await deliverOrQueue(
             state,
             cfg.channelId,
-            `🚫 Signal Cancelled: ${sig.side} setup invalidated (${reason}).`
+            `🚫 Signal Cancelled: ${sig.side} setup invalidated (${reason}).`,
+            null,
+            sig.telegramMessageId
           );
         }
         continue;
@@ -794,7 +812,9 @@ export async function processTelegramSignalTick(params: {
           await deliverOrQueue(
             state,
             cfg.channelId,
-            `✅ Entry Zone Reached: ${sig.side} activated @ ${sig.filledPrice.toFixed(2)}`
+            `✅ Entry Zone Reached: ${sig.side} activated @ ${sig.filledPrice.toFixed(2)}`,
+            null,
+            sig.telegramMessageId
           );
         }
       }
@@ -888,7 +908,9 @@ export async function processTelegramSignalTick(params: {
         await deliverOrQueue(
           state,
           cfg.channelId,
-          `🎯 TP1 Reached @ ${sig.tp1.toFixed(2)} (+${pips.toFixed(1)} pips)`
+          `🎯 TP1 Reached @ ${sig.tp1.toFixed(2)} (+${pips.toFixed(1)} pips)`,
+          null,
+          sig.telegramMessageId
         );
       }
     }
@@ -902,7 +924,9 @@ export async function processTelegramSignalTick(params: {
         await deliverOrQueue(
           state,
           cfg.channelId,
-          `🎯 TP2 Reached @ ${sig.tp2.toFixed(2)} (+${pips.toFixed(1)} pips)`
+          `🎯 TP2 Reached @ ${sig.tp2.toFixed(2)} (+${pips.toFixed(1)} pips)`,
+          null,
+          sig.telegramMessageId
         );
       }
     }
@@ -989,7 +1013,9 @@ export async function processTelegramSignalTick(params: {
         await deliverOrQueue(
           state,
           cfg.channelId,
-          `${prefix}: ${sig.side} SL moved ${trail.prevSl.toFixed(2)} → ${trail.newSl.toFixed(2)}`
+          `${prefix}: ${sig.side} SL moved ${trail.prevSl.toFixed(2)} → ${trail.newSl.toFixed(2)}`,
+          null,
+          sig.telegramMessageId
         );
       }
     }
