@@ -7,9 +7,11 @@ import {
   retryFailedTelegramDelivery,
   saveGoldTelegramSignalConfig,
   saveGoldTelegramSignalState,
+  sendChannelTelegramPhoto,
   sendChannelTelegramRaw,
   verifyTelegramChannelPermissions,
 } from "@/lib/goldSignalTelegram";
+import { renderSummaryWrapCardPng } from "@/lib/goldSignalChartCard";
 
 export const dynamic = "force-dynamic";
 
@@ -58,7 +60,17 @@ export async function GET(req: Request) {
       range.fromMs,
       range.toMs
     );
-    const formattedReport = formatTelegramPerformanceReport(range.title, stats);
+    const formattedReport = formatTelegramPerformanceReport(range.title, stats, {
+      initialBalanceUsd: config.initialBalanceUsd,
+      currentBalanceUsd: state.currentBalanceUsd,
+      showBalance: config.showBalanceInReports,
+    });
+
+    const totalNetUsd = Number((state.currentBalanceUsd - config.initialBalanceUsd).toFixed(2));
+    const totalGrowthPct =
+      config.initialBalanceUsd > 0
+        ? Number(((totalNetUsd / config.initialBalanceUsd) * 100).toFixed(2))
+        : 0;
 
     return NextResponse.json({
       success: true,
@@ -67,6 +79,14 @@ export async function GET(req: Request) {
       completedSignals: state.completedSignals.slice(0, 100),
       failedDeliveries: state.failedDeliveries,
       dailyPublishedCount: state.dailyPublishedCount,
+      accountGrowth: {
+        initialBalanceUsd: config.initialBalanceUsd,
+        currentBalanceUsd: state.currentBalanceUsd,
+        peakBalanceUsd: state.peakBalanceUsd,
+        totalNetUsd,
+        totalGrowthPct,
+        lastMilestonePct: state.lastMilestonePct,
+      },
       stats,
       formattedReport,
     });
@@ -128,6 +148,28 @@ export async function POST(req: Request) {
       return NextResponse.json({ success: res.ok, ...res });
     }
 
+    if (action === "reset_balance") {
+      const nextInitial = Math.max(10, Number(body?.initialBalanceUsd || 1000));
+      const nextCfg = await saveGoldTelegramSignalConfig({ initialBalanceUsd: nextInitial });
+      const state = await getGoldTelegramSignalState();
+      state.currentBalanceUsd = nextInitial;
+      state.peakBalanceUsd = nextInitial;
+      state.lastMilestonePct = 0;
+      await saveGoldTelegramSignalState(state);
+      return NextResponse.json({
+        success: true,
+        config: nextCfg,
+        accountGrowth: {
+          initialBalanceUsd: nextInitial,
+          currentBalanceUsd: nextInitial,
+          peakBalanceUsd: nextInitial,
+          totalNetUsd: 0,
+          totalGrowthPct: 0,
+          lastMilestonePct: 0,
+        },
+      });
+    }
+
     if (action === "send_report") {
       const cfg = await getGoldTelegramSignalConfig();
       const state = await getGoldTelegramSignalState();
@@ -139,8 +181,31 @@ export async function POST(req: Request) {
         range.fromMs,
         range.toMs
       );
-      const text = formatTelegramPerformanceReport(range.title, stats);
-      const res = await sendChannelTelegramRaw({ channelId: cfg.channelId, text });
+      const text = formatTelegramPerformanceReport(range.title, stats, {
+        initialBalanceUsd: cfg.initialBalanceUsd,
+        currentBalanceUsd: state.currentBalanceUsd,
+        showBalance: cfg.showBalanceInReports,
+      });
+      let res: { ok: boolean; messageId: number | null; error?: string };
+      if (cfg.autoWrapCardEnabled || body?.withCard) {
+        const png = renderSummaryWrapCardPng({
+          title: range.title,
+          stats,
+          initialBalanceUsd: cfg.showBalanceInReports ? cfg.initialBalanceUsd : undefined,
+          currentBalanceUsd: cfg.showBalanceInReports ? state.currentBalanceUsd : undefined,
+        });
+        res = await sendChannelTelegramPhoto({
+          channelId: cfg.channelId,
+          pngBuffer: png,
+          caption: text,
+          filename: `xauusd-${period}-wrap.png`,
+        });
+        if (!res.ok) {
+          res = await sendChannelTelegramRaw({ channelId: cfg.channelId, text });
+        }
+      } else {
+        res = await sendChannelTelegramRaw({ channelId: cfg.channelId, text });
+      }
       return NextResponse.json({ success: res.ok, ...res, stats, formattedReport: text });
     }
 

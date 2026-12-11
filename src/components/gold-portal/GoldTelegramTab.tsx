@@ -53,6 +53,26 @@ export default function GoldTelegramTab() {
     dailyReportEnabled: true,
     weeklyReportEnabled: true,
     monthlyReportEnabled: true,
+    initialBalanceUsd: 1000,
+    sizingMode: "RISK_PCT",
+    riskPctPerSignal: 1.0,
+    fixedLotSize: 0.01,
+    showBalanceInCloseUpdates: true,
+    showBalanceInReports: true,
+    sendChartOnEntry: true,
+    sendChartOnClose: true,
+    partialTpAccountingEnabled: false,
+    autoPinActiveSignal: false,
+    milestoneAlertsEnabled: false,
+    autoWrapCardEnabled: false,
+  });
+  const [accountGrowth, setAccountGrowth] = useState<any>({
+    initialBalanceUsd: 1000,
+    currentBalanceUsd: 1000,
+    peakBalanceUsd: 1000,
+    totalNetUsd: 0,
+    totalGrowthPct: 0,
+    lastMilestonePct: 0,
   });
 
   const [activeSignals, setActiveSignals] = useState<any[]>([]);
@@ -88,6 +108,7 @@ export default function GoldTelegramTab() {
           setCompletedSignals(data.completedSignals || []);
           setFailedDeliveries(data.failedDeliveries || []);
           setDailyPublishedCount(data.dailyPublishedCount || 0);
+          if (data.accountGrowth) setAccountGrowth(data.accountGrowth);
           setStats(data.stats || null);
           setFormattedReport(data.formattedReport || "");
         }
@@ -136,7 +157,9 @@ export default function GoldTelegramTab() {
                       ? "Performance report published to Telegram."
                       : action === "retry_failed"
                         ? "Failed message delivered successfully."
-                        : "Action completed.",
+                        : action === "reset_balance"
+                          ? "Signal virtual balance updated & reset."
+                          : "Action completed.",
         });
         if (action === "send_custom") setCustomMessage("");
         await loadData();
@@ -495,9 +518,139 @@ export default function GoldTelegramTab() {
                   onChange={(e) =>
                     setConfig({ ...config, profitLockOffsetPips: Number(e.target.value) })
                   }
-                  className="w-full px-1.5 py-1 rounded bg-slate-950 border border-slate-700 font-mono"
+                className="w-full px-1.5 py-1 rounded bg-slate-950 border border-slate-700 font-mono"
                 />
               </div>
+            </div>
+          </div>
+
+          {/* Signal Virtual Account Balance, Chart Cards & Pro Automation */}
+          <div className="pt-3 border-t border-slate-800/80 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-[11px] font-semibold text-amber-300">
+                Signal Virtual Account &amp; Growth Tracker
+              </div>
+              <div className="flex items-center gap-1.5 text-[11px] font-mono">
+                <span className="text-slate-400">Initial:</span>
+                <span className="text-slate-200 font-bold">
+                  ${Number(accountGrowth.initialBalanceUsd || config.initialBalanceUsd || 1000).toFixed(2)}
+                </span>
+                <span className="text-slate-600">→</span>
+                <span className="text-slate-400">Current:</span>
+                <span
+                  className={`font-bold ${
+                    Number(accountGrowth.totalNetUsd || 0) >= 0 ? "text-emerald-400" : "text-rose-400"
+                  }`}
+                >
+                  ${Number(accountGrowth.currentBalanceUsd ?? config.initialBalanceUsd ?? 1000).toFixed(2)} (
+                  {Number(accountGrowth.totalNetUsd || 0) >= 0 ? "+" : "-"}$
+                  {Math.abs(Number(accountGrowth.totalNetUsd || 0)).toFixed(2)} /{" "}
+                  {Number(accountGrowth.totalGrowthPct || 0) >= 0 ? "+" : ""}
+                  {Number(accountGrowth.totalGrowthPct || 0).toFixed(2)}%)
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 items-end">
+              <div>
+                <label className="block text-[10px] text-slate-400">Initial Balance ($)</label>
+                <input
+                  type="number"
+                  min="10"
+                  step="50"
+                  value={config.initialBalanceUsd ?? 1000}
+                  onChange={(e) =>
+                    setConfig({ ...config, initialBalanceUsd: Math.max(10, Number(e.target.value) || 100) })
+                  }
+                  className="w-full px-2 py-1 rounded bg-slate-950 border border-slate-700 font-mono"
+                />
+              </div>
+              <div className="flex gap-1">
+                {[100, 1000, 10000].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setConfig({ ...config, initialBalanceUsd: preset })}
+                    className={`flex-1 py-1 rounded text-[10px] font-mono border ${
+                      Number(config.initialBalanceUsd) === preset
+                        ? "bg-amber-500/20 border-amber-500/50 text-amber-300"
+                        : "bg-slate-950 border-slate-800 text-slate-400"
+                    }`}
+                  >
+                    ${preset >= 1000 ? `${preset / 1000}k` : preset}
+                  </button>
+                ))}
+              </div>
+              <div>
+                <label className="block text-[10px] text-slate-400">Position Sizing</label>
+                <select
+                  value={config.sizingMode || "RISK_PCT"}
+                  onChange={(e) => setConfig({ ...config, sizingMode: e.target.value })}
+                  className="w-full px-2 py-1 rounded bg-slate-950 border border-slate-700 text-slate-100"
+                >
+                  <option value="RISK_PCT">Risk % / Signal</option>
+                  <option value="FIXED_LOT">Fixed Lot</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[10px] text-slate-400">
+                  {config.sizingMode === "FIXED_LOT" ? "Fixed Lots" : "Risk % / Signal"}
+                </label>
+                {config.sizingMode === "FIXED_LOT" ? (
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    value={config.fixedLotSize ?? 0.01}
+                    onChange={(e) => setConfig({ ...config, fixedLotSize: Number(e.target.value) })}
+                    className="w-full px-2 py-1 rounded bg-slate-950 border border-slate-700 font-mono"
+                  />
+                ) : (
+                  <input
+                    type="number"
+                    step="0.25"
+                    min="0.1"
+                    value={config.riskPctPerSignal ?? 1.0}
+                    onChange={(e) => setConfig({ ...config, riskPctPerSignal: Number(e.target.value) })}
+                    className="w-full px-2 py-1 rounded bg-slate-950 border border-slate-700 font-mono"
+                  />
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={busy === "reset_balance"}
+                onClick={() =>
+                  void callAction("reset_balance", {
+                    initialBalanceUsd: config.initialBalanceUsd || 1000,
+                  })
+                }
+                className="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-amber-300"
+              >
+                {busy === "reset_balance" ? "Resetting..." : "Set / Reset Balance"}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
+              {[
+                { key: "sendChartOnEntry", label: "Chart Image on Entry" },
+                { key: "sendChartOnClose", label: "Chart Image on Close" },
+                { key: "showBalanceInCloseUpdates", label: "Balance in Close Msg" },
+                { key: "showBalanceInReports", label: "Balance in Reports" },
+                { key: "partialTpAccountingEnabled", label: "Partial TP Split" },
+                { key: "autoPinActiveSignal", label: "Auto-Pin Signal" },
+                { key: "milestoneAlertsEnabled", label: "Milestone Alerts" },
+                { key: "autoWrapCardEnabled", label: "Visual Wrap Card" },
+              ].map((t) => (
+                <label key={t.key} className="flex items-center gap-1.5 text-[11px] text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(config[t.key])}
+                    onChange={(e) => setConfig({ ...config, [t.key]: e.target.checked })}
+                    className="accent-amber-500"
+                  />
+                  <span>{t.label}</span>
+                </label>
+              ))}
             </div>
           </div>
         </div>

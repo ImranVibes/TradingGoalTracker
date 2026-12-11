@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  checkNextMilestonePct,
   computeSignalPnlStats,
+  computeVirtualSignalPnlUsd,
+  computeWeightedSignalPips,
   DEFAULT_GOLD_SIGNAL_CHANNEL_ID,
   DEFAULT_GOLD_TG_SIGNAL_CONFIG,
   evaluateVirtualSignalTrailing,
@@ -11,6 +14,11 @@ import {
   normalizeChannelId,
   type TelegramTrackedSignal,
 } from "../src/lib/goldSignalTelegramCore.ts";
+import {
+  renderSignalEntryChartPng,
+  renderSignalResultChartPng,
+  renderSummaryWrapCardPng,
+} from "../src/lib/goldSignalChartCard.ts";
 
 test("channel ID defaults to -1005820529343 and allows custom override", () => {
   assert.equal(DEFAULT_GOLD_SIGNAL_CHANNEL_ID, "-1005820529343");
@@ -253,4 +261,90 @@ test("structure-based trailing places SELL SL above broken support-turned-resist
   assert.equal(res.eventKind, "TRAILING");
   // Broken support 4197.00 + buffer (max(0.5, 2.0*0.28)=0.56) = 4197.56
   assert.equal(res.newSl, 4197.56);
+});
+
+test("pro automation features default to OFF and virtual balance/partial TP/PNG cards work", () => {
+  assert.equal(DEFAULT_GOLD_TG_SIGNAL_CONFIG.partialTpAccountingEnabled, false);
+  assert.equal(DEFAULT_GOLD_TG_SIGNAL_CONFIG.autoPinActiveSignal, false);
+  assert.equal(DEFAULT_GOLD_TG_SIGNAL_CONFIG.milestoneAlertsEnabled, false);
+  assert.equal(DEFAULT_GOLD_TG_SIGNAL_CONFIG.autoWrapCardEnabled, false);
+
+  const sig: TelegramTrackedSignal = {
+    id: "tgs_card_1",
+    side: "BUY",
+    entryLow: 3650,
+    entryHigh: 3650.5,
+    entryMid: 3650.25,
+    filledPrice: 3650,
+    filledAt: Date.now() - 600_000,
+    initialSl: 3645,
+    currentSl: 3650.15,
+    tp1: 3655,
+    tp2: 3660,
+    tp3: 3665,
+    tpTargetsCount: 3,
+    rrRatio: 3.0,
+    status: "TP1_HIT",
+    tp1Hit: true,
+    tp2Hit: false,
+    tp3Hit: false,
+    breakevenMoved: true,
+    profitLocked: false,
+    trailingActive: false,
+    bestPrice: 3656,
+    createdAt: Date.now() - 700_000,
+    expiresAt: Date.now() + 3000_000,
+    closedAt: null,
+    closePrice: null,
+    netPips: 0,
+    outcome: "NONE",
+    telegramMessageId: null,
+    conditionAtCreation: "TREND",
+  };
+
+  // Partial TP split: 40% @ TP1 (+50 pips) + 60% @ BE (3650.15 = +1.5 pips) = 20.9 pips
+  const splitPips = computeWeightedSignalPips(sig, 3650.15, 0.1, true);
+  assert.equal(splitPips, 20.9);
+  const fullPips = computeWeightedSignalPips(sig, 3650.15, 0.1, false);
+  assert.equal(fullPips, 1.5);
+
+  // Risk 1% of $1,000 ($10) with 50-pip SL and +100-pip win -> +$20.00
+  const pnlUsd = computeVirtualSignalPnlUsd(sig, 100, 1000, {
+    sizingMode: "RISK_PCT",
+    riskPctPerSignal: 1.0,
+    fixedLotSize: 0.01,
+    pipSize: 0.1,
+  });
+  assert.equal(pnlUsd, 20);
+  assert.equal(checkNextMilestonePct(1000, 1260, 10), 25);
+
+  const candles = Array.from({ length: 20 }, (_, i) => ({
+    open: 3648 + i * 0.3,
+    high: 3649.5 + i * 0.3,
+    low: 3647.5 + i * 0.3,
+    close: 3648.5 + i * 0.3,
+  }));
+  const entryPng = renderSignalEntryChartPng({ signal: sig, candles });
+  const resultPng = renderSignalResultChartPng({
+    signal: sig,
+    candles,
+    exitPrice: 3655,
+    netPips: 50,
+    netUsd: 10,
+    reasonLabel: "TP1 HIT",
+  });
+  const stats = computeSignalPnlStats([
+    { ...sig, status: "TP3_HIT", outcome: "WIN", netPips: 150, closedAt: Date.now() },
+  ], "Daily");
+  const wrapPng = renderSummaryWrapCardPng({
+    title: "DAILY WRAP",
+    stats,
+    initialBalanceUsd: 1000,
+    currentBalanceUsd: 1030,
+  });
+
+  const pngMagic = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  assert.equal(entryPng.subarray(0, 8).equals(pngMagic), true);
+  assert.equal(resultPng.subarray(0, 8).equals(pngMagic), true);
+  assert.equal(wrapPng.subarray(0, 8).equals(pngMagic), true);
 });

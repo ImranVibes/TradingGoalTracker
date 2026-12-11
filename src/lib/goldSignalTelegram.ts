@@ -2,11 +2,22 @@ import { getSettingValue, setSettingValue } from "./db";
 import { DEFAULT_BINARY_TELEGRAM_BOT_TOKEN } from "./binaryTelegram";
 import type { analyzeGoldSignals, MarketCondition } from "./goldEngine";
 import {
+  checkNextMilestonePct,
+  computeSignalPnlStats as computeCoreSignalPnlStats,
+  computeVirtualSignalPnlUsd,
+  computeWeightedSignalPips,
   evaluateVirtualSignalTrailing,
+  formatTelegramPerformanceReport as formatCorePerformanceReport,
   formatTelegramSignalMessage,
   formatTodaySummaryBlock,
   type TelegramShadowSignal,
 } from "./goldSignalTelegramCore";
+import {
+  renderSignalEntryChartPng,
+  renderSignalResultChartPng,
+  renderSummaryWrapCardPng,
+  type ChartCardCandle,
+} from "./goldSignalChartCard";
 export { evaluateVirtualSignalTrailing, formatTelegramSignalMessage, formatTodaySummaryBlock };
 
 export const DEFAULT_GOLD_SIGNAL_CHANNEL_ID = "-1005820529343";
@@ -49,6 +60,21 @@ export interface GoldTelegramSignalConfig {
   dailyReportEnabled: boolean;
   weeklyReportEnabled: boolean;
   monthlyReportEnabled: boolean;
+  // Virtual Signal Account Balance & Growth
+  initialBalanceUsd: number;
+  sizingMode: "RISK_PCT" | "FIXED_LOT";
+  riskPctPerSignal: number;
+  fixedLotSize: number;
+  showBalanceInCloseUpdates: boolean;
+  showBalanceInReports: boolean;
+  // Chart Screenshots
+  sendChartOnEntry: boolean;
+  sendChartOnClose: boolean;
+  // Pro Automation (Default OFF — user enables when ready)
+  partialTpAccountingEnabled: boolean;
+  autoPinActiveSignal: boolean;
+  milestoneAlertsEnabled: boolean;
+  autoWrapCardEnabled: boolean;
 }
 
 export const DEFAULT_GOLD_TG_SIGNAL_CONFIG: GoldTelegramSignalConfig = {
@@ -85,6 +111,18 @@ export const DEFAULT_GOLD_TG_SIGNAL_CONFIG: GoldTelegramSignalConfig = {
   dailyReportEnabled: true,
   weeklyReportEnabled: true,
   monthlyReportEnabled: true,
+  initialBalanceUsd: 1000,
+  sizingMode: "RISK_PCT",
+  riskPctPerSignal: 1.0,
+  fixedLotSize: 0.01,
+  showBalanceInCloseUpdates: true,
+  showBalanceInReports: true,
+  sendChartOnEntry: true,
+  sendChartOnClose: true,
+  partialTpAccountingEnabled: false,
+  autoPinActiveSignal: false,
+  milestoneAlertsEnabled: false,
+  autoWrapCardEnabled: false,
 };
 
 export type TelegramSignalStatus =
@@ -125,6 +163,7 @@ export interface TelegramTrackedSignal {
   closedAt: number | null;
   closePrice: number | null;
   netPips: number;
+  netUsd?: number;
   outcome: "WIN" | "LOSS" | "BREAKEVEN" | "NONE";
   shadowOutcome?: "WIN" | "LOSS" | "BREAKEVEN" | "PENDING";
   shadowNetPips?: number;
@@ -155,6 +194,9 @@ export interface GoldTelegramSignalState {
     weekly?: string;
     monthly?: string;
   };
+  currentBalanceUsd: number;
+  peakBalanceUsd: number;
+  lastMilestonePct: number;
 }
 
 export const DEFAULT_GOLD_TG_SIGNAL_STATE: GoldTelegramSignalState = {
@@ -166,6 +208,9 @@ export const DEFAULT_GOLD_TG_SIGNAL_STATE: GoldTelegramSignalState = {
   dailyDateKey: "",
   dailyPublishedCount: 0,
   lastReportSent: {},
+  currentBalanceUsd: 1000,
+  peakBalanceUsd: 1000,
+  lastMilestonePct: 0,
 };
 
 export interface SignalPnlReportStats {
@@ -222,7 +267,18 @@ export async function saveGoldTelegramSignalConfig(
 }
 
 export async function getGoldTelegramSignalState(): Promise<GoldTelegramSignalState> {
-  const saved = await getSettingValue<Partial<GoldTelegramSignalState>>(GOLD_TG_SIGNAL_STATE_KEY);
+  const [saved, cfg] = await Promise.all([
+    getSettingValue<Partial<GoldTelegramSignalState>>(GOLD_TG_SIGNAL_STATE_KEY),
+    getGoldTelegramSignalConfig(),
+  ]);
+  const curBal =
+    typeof saved?.currentBalanceUsd === "number" && Number.isFinite(saved.currentBalanceUsd)
+      ? saved.currentBalanceUsd
+      : cfg.initialBalanceUsd;
+  const peakBal =
+    typeof saved?.peakBalanceUsd === "number" && Number.isFinite(saved.peakBalanceUsd)
+      ? saved.peakBalanceUsd
+      : Math.max(curBal, cfg.initialBalanceUsd);
   return {
     ...DEFAULT_GOLD_TG_SIGNAL_STATE,
     ...(saved || {}),
@@ -231,6 +287,9 @@ export async function getGoldTelegramSignalState(): Promise<GoldTelegramSignalSt
     shadowSignals: Array.isArray(saved?.shadowSignals) ? saved.shadowSignals : [],
     failedDeliveries: Array.isArray(saved?.failedDeliveries) ? saved.failedDeliveries : [],
     lastReportSent: { ...(saved?.lastReportSent || {}) },
+    currentBalanceUsd: Number(curBal.toFixed(2)),
+    peakBalanceUsd: Number(peakBal.toFixed(2)),
+    lastMilestonePct: Number(saved?.lastMilestonePct || 0),
   };
 }
 
@@ -300,6 +359,67 @@ export async function sendChannelTelegramRaw(params: {
   } catch (err: any) {
     return { ok: false, messageId: null, error: err?.message || "Telegram network error" };
   }
+}
+
+export async function sendChannelTelegramPhoto(params: {
+  channelId: string;
+  pngBuffer: Buffer;
+  caption?: string;
+  filename?: string;
+}): Promise<{ ok: boolean; messageId: number | null; error?: string }> {
+  const token = getBotToken();
+  const chatId = normalizeChannelId(params.channelId);
+  if (!token) {
+    return { ok: false, messageId: null, error: "TELEGRAM_BOT_TOKEN is not configured" };
+  }
+  try {
+    const form = new FormData();
+    form.append("chat_id", chatId);
+    if (params.caption) form.append("caption", params.caption.slice(0, 1024));
+    const blob = new Blob([new Uint8Array(params.pngBuffer)], { type: "image/png" });
+    form.append("photo", blob, params.filename || "xauusd-chart.png");
+    const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/sendPhoto`, {
+      method: "POST",
+      body: form,
+      cache: "no-store",
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.ok) {
+      return {
+        ok: false,
+        messageId: null,
+        error: String(data?.description || `Telegram HTTP ${res.status}`),
+      };
+    }
+    return {
+      ok: true,
+      messageId: Number(data?.result?.message_id || 0) || null,
+    };
+  } catch (err: any) {
+    return { ok: false, messageId: null, error: err?.message || "Telegram photo network error" };
+  }
+}
+
+export async function pinChannelTelegramMessage(channelId: string, messageId: number | null): Promise<void> {
+  const token = getBotToken();
+  if (!token || !messageId) return;
+  await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/pinChatMessage`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ chat_id: normalizeChannelId(channelId), message_id: messageId, disable_notification: true }),
+    cache: "no-store",
+  }).catch(() => {});
+}
+
+export async function unpinChannelTelegramMessage(channelId: string, messageId: number | null): Promise<void> {
+  const token = getBotToken();
+  if (!token || !messageId) return;
+  await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/unpinChatMessage`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ chat_id: normalizeChannelId(channelId), message_id: messageId }),
+    cache: "no-store",
+  }).catch(() => {});
 }
 
 async function deliverOrQueue(
@@ -419,95 +539,99 @@ export function computeSignalPnlStats(
   periodLabel: string,
   fromMs?: number,
   toMs?: number
-): SignalPnlReportStats {
-  const filtered = completedSignals.filter((s) => {
-    if (s.outcome === "NONE") return false;
-    const t = s.closedAt || s.createdAt;
-    if (fromMs !== undefined && t < fromMs) return false;
-    if (toMs !== undefined && t > toMs) return false;
-    return true;
-  });
-
-  let wins = 0;
-  let losses = 0;
-  let breakevens = 0;
-  let winningPips = 0;
-  let losingPips = 0;
-
-  for (const s of filtered) {
-    if (s.outcome === "WIN" && s.netPips > 0) {
-      wins += 1;
-      winningPips += s.netPips;
-    } else if (s.outcome === "LOSS" && s.netPips < 0) {
-      losses += 1;
-      losingPips += Math.abs(s.netPips);
-    } else {
-      breakevens += 1;
-    }
-  }
-
-  const totalSignals = filtered.length;
-  const netPips = Number((winningPips - losingPips).toFixed(1));
-  const winRate = totalSignals > 0 ? Number(((wins / totalSignals) * 100).toFixed(2)) : 0;
-  const avgWinPips = wins > 0 ? Number((winningPips / wins).toFixed(1)) : 0;
-  const avgLossPips = losses > 0 ? Number((losingPips / losses).toFixed(1)) : 0;
-
-  return {
-    periodLabel,
-    totalSignals,
-    wins,
-    losses,
-    breakevens,
-    winRate,
-    winningPips: Number(winningPips.toFixed(1)),
-    losingPips: Number(losingPips.toFixed(1)),
-    netPips,
-    avgWinPips,
-    avgLossPips,
-  };
+) {
+  return computeCoreSignalPnlStats(completedSignals as any, periodLabel, fromMs, toMs);
 }
 
 export function formatTelegramPerformanceReport(
   title: string,
-  stats: SignalPnlReportStats
+  stats: any,
+  balanceInfo?: { initialBalanceUsd: number; currentBalanceUsd: number; showBalance?: boolean }
 ): string {
-  const winStr = `+${Math.round(stats.winningPips).toLocaleString("en-US")}`;
-  const lossStr = `-${Math.round(stats.losingPips).toLocaleString("en-US")}`;
-  const netSign = stats.netPips >= 0 ? "+" : "";
-  const netStr = `${netSign}${Math.round(stats.netPips).toLocaleString("en-US")}`;
+  return formatCorePerformanceReport(title, stats, balanceInfo);
+}
 
-  return [
-    `📊 ${title}`,
-    "",
-    `🟢 Winning Pips: ${winStr}`,
-    `🔴 Losing Pips: ${lossStr}`,
-    "",
-    `💰 Net Profit: ${netStr} Pips`,
-    "",
-    `✅ Wins: ${stats.wins}`,
-    `❌ Losses: ${stats.losses}`,
-    `⚖️ Breakeven: ${stats.breakevens}`,
-    "",
-    `🎯 Win Rate: ${stats.winRate.toFixed(2)}%`,
-  ].join("\n");
+function formatCloseBalanceLine(
+  sig: TelegramTrackedSignal,
+  cfg: GoldTelegramSignalConfig,
+  state: GoldTelegramSignalState
+): string {
+  if (!cfg.showBalanceInCloseUpdates || cfg.initialBalanceUsd <= 0) return "";
+  const usd = sig.netUsd ?? 0;
+  const usdSign = usd >= 0 ? "+" : "-";
+  const growthPct = ((state.currentBalanceUsd - cfg.initialBalanceUsd) / cfg.initialBalanceUsd) * 100;
+  const gSign = growthPct >= 0 ? "+" : "";
+  return `\n💼 Trade PnL: ${usdSign}$${Math.abs(usd).toFixed(2)} • Signal Balance: $${state.currentBalanceUsd.toFixed(2)} (${gSign}${growthPct.toFixed(2)}%)`;
+}
+
+async function handleClosedSignalExtras(params: {
+  cfg: GoldTelegramSignalConfig;
+  state: GoldTelegramSignalState;
+  sig: TelegramTrackedSignal;
+  closePrice: number;
+  reasonLabel: string;
+  caption: string;
+  candles?: ChartCardCandle[];
+  milestoneCrossed: number | null;
+}): Promise<void> {
+  const { cfg, state, sig, closePrice, reasonLabel, caption, candles, milestoneCrossed } = params;
+  if (cfg.autoPinActiveSignal && sig.telegramMessageId) {
+    await unpinChannelTelegramMessage(cfg.channelId, sig.telegramMessageId);
+  }
+  if (cfg.autoUpdatesEnabled) {
+    if (cfg.sendChartOnClose && candles && candles.length > 0) {
+      try {
+        const png = renderSignalResultChartPng({
+          signal: sig as any,
+          candles,
+          exitPrice: closePrice,
+          netPips: sig.netPips,
+          netUsd: cfg.showBalanceInCloseUpdates ? sig.netUsd : undefined,
+          reasonLabel,
+        });
+        const photoRes = await sendChannelTelegramPhoto({
+          channelId: cfg.channelId,
+          pngBuffer: png,
+          caption,
+          filename: `xauusd-close-${sig.id}.png`,
+        });
+        if (!photoRes.ok) {
+          await deliverOrQueue(state, cfg.channelId, caption);
+        }
+      } catch {
+        await deliverOrQueue(state, cfg.channelId, caption);
+      }
+    } else {
+      await deliverOrQueue(state, cfg.channelId, caption);
+    }
+  }
+  if (cfg.milestoneAlertsEnabled && milestoneCrossed !== null) {
+    const netUsd = state.currentBalanceUsd - cfg.initialBalanceUsd;
+    await deliverOrQueue(
+      state,
+      cfg.channelId,
+      `🚀 SIGNAL ACCOUNT MILESTONE: +${milestoneCrossed}% REACHED!\n💼 Initial: $${cfg.initialBalanceUsd.toFixed(2)} → Current: $${state.currentBalanceUsd.toFixed(2)} (+$${netUsd.toFixed(2)})`
+    );
+  }
 }
 
 function finalizeCompletedSignal(
   sig: TelegramTrackedSignal,
   closePrice: number,
   status: TelegramSignalStatus,
-  pipSize: number,
+  cfg: GoldTelegramSignalConfig,
+  state: GoldTelegramSignalState,
   now: number
-) {
-  const entry = sig.filledPrice ?? sig.entryMid;
-  const rawDelta = sig.side === "BUY" ? closePrice - entry : entry - closePrice;
-  const pips = priceDeltaToPips(rawDelta, pipSize);
+): number | null {
+  const pips = computeWeightedSignalPips(sig, closePrice, cfg.pipSize, cfg.partialTpAccountingEnabled);
   sig.status = status;
   sig.closePrice = Number(closePrice.toFixed(2));
   sig.closedAt = now;
   sig.netPips = pips;
   if (status === "EXPIRED" || status === "CANCELLED") {
     sig.outcome = "NONE";
+    sig.netUsd = 0;
+    return null;
   } else if (Math.abs(pips) <= 1.0) {
     sig.outcome = "BREAKEVEN";
   } else if (pips > 0) {
@@ -515,6 +639,21 @@ function finalizeCompletedSignal(
   } else {
     sig.outcome = "LOSS";
   }
+
+  const pnlUsd = computeVirtualSignalPnlUsd(sig, pips, state.currentBalanceUsd, cfg);
+  sig.netUsd = pnlUsd;
+  state.currentBalanceUsd = Number(Math.max(0, state.currentBalanceUsd + pnlUsd).toFixed(2));
+  state.peakBalanceUsd = Number(Math.max(state.peakBalanceUsd, state.currentBalanceUsd).toFixed(2));
+
+  const crossed = checkNextMilestonePct(
+    cfg.initialBalanceUsd,
+    state.currentBalanceUsd,
+    state.lastMilestonePct
+  );
+  if (crossed !== null) {
+    state.lastMilestonePct = crossed;
+  }
+  return crossed;
 }
 
 // Virtual trailing stop & today's summary are imported from ./goldSignalTelegramCore.
@@ -537,7 +676,7 @@ async function editSignalCardIfPresent(
 
 export async function processTelegramSignalTick(params: {
   livePrice: number;
-  candles?: Array<{ high: number; low: number; close: number }>;
+  candles?: ChartCardCandle[];
   analysis: ReturnType<typeof analyzeGoldSignals>;
   secondaryAnalysis?: ReturnType<typeof analyzeGoldSignals> | null;
   newsLocked: boolean;
@@ -596,9 +735,12 @@ export async function processTelegramSignalTick(params: {
     if (sig.status === "PENDING_ENTRY") {
       // Check expiry
       if (now >= sig.expiresAt) {
-        finalizeCompletedSignal(sig, livePrice, "EXPIRED", cfg.pipSize, now);
+        finalizeCompletedSignal(sig, livePrice, "EXPIRED", cfg, state, now);
         state.completedSignals.unshift(sig);
         dirty = true;
+        if (cfg.autoPinActiveSignal && sig.telegramMessageId) {
+          await unpinChannelTelegramMessage(cfg.channelId, sig.telegramMessageId);
+        }
         if (cfg.autoUpdatesEnabled) {
           await editSignalCardIfPresent(cfg, sig);
           await deliverOrQueue(
@@ -619,9 +761,12 @@ export async function processTelegramSignalTick(params: {
         (sig.side === "SELL" && livePrice <= sig.entryLow - cfg.invalidationDistanceUsd);
 
       if (hitSlBeforeEntry || ranAwayBeforeEntry) {
-        finalizeCompletedSignal(sig, livePrice, "CANCELLED", cfg.pipSize, now);
+        finalizeCompletedSignal(sig, livePrice, "CANCELLED", cfg, state, now);
         state.completedSignals.unshift(sig);
         dirty = true;
+        if (cfg.autoPinActiveSignal && sig.telegramMessageId) {
+          await unpinChannelTelegramMessage(cfg.channelId, sig.telegramMessageId);
+        }
         if (cfg.autoUpdatesEnabled) {
           await editSignalCardIfPresent(cfg, sig);
           const reason = hitSlBeforeEntry
@@ -669,7 +814,7 @@ export async function processTelegramSignalTick(params: {
       (sig.side === "SELL" && livePrice >= sig.currentSl);
     if (slHit) {
       const slWasMoved = Math.abs(sig.currentSl - sig.initialSl) >= 0.01;
-      finalizeCompletedSignal(sig, sig.currentSl, "SL_HIT", cfg.pipSize, now);
+      const milestone = finalizeCompletedSignal(sig, sig.currentSl, "SL_HIT", cfg, state, now);
       if (slWasMoved) {
         sig.shadowOutcome = "PENDING";
         const finalTp =
@@ -693,22 +838,27 @@ export async function processTelegramSignalTick(params: {
       }
       state.completedSignals.unshift(sig);
       dirty = true;
-      if (cfg.autoUpdatesEnabled) {
-        await editSignalCardIfPresent(cfg, sig);
-        const sign = sig.netPips >= 0 ? "+" : "";
-        const emoji = sig.netPips > 1 ? "🔒" : Math.abs(sig.netPips) <= 1 ? "⚖️" : "🛑";
-        const label =
-          sig.netPips > 1
-            ? "Profit-Locked Stop Hit"
-            : Math.abs(sig.netPips) <= 1
-              ? "Breakeven Stop Hit"
-              : "Stop Loss Hit";
-        await deliverOrQueue(
-          state,
-          cfg.channelId,
-          `${emoji} ${label}: ${sig.side} closed @ ${sig.currentSl.toFixed(2)} (${sign}${sig.netPips.toFixed(1)} pips)\n\n${formatTodaySummaryBlock(state.completedSignals, now)}`
-        );
-      }
+      await editSignalCardIfPresent(cfg, sig);
+      const sign = sig.netPips >= 0 ? "+" : "";
+      const emoji = sig.netPips > 1 ? "🔒" : Math.abs(sig.netPips) <= 1 ? "⚖️" : "🛑";
+      const label =
+        sig.netPips > 1
+          ? "Profit-Locked Stop Hit"
+          : Math.abs(sig.netPips) <= 1
+            ? "Breakeven Stop Hit"
+            : "Stop Loss Hit";
+      const reasonShort = sig.netPips > 1 ? "PROFIT LOCK" : Math.abs(sig.netPips) <= 1 ? "BREAKEVEN" : "SL HIT";
+      const caption = `${emoji} ${label}: ${sig.side} closed @ ${sig.currentSl.toFixed(2)} (${sign}${sig.netPips.toFixed(1)} pips)${formatCloseBalanceLine(sig, cfg, state)}\n\n${formatTodaySummaryBlock(state.completedSignals, now)}`;
+      await handleClosedSignalExtras({
+        cfg,
+        state,
+        sig,
+        closePrice: sig.currentSl,
+        reasonLabel: reasonShort,
+        caption,
+        candles,
+        milestoneCrossed: milestone,
+      });
       continue;
     }
 
@@ -757,17 +907,21 @@ export async function processTelegramSignalTick(params: {
     }
     if (hitTp3 && sig.tp3 !== null) {
       sig.tp3Hit = true;
-      finalizeCompletedSignal(sig, sig.tp3, "TP3_HIT", cfg.pipSize, now);
+      const milestone = finalizeCompletedSignal(sig, sig.tp3, "TP3_HIT", cfg, state, now);
       state.completedSignals.unshift(sig);
       dirty = true;
-      if (cfg.autoUpdatesEnabled) {
-        await editSignalCardIfPresent(cfg, sig);
-        await deliverOrQueue(
-          state,
-          cfg.channelId,
-          `🏆 TP3 Reached @ ${sig.tp3.toFixed(2)} (+${sig.netPips.toFixed(1)} pips) — Full Target Complete!\n\n${formatTodaySummaryBlock(state.completedSignals, now)}`
-        );
-      }
+      await editSignalCardIfPresent(cfg, sig);
+      const caption = `🏆 TP3 Reached @ ${sig.tp3.toFixed(2)} (+${sig.netPips.toFixed(1)} pips) — Full Target Complete!${formatCloseBalanceLine(sig, cfg, state)}\n\n${formatTodaySummaryBlock(state.completedSignals, now)}`;
+      await handleClosedSignalExtras({
+        cfg,
+        state,
+        sig,
+        closePrice: sig.tp3,
+        reasonLabel: "TP3 HIT",
+        caption,
+        candles,
+        milestoneCrossed: milestone,
+      });
       continue;
     }
 
@@ -778,23 +932,28 @@ export async function processTelegramSignalTick(params: {
     ) {
       const targetPrice = sig.tpTargetsCount === 1 ? sig.tp1 : (sig.tp2 ?? sig.tp1);
       const hitStatus = sig.tpTargetsCount === 1 ? "TP1_HIT" : "TP2_HIT";
-      finalizeCompletedSignal(
+      const milestone = finalizeCompletedSignal(
         sig,
         targetPrice,
         hitStatus,
-        cfg.pipSize,
+        cfg,
+        state,
         now
       );
       state.completedSignals.unshift(sig);
       dirty = true;
-      if (cfg.autoUpdatesEnabled) {
-        await editSignalCardIfPresent(cfg, sig);
-        await deliverOrQueue(
-          state,
-          cfg.channelId,
-          `🏆 Target Complete (${hitStatus.replace("_", " ")}) @ ${targetPrice.toFixed(2)} (+${sig.netPips.toFixed(1)} pips)\n\n${formatTodaySummaryBlock(state.completedSignals, now)}`
-        );
-      }
+      await editSignalCardIfPresent(cfg, sig);
+      const caption = `🏆 Target Complete (${hitStatus.replace("_", " ")}) @ ${targetPrice.toFixed(2)} (+${sig.netPips.toFixed(1)} pips)${formatCloseBalanceLine(sig, cfg, state)}\n\n${formatTodaySummaryBlock(state.completedSignals, now)}`;
+      await handleClosedSignalExtras({
+        cfg,
+        state,
+        sig,
+        closePrice: targetPrice,
+        reasonLabel: hitStatus.replace("_", " "),
+        caption,
+        candles,
+        milestoneCrossed: milestone,
+      });
       continue;
     }
 
@@ -962,8 +1121,29 @@ export async function processTelegramSignalTick(params: {
           };
 
           const msgText = formatTelegramSignalMessage(newSig);
-          const sent = await deliverOrQueue(state, cfg.channelId, msgText);
+          let sent: { ok: boolean; messageId: number | null; error?: string };
+          if (cfg.sendChartOnEntry && candles && candles.length > 0) {
+            try {
+              const png = renderSignalEntryChartPng({ signal: newSig as any, candles });
+              sent = await sendChannelTelegramPhoto({
+                channelId: cfg.channelId,
+                pngBuffer: png,
+                caption: msgText,
+                filename: `xauusd-entry-${newSig.id}.png`,
+              });
+              if (!sent.ok) {
+                sent = await deliverOrQueue(state, cfg.channelId, msgText);
+              }
+            } catch {
+              sent = await deliverOrQueue(state, cfg.channelId, msgText);
+            }
+          } else {
+            sent = await deliverOrQueue(state, cfg.channelId, msgText);
+          }
           newSig.telegramMessageId = sent.messageId;
+          if (cfg.autoPinActiveSignal && sent.messageId) {
+            await pinChannelTelegramMessage(cfg.channelId, sent.messageId);
+          }
           state.activeSignals.unshift(newSig);
           state.lastPublishedAt = now;
           state.dailyPublishedCount += 1;
@@ -980,11 +1160,33 @@ export async function processTelegramSignalTick(params: {
   const utcDay = utcNow.getUTCDay(); // 0=Sun, 5=Fri
   const utcDate = utcNow.getUTCDate();
 
+  const balInfo = {
+    initialBalanceUsd: cfg.initialBalanceUsd,
+    currentBalanceUsd: state.currentBalanceUsd,
+    showBalance: cfg.showBalanceInReports,
+  };
+
   if (cfg.dailyReportEnabled && utcHr === 21 && utcMin <= 15 && state.lastReportSent.daily !== todayKey) {
     const dayStart = Date.UTC(utcNow.getUTCFullYear(), utcNow.getUTCMonth(), utcDate, 0, 0, 0);
     const stats = computeSignalPnlStats(state.completedSignals, `Daily (${todayKey})`, dayStart, now);
     if (stats.totalSignals > 0) {
-      await deliverOrQueue(state, cfg.channelId, formatTelegramPerformanceReport("DAILY PERFORMANCE REPORT", stats));
+      const reportText = formatTelegramPerformanceReport("DAILY PERFORMANCE REPORT", stats, balInfo);
+      if (cfg.autoWrapCardEnabled) {
+        try {
+          const wrapPng = renderSummaryWrapCardPng({
+            title: "DAILY PERFORMANCE WRAP",
+            stats: stats as any,
+            initialBalanceUsd: cfg.showBalanceInReports ? cfg.initialBalanceUsd : undefined,
+            currentBalanceUsd: cfg.showBalanceInReports ? state.currentBalanceUsd : undefined,
+          });
+          const pRes = await sendChannelTelegramPhoto({ channelId: cfg.channelId, pngBuffer: wrapPng, caption: reportText, filename: "daily-wrap.png" });
+          if (!pRes.ok) await deliverOrQueue(state, cfg.channelId, reportText);
+        } catch {
+          await deliverOrQueue(state, cfg.channelId, reportText);
+        }
+      } else {
+        await deliverOrQueue(state, cfg.channelId, reportText);
+      }
       state.lastReportSent.daily = todayKey;
       dirty = true;
     }
@@ -994,7 +1196,23 @@ export async function processTelegramSignalTick(params: {
     const weekStart = now - 7 * 24 * 60 * 60 * 1000;
     const stats = computeSignalPnlStats(state.completedSignals, "Weekly (Last 7 Days)", weekStart, now);
     if (stats.totalSignals > 0) {
-      await deliverOrQueue(state, cfg.channelId, formatTelegramPerformanceReport("WEEKLY PERFORMANCE REPORT", stats));
+      const reportText = formatTelegramPerformanceReport("WEEKLY PERFORMANCE REPORT", stats, balInfo);
+      if (cfg.autoWrapCardEnabled) {
+        try {
+          const wrapPng = renderSummaryWrapCardPng({
+            title: "WEEKLY PERFORMANCE WRAP",
+            stats: stats as any,
+            initialBalanceUsd: cfg.showBalanceInReports ? cfg.initialBalanceUsd : undefined,
+            currentBalanceUsd: cfg.showBalanceInReports ? state.currentBalanceUsd : undefined,
+          });
+          const pRes = await sendChannelTelegramPhoto({ channelId: cfg.channelId, pngBuffer: wrapPng, caption: reportText, filename: "weekly-wrap.png" });
+          if (!pRes.ok) await deliverOrQueue(state, cfg.channelId, reportText);
+        } catch {
+          await deliverOrQueue(state, cfg.channelId, reportText);
+        }
+      } else {
+        await deliverOrQueue(state, cfg.channelId, reportText);
+      }
       state.lastReportSent.weekly = todayKey;
       dirty = true;
     }
@@ -1006,7 +1224,7 @@ export async function processTelegramSignalTick(params: {
     const prevMonthEnd = Date.UTC(utcNow.getUTCFullYear(), utcNow.getUTCMonth(), 1) - 1;
     const stats = computeSignalPnlStats(state.completedSignals, "Monthly", prevMonthStart, prevMonthEnd);
     if (stats.totalSignals > 0) {
-      await deliverOrQueue(state, cfg.channelId, formatTelegramPerformanceReport("MONTHLY PERFORMANCE REPORT", stats));
+      await deliverOrQueue(state, cfg.channelId, formatTelegramPerformanceReport("MONTHLY PERFORMANCE REPORT", stats, balInfo));
       state.lastReportSent.monthly = monthKey;
       dirty = true;
     }

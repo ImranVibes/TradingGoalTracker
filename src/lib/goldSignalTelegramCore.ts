@@ -34,6 +34,21 @@ export interface GoldTelegramSignalConfig {
   dailyReportEnabled: boolean;
   weeklyReportEnabled: boolean;
   monthlyReportEnabled: boolean;
+  // Virtual Signal Account Balance & Growth
+  initialBalanceUsd: number;
+  sizingMode: "RISK_PCT" | "FIXED_LOT";
+  riskPctPerSignal: number;
+  fixedLotSize: number;
+  showBalanceInCloseUpdates: boolean;
+  showBalanceInReports: boolean;
+  // Chart Screenshots
+  sendChartOnEntry: boolean;
+  sendChartOnClose: boolean;
+  // Pro Automation (Default OFF — user enables when ready)
+  partialTpAccountingEnabled: boolean;
+  autoPinActiveSignal: boolean;
+  milestoneAlertsEnabled: boolean;
+  autoWrapCardEnabled: boolean;
 }
 
 export const DEFAULT_GOLD_TG_SIGNAL_CONFIG: GoldTelegramSignalConfig = {
@@ -70,6 +85,18 @@ export const DEFAULT_GOLD_TG_SIGNAL_CONFIG: GoldTelegramSignalConfig = {
   dailyReportEnabled: true,
   weeklyReportEnabled: true,
   monthlyReportEnabled: true,
+  initialBalanceUsd: 1000,
+  sizingMode: "RISK_PCT",
+  riskPctPerSignal: 1.0,
+  fixedLotSize: 0.01,
+  showBalanceInCloseUpdates: true,
+  showBalanceInReports: true,
+  sendChartOnEntry: true,
+  sendChartOnClose: true,
+  partialTpAccountingEnabled: false,
+  autoPinActiveSignal: false,
+  milestoneAlertsEnabled: false,
+  autoWrapCardEnabled: false,
 };
 
 export type TelegramSignalStatus =
@@ -110,6 +137,7 @@ export interface TelegramTrackedSignal {
   closedAt: number | null;
   closePrice: number | null;
   netPips: number;
+  netUsd?: number;
   outcome: "WIN" | "LOSS" | "BREAKEVEN" | "NONE";
   shadowOutcome?: "WIN" | "LOSS" | "BREAKEVEN" | "PENDING";
   shadowNetPips?: number;
@@ -298,9 +326,77 @@ export function computeSignalPnlStats(
   };
 }
 
+export function computeWeightedSignalPips(
+  sig: Pick<TelegramTrackedSignal, "side" | "filledPrice" | "entryMid" | "tp1" | "tp2" | "tp1Hit" | "tp2Hit" | "tpTargetsCount">,
+  closePrice: number,
+  pipSize = 0.1,
+  partialTpEnabled = false
+): number {
+  const entry = sig.filledPrice ?? sig.entryMid;
+  const toPips = (px: number) =>
+    priceDeltaToPips(sig.side === "BUY" ? px - entry : entry - px, pipSize);
+
+  if (!partialTpEnabled || (!sig.tp1Hit && !sig.tp2Hit)) {
+    return toPips(closePrice);
+  }
+
+  let realized = 0;
+  let remainingWeight = 1.0;
+  if (sig.tp1Hit) {
+    const w1 = sig.tpTargetsCount === 1 ? 1.0 : sig.tpTargetsCount === 2 ? 0.5 : 0.4;
+    realized += toPips(sig.tp1) * w1;
+    remainingWeight -= w1;
+  }
+  if (sig.tp2Hit && sig.tp2 !== null && sig.tp2 !== undefined) {
+    const w2 = sig.tpTargetsCount === 2 ? remainingWeight : 0.3;
+    realized += toPips(sig.tp2) * w2;
+    remainingWeight -= w2;
+  }
+  if (remainingWeight > 0) {
+    realized += toPips(closePrice) * remainingWeight;
+  }
+  return Number(realized.toFixed(1));
+}
+
+export function computeVirtualSignalPnlUsd(
+  sig: Pick<TelegramTrackedSignal, "filledPrice" | "entryMid" | "initialSl">,
+  netPips: number,
+  currentBalanceUsd: number,
+  cfg: Pick<GoldTelegramSignalConfig, "sizingMode" | "riskPctPerSignal" | "fixedLotSize" | "pipSize">
+): number {
+  const pipSize = Math.max(0.001, cfg.pipSize || 0.1);
+  if (cfg.sizingMode === "FIXED_LOT") {
+    const lots = Math.max(0.01, Number(cfg.fixedLotSize) || 0.01);
+    return Number((netPips * pipSize * 100 * lots).toFixed(2));
+  }
+  const entry = sig.filledPrice ?? sig.entryMid;
+  const slPips = Math.max(1, priceDeltaToPips(Math.abs(entry - sig.initialSl), pipSize));
+  const riskUsd = Math.max(0, currentBalanceUsd) * (Math.max(0.1, Number(cfg.riskPctPerSignal) || 1.0) / 100);
+  return Number((riskUsd * (netPips / slPips)).toFixed(2));
+}
+
+export const SIGNAL_MILESTONE_THRESHOLDS = [10, 25, 50, 100, 150, 200, 300, 500, 1000];
+
+export function checkNextMilestonePct(
+  initialBalanceUsd: number,
+  currentBalanceUsd: number,
+  lastMilestonePct: number
+): number | null {
+  if (!Number.isFinite(initialBalanceUsd) || initialBalanceUsd <= 0) return null;
+  const growthPct = ((currentBalanceUsd - initialBalanceUsd) / initialBalanceUsd) * 100;
+  let highest: number | null = null;
+  for (const t of SIGNAL_MILESTONE_THRESHOLDS) {
+    if (growthPct >= t && t > lastMilestonePct) {
+      highest = t;
+    }
+  }
+  return highest;
+}
+
 export function formatTelegramPerformanceReport(
   title: string,
-  stats: SignalPnlReportStats
+  stats: SignalPnlReportStats,
+  balanceInfo?: { initialBalanceUsd: number; currentBalanceUsd: number; showBalance?: boolean }
 ): string {
   const winStr = `+${Math.round(stats.winningPips).toLocaleString("en-US")}`;
   const lossStr = `-${Math.round(stats.losingPips).toLocaleString("en-US")}`;
@@ -311,7 +407,7 @@ export function formatTelegramPerformanceReport(
   const rawWinStr = `+${Math.round(stats.rawWinningPips).toLocaleString("en-US")}`;
   const rawLossStr = `-${Math.round(stats.rawLosingPips).toLocaleString("en-US")}`;
 
-  return [
+  const lines = [
     `📊 ${title}`,
     "",
     `🟢 Winning Pips: ${winStr}`,
@@ -328,7 +424,23 @@ export function formatTelegramPerformanceReport(
     `🔄 Trailing SL vs. Raw (No-Trail):`,
     `• With Trailing SL: ${netStr} Pips (${winStr} / ${lossStr})`,
     `• Raw (No Trailing): ${rawNetStr} Pips (${rawWinStr} / ${rawLossStr})${stats.rawPendingCount > 0 ? ` [${stats.rawPendingCount} pending]` : ""}`,
-  ].join("\n");
+  ];
+
+  if (balanceInfo?.showBalance && balanceInfo.initialBalanceUsd > 0) {
+    const netUsd = balanceInfo.currentBalanceUsd - balanceInfo.initialBalanceUsd;
+    const growthPct = (netUsd / balanceInfo.initialBalanceUsd) * 100;
+    const usdSign = netUsd >= 0 ? "+" : "-";
+    const pctSign = growthPct >= 0 ? "+" : "";
+    lines.push(
+      "",
+      `💼 Signal Account Growth:`,
+      `• Initial Balance: $${balanceInfo.initialBalanceUsd.toFixed(2)}`,
+      `• Current Balance: $${balanceInfo.currentBalanceUsd.toFixed(2)}`,
+      `• Total PnL: ${usdSign}$${Math.abs(netUsd).toFixed(2)} (${pctSign}${growthPct.toFixed(2)}%)`
+    );
+  }
+
+  return lines.join("\n");
 }
 
 export function formatTodaySummaryBlock(
