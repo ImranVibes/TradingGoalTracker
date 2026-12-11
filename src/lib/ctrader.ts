@@ -793,8 +793,64 @@ export async function closeCTraderPosition(params: {
   });
 }
 
-// Public fallback Gold feed (Binance XAUUSDT Futures) for chart/signal preview when cTrader is not yet OAuth-linked
+const YF_INTERVAL_MAP: Record<string, { interval: string; range: string }> = {
+  "1m": { interval: "1m", range: "1d" },
+  "3m": { interval: "2m", range: "5d" },
+  "5m": { interval: "5m", range: "5d" },
+  "15m": { interval: "15m", range: "1mo" },
+  "30m": { interval: "30m", range: "1mo" },
+  "1h": { interval: "1h", range: "3mo" },
+  "4h": { interval: "1h", range: "6mo" },
+  "1d": { interval: "1d", range: "2y" },
+};
+
+async function fetchYahooGoldCandles(timeframe: string, limit = 200): Promise<GoldCandle[]> {
+  const cfg = YF_INTERVAL_MAP[timeframe] || YF_INTERVAL_MAP["5m"];
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/GC=F?interval=${encodeURIComponent(cfg.interval)}&range=${encodeURIComponent(cfg.range)}`;
+  try {
+    const res = await fetch(url, {
+      headers: { "User-Agent": "Mozilla/5.0" },
+      cache: "no-store",
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) return [];
+    const json: any = await res.json().catch(() => null);
+    const result = json?.chart?.result?.[0];
+    const timestamps: number[] = result?.timestamp || [];
+    const q = result?.indicators?.quote?.[0];
+    if (!Array.isArray(timestamps) || !q) return [];
+    const out: GoldCandle[] = [];
+    for (let i = 0; i < timestamps.length; i++) {
+      const t = Number(timestamps[i]);
+      const o = Number(q.open?.[i]);
+      const h = Number(q.high?.[i]);
+      const l = Number(q.low?.[i]);
+      const c = Number(q.close?.[i]);
+      const v = Number(q.volume?.[i] || 0);
+      if (Number.isFinite(t) && t > 0 && Number.isFinite(c) && c > 0 && Number.isFinite(o) && o > 0) {
+        out.push({
+          time: t,
+          open: o,
+          high: Math.max(h || c, o, c),
+          low: Math.min(l || c, o, c),
+          close: c,
+          volume: Number.isFinite(v) ? v : 0,
+        });
+      }
+    }
+    return out.slice(-limit);
+  } catch {
+    return [];
+  }
+}
+
+// Public fallback Gold feed (Yahoo Finance Gold XAUUSD primary, Binance emergency backup only)
 export async function fetchFallbackGoldCandles(timeframe: string, limit = 200): Promise<GoldCandle[]> {
+  const yfCandles = await fetchYahooGoldCandles(timeframe, limit);
+  if (yfCandles.length > 20) {
+    return yfCandles;
+  }
+
   const binanceInterval = ["1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d"].includes(timeframe) ? timeframe : "5m";
   const url = `https://fapi.binance.com/fapi/v1/klines?symbol=XAUUSDT&interval=${binanceInterval}&limit=${limit}`;
 
@@ -807,12 +863,11 @@ export async function fetchFallbackGoldCandles(timeframe: string, limit = 200): 
         signal: AbortSignal.timeout(12_000),
       });
       if (!res.ok) {
-        console.warn(`[GoldFeed] Binance XAUUSDT ${timeframe} returned HTTP ${res.status}`);
+        console.warn(`[GoldFeed] Emergency fallback ${timeframe} returned HTTP ${res.status}`);
         return [];
       }
       const data: any[] = await res.json();
       if (!Array.isArray(data)) {
-        console.warn(`[GoldFeed] Binance XAUUSDT ${timeframe} returned an unexpected payload`);
         return [];
       }
       return data.map((k) => ({
@@ -827,11 +882,11 @@ export async function fetchFallbackGoldCandles(timeframe: string, limit = 200): 
       const cause = err?.cause?.code || err?.cause?.message || err?.name || err?.message || "unknown error";
       if (attempt === 2) {
         console.error(
-          `[GoldFeed] Binance XAUUSDT ${timeframe} fetch failed after retry (${cause}) — cycle will continue without fresh candles`
+          `[GoldFeed] Fallback ${timeframe} fetch failed after retry (${cause}) — cycle will continue without fresh candles`
         );
         return [];
       }
-      console.warn(`[GoldFeed] Binance XAUUSDT ${timeframe} fetch failed (${cause}), retrying…`);
+      console.warn(`[GoldFeed] Fallback ${timeframe} fetch failed (${cause}), retrying…`);
       await new Promise((resolve) => setTimeout(resolve, 750));
     }
   }

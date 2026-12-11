@@ -11,7 +11,7 @@ import { fetchFallbackGoldCandles } from "./ctrader";
 import { getExnessGoldCandles, getGoldExnessConfig } from "./goldExness";
 import { getMt5GoldCandles, getGoldMt5Config } from "./goldMt5";
 
-export type GoldFeedSource = "EXNESS_API" | "MT5_BROKER" | "BINANCE_XAUUSDT";
+export type GoldFeedSource = "EXNESS_API" | "MT5_BROKER" | "YAHOO_GOLD" | "BINANCE_XAUUSDT";
 
 export interface GoldFeedResult {
   candles: GoldCandle[];
@@ -29,8 +29,12 @@ export function getLastGoldFeedMeta() {
   return lastFeedMeta;
 }
 
-/** Broker candles when Exness API or MT5 is connected; otherwise the exchange proxy, clearly labelled. */
-export async function fetchGoldFeed(timeframe: string, limit = 500): Promise<GoldFeedResult> {
+/** Broker candles when Exness API or MT5 is connected; otherwise Yahoo Gold XAUUSD fallback. */
+export async function fetchGoldFeed(
+  timeframe: string,
+  limit = 500,
+  trackMeta = true
+): Promise<GoldFeedResult> {
   const exnessCfg = await getGoldExnessConfig().catch(() => null);
   let exnessErrMsg: string | null = null;
 
@@ -40,7 +44,9 @@ export async function fetchGoldFeed(timeframe: string, limit = 500): Promise<Gol
       if (candles.length > 20) {
         const last = candles[candles.length - 1];
         const staleMs = Math.abs(Date.now() - last.time * 1000);
-        lastFeedMeta = { source: "EXNESS_API", spreadUsd: null, at: Date.now() };
+        if (trackMeta) {
+          lastFeedMeta = { source: "EXNESS_API", spreadUsd: null, at: Date.now() };
+        }
         return {
           candles,
           source: "EXNESS_API",
@@ -63,7 +69,9 @@ export async function fetchGoldFeed(timeframe: string, limit = 500): Promise<Gol
       if (candles.length > 20) {
         const last = candles[candles.length - 1];
         const staleMs = Math.abs(Date.now() - last.time * 1000);
-        lastFeedMeta = { source: "MT5_BROKER", spreadUsd: null, at: Date.now() };
+        if (trackMeta) {
+          lastFeedMeta = { source: "MT5_BROKER", spreadUsd: null, at: Date.now() };
+        }
         return {
           candles,
           source: "MT5_BROKER",
@@ -74,13 +82,15 @@ export async function fetchGoldFeed(timeframe: string, limit = 500): Promise<Gol
         };
       }
     } catch (err: any) {
-      // Fall through to the proxy feed, but report why the broker feed was unavailable.
+      // Fall through to Yahoo Gold XAUUSD fallback, and report why broker feed was unavailable.
       const proxy = await fetchFallbackGoldCandles(timeframe, limit);
-      lastFeedMeta = { source: "BINANCE_XAUUSDT", spreadUsd: null, at: Date.now() };
+      if (trackMeta) {
+        lastFeedMeta = { source: "YAHOO_GOLD", spreadUsd: null, at: Date.now() };
+      }
       return {
         candles: proxy,
-        source: "BINANCE_XAUUSDT",
-        symbol: "XAUUSDT",
+        source: "YAHOO_GOLD",
+        symbol: "XAUUSD",
         spreadUsd: null,
         staleMs: null,
         error: `MT5 feed unavailable: ${err?.message || "unknown error"}`,
@@ -89,11 +99,13 @@ export async function fetchGoldFeed(timeframe: string, limit = 500): Promise<Gol
   }
 
   const proxy = await fetchFallbackGoldCandles(timeframe, limit);
-  lastFeedMeta = { source: "BINANCE_XAUUSDT", spreadUsd: null, at: Date.now() };
+  if (trackMeta) {
+    lastFeedMeta = { source: "YAHOO_GOLD", spreadUsd: null, at: Date.now() };
+  }
   return {
     candles: proxy,
-    source: "BINANCE_XAUUSDT",
-    symbol: "XAUUSDT",
+    source: "YAHOO_GOLD",
+    symbol: "XAUUSD",
     spreadUsd: null,
     staleMs: null,
     error: exnessErrMsg || (mt5Cfg?.enabled ? "MT5 account not configured" : "Broker feed disabled"),

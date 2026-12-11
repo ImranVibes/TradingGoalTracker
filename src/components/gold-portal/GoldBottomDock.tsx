@@ -44,6 +44,17 @@ interface GoldBottomDockProps {
   onClosePos: (pos: CTraderPosition, pct?: number) => void;
   activeSignals: GoldSignal[];
   readiness?: TradeReadinessReport | null;
+  tradeStatus?: {
+    status: string;
+    headline: string;
+    reasons: string[];
+    feedSource: string;
+    session: string;
+    condition: string;
+    atr: number;
+    adx: number;
+    spreadUsd: number | null;
+  } | null;
   signalHistory: GoldSignal[];
   onExecuteSignal: (sig: GoldSignal) => void;
   deals: CTraderDeal[];
@@ -101,6 +112,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
   onClosePos,
   activeSignals,
   readiness,
+  tradeStatus,
   signalHistory,
   onExecuteSignal,
   deals,
@@ -304,7 +316,9 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
 
   const combinedSignals = useMemo(() => {
     const histOnly = signalHistory.filter((h) => !activeSignals.some((a) => a.id === h.id));
-    return [...activeSignals, ...histOnly].slice(0, 15);
+    return [...activeSignals, ...histOnly]
+      .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
+      .slice(0, 20);
   }, [activeSignals, signalHistory]);
 
   const liveBridgeActive = mt5Active || binanceActive;
@@ -452,6 +466,38 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
         {/* 2. SIGNAL FEED (Advanced Signal Intelligence + Live Trade Readiness) */}
         {dockTab === "signals" && (
           <div className="space-y-3">
+            {tradeStatus && (
+              <div
+                className={`p-3 rounded-xl border text-xs space-y-1.5 ${
+                  tradeStatus.status === "READY"
+                    ? "bg-emerald-500/10 border-emerald-500/30"
+                    : tradeStatus.status === "BLOCKED"
+                      ? "bg-rose-500/10 border-rose-500/30"
+                      : "bg-slate-900/90 border-slate-800"
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-semibold text-slate-100">
+                    Bot Status: <span className="text-amber-300">{tradeStatus.headline}</span>
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-400">
+                    {tradeStatus.session} • {tradeStatus.condition} • ADX {Number(tradeStatus.adx || 0).toFixed(1)} • ATR ${Number(tradeStatus.atr || 0).toFixed(2)} • Feed: {tradeStatus.feedSource}
+                  </div>
+                </div>
+                {tradeStatus.reasons.length > 1 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {tradeStatus.reasons.map((r, idx) => (
+                      <span
+                        key={idx}
+                        className="px-2 py-0.5 rounded bg-slate-950/80 border border-slate-800 text-[10px] font-mono text-slate-300"
+                      >
+                        {r}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
             {readiness && (
               <div className="p-3.5 rounded-xl bg-slate-900/80 border border-amber-500/25 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">

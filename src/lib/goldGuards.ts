@@ -48,7 +48,7 @@ export interface GoldGuardInput {
   now: Date;
   spreadUsd: number | null;
   quoteAgeSec: number | null;
-  feedSource: "EXNESS_API" | "MT5_BROKER" | "BINANCE_XAUUSDT";
+  feedSource: "EXNESS_API" | "MT5_BROKER" | "YAHOO_GOLD" | "BINANCE_XAUUSDT";
   openPositions: Array<{ lots: number; entryPrice: number; currentPrice?: number; side: string }>;
   newLots: number;
   entryPrice: number;
@@ -92,7 +92,11 @@ export function evaluateGoldGuards(input: GoldGuardInput, guards: GoldExecutionG
   const warnings: string[] = [];
 
   if (guards.requireBrokerFeed && input.feedSource !== "EXNESS_API" && input.feedSource !== "MT5_BROKER") {
-    blockers.push("Chart is on the exchange proxy (XAUUSDT), not your broker XAUUSD");
+    blockers.push(
+      input.feedSource === "YAHOO_GOLD"
+        ? "Chart is on Yahoo Gold fallback, not your broker XAUUSD"
+        : "Chart is on the exchange proxy (XAUUSDT), not your broker XAUUSD"
+    );
   }
 
   if (guards.maxSpreadUsd > 0 && input.spreadUsd !== null && input.spreadUsd > guards.maxSpreadUsd) {

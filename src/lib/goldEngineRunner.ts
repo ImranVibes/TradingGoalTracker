@@ -106,8 +106,9 @@ async function getCachedHtfCandles(tf: "1h" | "4h" | "1d", ttlMs: number): Promi
   if (entry && Date.now() - entry.fetchedAt < ttlMs) {
     return entry.candles;
   }
-  // HTF context must come from the same feed as the entry timeframe (broker first).
-  const feed = await fetchGoldFeed(tf, 120);
+  // HTF context must come from the same feed as the entry timeframe (broker first),
+  // without overwriting lastFeedMeta for the primary trading timeframe.
+  const feed = await fetchGoldFeed(tf, 120, false);
   const candles = feed.candles;
   if (candles.length > 0) {
     htfCache[tf] = { candles, fetchedAt: Date.now() };
@@ -1808,9 +1809,59 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         session: analysis.overview.session,
         bias: analysis.overview.h1,
       },
-      activeSignals: combinedSignals,
+      activeSignals: [...combinedSignals].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0)),
       readiness: (analysis as any).readiness || null,
-      signalHistory: state.signals,
+      tradeStatus: (() => {
+        const feedMeta = getLastGoldFeedMeta();
+        const reasons: string[] = [];
+        const actionableCount = combinedSignals.filter((s) => s.status === "ACTIVE").length;
+        const filteredCount = combinedSignals.filter((s) => s.status === "CONFLICT_FILTERED").length;
+        const blockedCount = combinedSignals.filter((s) => s.status === "BLOCKED_RISK").length;
+        const openPosCount = (activeBrokerSnap?.positions || []).length;
+
+        if (newsLockout.isLocked) reasons.push(`News Lockout (${newsLockout.reason || "High-Impact Event"})`);
+        if (config.mode !== "FULL_AUTO") reasons.push(`Bot Mode is ${config.mode} (not FULL_AUTO)`);
+        if (openPosCount >= (config.maxOpenPositions || 1)) {
+          reasons.push(`Open Position Cap reached (${openPosCount}/${config.maxOpenPositions || 1})`);
+        }
+        if (config.skipDeadChop && analysis.overview.adx < 16) {
+          reasons.push(`Low ADX Chop (${analysis.overview.adx.toFixed(1)} < 16) — Chop filter active`);
+        }
+        if (filteredCount > 0 && actionableCount === 0) {
+          reasons.push(`BUY & SELL conflicted on this bar (${filteredCount} conflict-filtered)`);
+        }
+        if (blockedCount > 0 && actionableCount === 0) {
+          const blk = combinedSignals.find((s) => s.status === "BLOCKED_RISK")?.blockReason;
+          if (blk) reasons.push(blk);
+        }
+        if (reasons.length === 0 && actionableCount === 0) {
+          reasons.push(
+            `Scanning ${(config.enabledTimeframes || [config.timeframe]).join("/")} (${config.enabledStrategies?.length || 0} strategies): waiting for clean setup`
+          );
+        }
+        const status =
+          actionableCount > 0
+            ? "READY"
+            : newsLockout.isLocked || blockedCount > 0
+              ? "BLOCKED"
+              : "WAITING_SETUP";
+        const headline =
+          actionableCount > 0
+            ? `${actionableCount} Actionable Setup${actionableCount > 1 ? "s" : ""} Ready`
+            : reasons[0];
+        return {
+          status,
+          headline,
+          reasons,
+          feedSource: feedMeta?.source || "YAHOO_GOLD",
+          session: analysis.overview.session,
+          condition: analysis.overview.condition,
+          atr: analysis.overview.atr,
+          adx: analysis.overview.adx,
+          spreadUsd: activeBrokerSnap?.spot?.spread ?? null,
+        };
+      })(),
+      signalHistory: [...state.signals].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0)),
       auditLog: state.auditLog,
       autoActionMsg,
       workerStatus: getGoldBackgroundWorkerStatus(),
