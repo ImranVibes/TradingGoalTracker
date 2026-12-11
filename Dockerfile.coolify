@@ -23,12 +23,22 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 
+# Pocket Option execution bridge: the app auto-spawns `python3 scripts/pocket_option_bridge.py`
+# (or PO_PYTHON_PATH) on first connect, so the runtime image needs Python + the library stack.
+RUN apk add --no-cache python3 py3-pip \
+    && python3 -m venv /opt/po-venv \
+    && /opt/po-venv/bin/pip install --no-cache-dir pocketoptionapi_async aiohttp loguru
+ENV PO_PYTHON_PATH=/opt/po-venv/bin/python
+
 RUN addgroup --system --gid 1001 nodejs
 RUN adduser --system --uid 1001 nextjs
 
 COPY --from=builder /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+COPY --from=builder --chown=nextjs:nodejs /app/scripts/pocket_option_bridge.py ./scripts/pocket_option_bridge.py
+# Bridge persists the saved SSID/config under /app/data (mount a Coolify volume here).
+RUN mkdir -p /app/data && chown nextjs:nodejs /app/data
 
 USER nextjs
 

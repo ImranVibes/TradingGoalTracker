@@ -28,7 +28,7 @@ const ConfigUpdateSchema = z.object({
   action: z
     .enum(["save", "test_demo", "test_real", "disconnect_demo", "disconnect_real", "test_telegram"])
     .optional(),
-  accountMode: z.enum(["LOCAL", "DERIV_DEMO", "DERIV_REAL"]).optional(),
+  accountMode: z.enum(["LOCAL", "DERIV_DEMO", "DERIV_REAL", "POCKET_OPTION"]).optional(),
   derivAppId: z.string().max(32).optional(),
   derivDemoToken: z.string().max(256).optional(),
   derivRealToken: z.string().max(256).optional(),

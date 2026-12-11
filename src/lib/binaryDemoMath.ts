@@ -1,4 +1,4 @@
-export type BinaryAccountProfile = "LOCAL" | "DERIV_DEMO" | "DERIV_REAL";
+export type BinaryAccountProfile = "LOCAL" | "DERIV_DEMO" | "DERIV_REAL" | "POCKET_OPTION";
 
 export interface BinaryOpenContract {
   id: string;

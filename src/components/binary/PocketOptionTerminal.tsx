@@ -130,6 +130,12 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
   const [placingSide, setPlacingSide] = useState<"CALL" | "PUT" | null>(null);
   const [toast, setToast] = useState<{ type: "ok" | "err"; msg: string } | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  // Shared strategy engine (same 14 strategies + risk guards as the Deriv desk), pointed at
+  // Pocket Option through the bridge. null = not loaded yet.
+  const [engine, setEngine] = useState<
+    { autoTradeEnabled: boolean; aiState: string; accountMode: string; radar: Array<{ symbol: string; direction: string; confidence: number; strategyUsed: string; timeframe: string }> } | null
+  >(null);
+  const [engineBusy, setEngineBusy] = useState(false);
   const tvContainerRef = useRef<HTMLDivElement | null>(null);
 
   const activeAsset = useMemo(() => {
@@ -141,6 +147,53 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
     setToast({ type, msg });
     setTimeout(() => setToast(null), 4500);
   }, []);
+
+  // Shared engine status: only meaningful here when the engine is pointed at Pocket Option.
+  const fetchEngine = useCallback(async () => {
+    try {
+      const res = await fetch("/api/binary/config", { cache: "no-store" });
+      const data = await res.json();
+      if (!data?.config) return;
+      if (data.config.accountMode !== "POCKET_OPTION") {
+        setEngine({ autoTradeEnabled: false, aiState: "DERIV DESK", accountMode: data.config.accountMode, radar: [] });
+        return;
+      }
+      const st = await fetch("/api/binary/status?light=1", { cache: "no-store" });
+      const sd = await st.json();
+      setEngine({
+        autoTradeEnabled: Boolean(data.config.autoTradeEnabled),
+        aiState: sd?.aiState || (data.config.autoTradeEnabled ? "SCANNING" : "STANDBY"),
+        accountMode: "POCKET_OPTION",
+        radar: Array.isArray(sd?.radar) ? sd.radar.slice(0, 5) : [],
+      });
+    } catch {
+      // transient poll error — the next tick retries
+    }
+  }, []);
+
+  const toggleEngine = useCallback(async () => {
+    setEngineBusy(true);
+    try {
+      const engage = !engine?.autoTradeEnabled;
+      const res = await fetch("/api/binary/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          accountMode: "POCKET_OPTION",
+          activeSymbol: activeAsset,
+          autoTradeEnabled: engage,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data?.error || "Config update failed");
+      showToast("ok", engage ? "AI Autopilot ENGAGED on Pocket Option" : "AI Autopilot disengaged");
+      await fetchEngine();
+    } catch (err: any) {
+      showToast("err", err?.message || "Engine toggle failed");
+    } finally {
+      setEngineBusy(false);
+    }
+  }, [engine?.autoTradeEnabled, activeAsset, fetchEngine, showToast]);
 
   const fetchStatus = useCallback(async () => {
     try {
@@ -165,8 +218,12 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
     fetchStatus();
     const poll = setInterval(fetchStatus, 2500);
     const clock = setInterval(() => setNowMs(Date.now()), 1000);
+    const enginePoll = setInterval(fetchEngine, 15000);
+    fetchEngine();
     return () => {
       clearInterval(poll);
+      clearInterval(clock);
+      clearInterval(enginePoll);
       clearInterval(clock);
     };
   }, [fetchStatus]);
@@ -426,6 +483,66 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
             </button>
           </div>
         </header>
+
+        {/* AI AUTOPILOT — the shared strategy engine, pointed at Pocket Option */}
+        <section className="bg-[#0D111A]/95 border border-amber-500/25 rounded-2xl p-4 backdrop-blur-xl">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Flame className="w-4 h-4 text-amber-400" />
+                <h2 className="text-sm font-bold text-white">AI AUTOPILOT</h2>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border ${
+                    engine?.accountMode === "POCKET_OPTION" && engine?.autoTradeEnabled
+                      ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                      : "bg-slate-500/15 border-slate-500/30 text-slate-300"
+                  }`}
+                >
+                  {engine?.accountMode === "POCKET_OPTION" ? engine?.aiState || "STANDBY" : "NOT POINTED AT PO"}
+                </span>
+              </div>
+              <p className="text-xs text-slate-400 mt-1">
+                Same engine as the Deriv desk: all 14 strategies, martingale recovery, news blackout,
+                daily SL/TP & Telegram alerts — executing on {activeAsset} through your Pocket Option session.
+              </p>
+            </div>
+            <button
+              onClick={toggleEngine}
+              disabled={engineBusy}
+              className={`px-5 py-2 rounded-xl text-xs font-bold tracking-wide transition-all disabled:opacity-50 ${
+                engine?.accountMode === "POCKET_OPTION" && engine?.autoTradeEnabled
+                  ? "bg-rose-500/20 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30"
+                  : "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/30"
+              }`}
+            >
+              {engineBusy ? "..." : engine?.accountMode === "POCKET_OPTION" && engine?.autoTradeEnabled ? "DISENGAGE" : "ENGAGE AI ON PO"}
+            </button>
+          </div>
+          {engine?.accountMode === "POCKET_OPTION" && engine.radar.length > 0 && (
+            <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-2">
+              {engine.radar.map((r) => (
+                <div
+                  key={`${r.symbol}:${r.timeframe}:${r.strategyUsed}`}
+                  className="rounded-xl bg-[#07090E] border border-white/10 px-3 py-2"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-white">{r.symbol}</span>
+                    <span
+                      className={`text-[10px] font-mono font-bold ${
+                        r.direction === "CALL" ? "text-emerald-400" : r.direction === "PUT" ? "text-rose-400" : "text-slate-500"
+                      }`}
+                    >
+                      {r.direction}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                    {r.strategyUsed} · {r.confidence}% · {r.timeframe}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
 
         {/* KPI STRIP */}
         <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">

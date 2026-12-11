@@ -60,9 +60,22 @@ import {
   settleLocalBinaryContracts,
   StrategyPerformanceRow,
 } from "./binaryDemoAccount";
+import {
+  fetchPocketOptionCandles,
+  getPocketOptionBalance,
+  getPocketOptionOrders,
+  placePocketOptionTrade,
+} from "./binaryPocketOption";
 
 export const BINARY_CONFIG_KEY = "binary_bot_config_v2";
 export const BINARY_STATE_KEY = "binary_engine_state_v2";
+
+/**
+ * Starter Pocket Option assets for the strategy engine (spec §5: forex + OTC variants, OTC
+ * excluded from research scope but fine for live scanning). Users can add more PO assets in
+ * Settings — anything not in this list is scanned normally if it matches a saved symbol.
+ */
+const PO_DEFAULT_ASSETS = ["EURUSD", "GBPUSD", "USDJPY", "EURUSD_otc", "GBPUSD_otc", "USDJPY_otc"];
 
 export type TradingSessionName = "ASIA" | "LONDON" | "NEW_YORK";
 
@@ -221,6 +234,12 @@ export interface BinaryEngineState {
   derivDemoClosedTrades: BinaryClosedTrade[];
   derivRealOpenContracts: BinaryOpenContract[];
   derivRealClosedTrades: BinaryClosedTrade[];
+  /** Pocket Option bridge session: open contracts tracked by bridge orderId. */
+  poOpenContracts: BinaryOpenContract[];
+  poClosedTrades: BinaryClosedTrade[];
+  /** Last known Pocket Option account balance (synced from the bridge each cycle). */
+  poBalance: number | null;
+  poBalanceCurrency: string | null;
   lastTradeTimeBySymbol: Record<string, number>;
   lossStreakGlobal: number;
   lossStreakBySymbol: Record<string, number>;
@@ -533,6 +552,10 @@ export async function getBinaryEngineState(): Promise<BinaryEngineState> {
     derivDemoClosedTrades: Array.isArray(saved?.derivDemoClosedTrades) ? saved!.derivDemoClosedTrades : [],
     derivRealOpenContracts: Array.isArray(saved?.derivRealOpenContracts) ? saved!.derivRealOpenContracts : [],
     derivRealClosedTrades: Array.isArray(saved?.derivRealClosedTrades) ? saved!.derivRealClosedTrades : [],
+    poOpenContracts: Array.isArray(saved?.poOpenContracts) ? saved!.poOpenContracts : [],
+    poClosedTrades: Array.isArray(saved?.poClosedTrades) ? saved!.poClosedTrades : [],
+    poBalance: typeof saved?.poBalance === "number" ? saved!.poBalance : null,
+    poBalanceCurrency: typeof saved?.poBalanceCurrency === "string" ? saved!.poBalanceCurrency : null,
     lastTradeTimeBySymbol: saved?.lastTradeTimeBySymbol || {},
     lossStreakGlobal: saved?.lossStreakGlobal || 0,
     lossStreakBySymbol: saved?.lossStreakBySymbol || {},
@@ -712,8 +735,9 @@ function getActiveDerivToken(config: BinaryBotConfig): string {
   return "";
 }
 
-function getEffectiveBankroll(config: BinaryBotConfig, localBalance: number): number {
+function getEffectiveBankroll(config: BinaryBotConfig, localBalance: number, poBalance?: number | null): number {
   if (config.accountMode === "LOCAL") return localBalance;
+  if (config.accountMode === "POCKET_OPTION") return poBalance ?? 0;
   const rawBal =
     config.accountMode === "DERIV_DEMO"
       ? config.derivDemoAccountInfo?.balance ?? 0
@@ -783,6 +807,8 @@ export async function executeBinaryTradeNow(params: {
       ? config.derivDemoAccountInfo?.balance
       : config.accountMode === "DERIV_REAL"
       ? config.derivRealAccountInfo?.balance
+      : config.accountMode === "POCKET_OPTION"
+      ? state.poBalance ?? undefined
       : undefined;
   if (
     typeof liveBalance === "number" &&
@@ -805,6 +831,72 @@ export async function executeBinaryTradeNow(params: {
   const durationMinutes = params.isAuto
     ? Math.min(Math.max(Math.round(params.durationMinutes), 1), AUTO_TRADE_MAX_DURATION_MINUTES)
     : Math.min(Math.max(Math.round(params.durationMinutes), 1), 300);
+
+  // Pocket Option execution: the order goes through the local bridge (WebSocket session owned
+  // there). Same stake clamps and tenant limits as Deriv; no Deriv contract-list checks.
+  if (config.accountMode === "POCKET_OPTION") {
+    const durationSec = Math.max(5, Math.min(Math.round(durationMinutes * 60), 14400));
+    state.aiState = "EXECUTING_ORDER";
+    try {
+      const res = await placePocketOptionTrade({
+        asset: params.symbol,
+        amountUsd: stakeUsd,
+        direction: params.direction,
+        durationSec,
+      });
+      if (!res.ok || !res.orderId) {
+        await saveBinaryEngineState(state);
+        return { ok: false, error: res.error || "Pocket Option order rejected" };
+      }
+
+      const key = `${params.symbol}:${params.timeframe || "1m"}`;
+      const fallbackSpot = state.lastCandlesByKey[key]?.slice(-1)[0]?.close ?? 0;
+      const payoutPct = config.minPayoutPct ?? 85;
+      const contract: BinaryOpenContract = {
+        id: `po_${res.orderId}`,
+        accountMode: "POCKET_OPTION",
+        symbol: params.symbol,
+        timeframe: params.timeframe || "1m",
+        direction: params.direction,
+        stakeUsd,
+        payoutPct,
+        potentialPayoutUsd: Number((stakeUsd * (1 + payoutPct / 100)).toFixed(2)),
+        entrySpot: fallbackSpot,
+        currentSpot: fallbackSpot,
+        durationMinutes: Math.max(1, Math.round(durationSec / 60)),
+        openTime: Date.now(),
+        expiryTime: Date.now() + durationSec * 1000,
+        strategy: params.strategy,
+        confidence: params.confidence,
+        reasons: params.reasons,
+      };
+      state.poOpenContracts.unshift(contract);
+      state.lastTradeTimeBySymbol[params.symbol] = Date.now();
+      appendLog(
+        state,
+        "TRADE",
+        `[POCKET_OPTION] ${params.isAuto ? "AI AUTO " : ""}${params.direction} ${params.symbol} • $${stakeUsd.toFixed(2)} • ${durationSec}s • #${res.orderId}`
+      );
+      void notifyUserTradeEvent(
+        config.telegramBotToken,
+        config.telegramChatId,
+        config.telegramEnabled,
+        `📈 <b>${params.isAuto ? "AI " : ""}Trade opened (Pocket Option)</b>`,
+        [
+          `POCKET_OPTION · ${params.direction} ${params.symbol} → ${durationSec}s`,
+          `Stake $${stakeUsd.toFixed(2)} · payout ~${payoutPct}%`,
+          `Confidence ${params.confidence}% · ${params.strategy}`,
+        ]
+      );
+      await saveBinaryEngineState(state);
+      return { ok: true, contract };
+    } catch (err: any) {
+      const errMsg = err?.message || "Unknown Pocket Option bridge error";
+      appendLog(state, "WARN", `Pocket Option order failed: ${errMsg}`);
+      await saveBinaryEngineState(state);
+      return { ok: false, error: errMsg };
+    }
+  }
 
   if (config.accountMode === "DERIV_DEMO" || config.accountMode === "DERIV_REAL") {
     const token = getActiveDerivToken(config);
@@ -1664,6 +1756,23 @@ export async function runBinaryEngineCycle(
     const state = await getBinaryEngineState();
     const activeSym = overrideSymbol || config.activeSymbol || "R_100";
     const activeTf = overrideTimeframe || config.activeTimeframe || "1m";
+    const isPoMode = config.accountMode === "POCKET_OPTION";
+
+    // Pocket Option mode: sync the bridge session (spawns it if needed) and mirror the account
+    // balance into engine state so risk sizing uses the real PO bankroll, not the local paper one.
+    if (isPoMode) {
+      try {
+        const poBal = await getPocketOptionBalance();
+        if (poBal?.connected) {
+          state.poBalance = poBal.balance;
+          state.poBalanceCurrency = poBal.currency;
+        } else {
+          logBinaryFailure("Pocket Option bridge session", { message: poBal ? "bridge online but not connected" : "bridge unreachable" });
+        }
+      } catch (err) {
+        logBinaryFailure("Pocket Option bridge balance sync", err);
+      }
+    }
 
     state.aiState = config.autoTradeEnabled ? "SCANNING" : "STANDBY";
 
@@ -1684,7 +1793,25 @@ export async function runBinaryEngineCycle(
     }
     // Deriv's contract list and market hours are the source of truth. Warm both before the
     // scan so each chart is put on a timeframe Deriv will actually book.
-    await Promise.allSettled(config.symbolConfigs.map((sc) => getDerivRiseFallSupport(sc.symbol)));
+    // Pocket Option mode skips the Deriv support warm-up entirely — PO assets are validated by
+    // the bridge session itself, and PO's asset list has different names (EURUSD_otc etc.).
+    const scanConfigs = isPoMode
+      ? (() => {
+          const po = config.symbolConfigs.filter((sc) => PO_DEFAULT_ASSETS.includes(sc.symbol));
+          if (po.length > 0) return po;
+          return PO_DEFAULT_ASSETS.map(
+            (symbol) =>
+              ({
+                symbol,
+                timeframes: config.allowedTimeframes || ["1m"],
+                enabledStrategies: [] as BinaryStrategyId[],
+              }) as SymbolBinaryConfig
+          );
+        })()
+      : config.symbolConfigs;
+    if (!isPoMode) {
+      await Promise.allSettled(config.symbolConfigs.map((sc) => getDerivRiseFallSupport(sc.symbol)));
+    }
     const tradingTimes = await getDerivTradingTimes().catch(() => null);
     // Charts hidden because Deriv does not offer a contract that short for that market.
     let durationBlockedCharts = 0;
@@ -1693,7 +1820,7 @@ export async function runBinaryEngineCycle(
     const durationBlockedSymbols: string[] = [];
     const hoursBlockedSymbols: string[] = [];
     const timeframePromotions: string[] = [];
-    for (const sc of config.symbolConfigs) {
+    for (const sc of scanConfigs) {
       // Boom/Crash and crypto have no intraday Rise/Fall. Range Break (RB*) DOES, so it
       // must be scanned rather than skipped like the old BOOM|CRASH|RB\d filter did.
       if (isStructurallyNonBinarySymbol(sc.symbol)) continue;
@@ -1831,7 +1958,11 @@ export async function runBinaryEngineCycle(
           const isActiveChart = target.symbol === activeSym && target.timeframe === activeTf;
           const candleCount = isActiveChart ? ACTIVE_CHART_BARS : 110;
           try {
-            candles = await fetchDerivCandles(config.derivAppId, target.symbol, gran, candleCount);
+            // Pocket Option mode trades PO assets through the local bridge; everything else
+            // (Deriv demo/real, local paper) reads Deriv candles. Same engine either way.
+            candles = isPoMode
+              ? await fetchPocketOptionCandles(target.symbol, gran, candleCount)
+              : await fetchDerivCandles(config.derivAppId, target.symbol, gran, candleCount);
             if (candles.length > 0) {
               state.lastCandlesByKey[key] = candles;
               if (isActiveChart) {
@@ -2127,12 +2258,84 @@ export async function runBinaryEngineCycle(
       "DERIV_REAL"
     );
 
+    // Pocket Option settlement: match open contracts against the bridge's order book. The bridge
+    // watches each order past expiry (check_win) and reports WON/LOST/DRAW with real profit.
+    // Runs even if the user switched account modes with PO trades still open.
+    if (state.poOpenContracts.length > 0) {
+      try {
+        const orders = await getPocketOptionOrders();
+        if (orders.length > 0) {
+          const byOrderId = new Map(orders.map((o) => [String(o.orderId), o]));
+          const stillOpen: BinaryOpenContract[] = [];
+          for (const oc of state.poOpenContracts) {
+            const bridgeId = oc.id.replace(/^po_/, "");
+            const order = byOrderId.get(bridgeId);
+            const settled = order && order.status !== "ACTIVE" && order.status !== "EXPIRED_OFFLINE";
+            if (!settled) {
+              stillOpen.push(oc);
+              continue;
+            }
+            const profit = Number(order.profit || 0);
+            const result: BinaryClosedTrade["result"] =
+              order.status === "DRAW" || (order.status !== "WON" && order.status !== "LOST" && profit === 0)
+                ? "TIE"
+                : profit > 0
+                ? "WIN"
+                : "LOSS";
+            const netPnlUsd = result === "WIN" ? profit : result === "LOSS" ? -Math.abs(oc.stakeUsd) : 0;
+            state.poClosedTrades.unshift({
+              id: oc.id,
+              accountMode: "POCKET_OPTION",
+              symbol: oc.symbol,
+              timeframe: oc.timeframe,
+              direction: oc.direction,
+              stakeUsd: oc.stakeUsd,
+              payoutPct: oc.payoutPct,
+              entrySpot: oc.entrySpot,
+              exitSpot: oc.currentSpot || oc.entrySpot,
+              durationMinutes: oc.durationMinutes,
+              openTime: oc.openTime,
+              expiryTime: oc.expiryTime,
+              settledTime: order.closedAt ? Date.parse(order.closedAt) || Date.now() : Date.now(),
+              result,
+              netPnlUsd,
+              strategy: oc.strategy,
+              confidence: oc.confidence,
+              reasons: oc.reasons,
+              reconciled: order.status === "WON" || order.status === "LOST" || order.status === "DRAW",
+            });
+            recordOutcomeStreaks(state, oc.symbol, result, config.martingaleMaxSteps);
+            appendLog(
+              state,
+              "TRADE",
+              `[POCKET_OPTION] Settled #${bridgeId} ${oc.direction} ${oc.symbol}: ${result} (${netPnlUsd >= 0 ? "+" : ""}$${netPnlUsd.toFixed(2)})`
+            );
+            void notifyUserTradeEvent(
+              config.telegramBotToken,
+              config.telegramChatId,
+              config.telegramEnabled,
+              result === "WIN" ? "✅ <b>Pocket Option win</b>" : result === "LOSS" ? "❌ <b>Pocket Option loss</b>" : "➖ <b>Pocket Option tie</b>",
+              [
+                `${oc.direction} ${oc.symbol} · stake $${oc.stakeUsd.toFixed(2)}`,
+                `Result: ${result} (${netPnlUsd >= 0 ? "+" : ""}$${netPnlUsd.toFixed(2)}) · ${oc.strategy}`,
+              ]
+            );
+          }
+          state.poOpenContracts = stillOpen;
+        }
+      } catch (err) {
+        logBinaryFailure("Pocket Option settlement poll", err);
+      }
+    }
+
     // AI Auto-Prune Check
     const activeClosed =
       config.accountMode === "DERIV_DEMO"
         ? state.derivDemoClosedTrades
         : config.accountMode === "DERIV_REAL"
         ? state.derivRealClosedTrades
+        : config.accountMode === "POCKET_OPTION"
+        ? state.poClosedTrades
         : localAcc.closedTrades;
 
     // Analyze Signal-Based S1-S3 Martingale recovery ONLY for recent LOSING trades
@@ -2220,9 +2423,11 @@ export async function runBinaryEngineCycle(
           ? state.derivDemoOpenContracts
           : config.accountMode === "DERIV_REAL"
           ? state.derivRealOpenContracts
+          : config.accountMode === "POCKET_OPTION"
+          ? state.poOpenContracts
           : localAcc.openContracts;
 
-      const bankroll = getEffectiveBankroll(config, localAcc.balance);
+      const bankroll = getEffectiveBankroll(config, localAcc.balance, isPoMode ? state.poBalance : undefined);
       const metrics = computeBinaryAccountMetrics(bankroll, bankroll, openList, activeClosed);
 
       // Track peak today's net PnL (UTC day) for Trailing Daily Profit Lock
@@ -2519,24 +2724,31 @@ export function getActiveAccountView(
 } {
   const isDemo = config.accountMode === "DERIV_DEMO";
   const isReal = config.accountMode === "DERIV_REAL";
+  const isPo = config.accountMode === "POCKET_OPTION";
   const openContracts = isDemo
     ? state.derivDemoOpenContracts
     : isReal
     ? state.derivRealOpenContracts
+    : isPo
+    ? state.poOpenContracts
     : localAcc.openContracts;
   const closedTrades = isDemo
     ? state.derivDemoClosedTrades
     : isReal
     ? state.derivRealClosedTrades
+    : isPo
+    ? state.poClosedTrades
     : localAcc.closedTrades;
 
   const rawDerivBalance = isDemo
     ? config.derivDemoAccountInfo?.balance ?? 0
     : isReal
     ? config.derivRealAccountInfo?.balance ?? 0
+    : isPo
+    ? state.poBalance ?? 0
     : localAcc.balance;
 
-  const balance = getEffectiveBankroll(config, localAcc.balance);
+  const balance = getEffectiveBankroll(config, localAcc.balance, isPo ? state.poBalance : undefined);
   const strategyAnalytics = computeStrategyAnalytics(closedTrades, ALL_STRAT_IDS);
 
   return { balance, rawDerivBalance, openContracts, closedTrades, strategyAnalytics };
@@ -2571,7 +2783,8 @@ export function startBinaryBackgroundWorker(): void {
       const hasOpen =
         localAcc.openContracts.length > 0 ||
         state.derivDemoOpenContracts.length > 0 ||
-        state.derivRealOpenContracts.length > 0;
+        state.derivRealOpenContracts.length > 0 ||
+        state.poOpenContracts.length > 0;
 
       if (config.autoTradeEnabled || hasOpen) {
         await runBinaryEngineCycle();

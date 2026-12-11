@@ -65,6 +65,25 @@ def parse_auth_json(raw_ssid: str) -> Dict[str, Any]:
     return {}
 
 
+def normalize_ssid(raw_ssid: str) -> str:
+    """Map Pocket Option's newer auth payloads onto the format the library expects.
+
+    Current PO sends {"sessionToken": ...} (e.g. from cabinet/demo-quick-high-low), while
+    pocketoptionapi_async only reads {"session": ...}. Rewriting the key keeps the rest of the
+    auth payload (uid, lang, currentUrl, platform) intact for tournament auth.
+    """
+    s = (raw_ssid or "").strip()
+    if not s.startswith('42["auth",'):
+        return s
+    auth = parse_auth_json(s)
+    if "session" not in auth and auth.get("sessionToken"):
+        auth["session"] = str(auth["sessionToken"])
+        auth.pop("sessionToken", None)
+        return f'42["auth",{json.dumps(auth, separators=(",", ":"))}]'
+    return s
+
+
+
 class TournamentAwarePocketOptionClient(AsyncPocketOptionClient):
     """Extends AsyncPocketOptionClient to preserve tournament auth fields and send tournament orders."""
 
@@ -82,7 +101,7 @@ class TournamentAwarePocketOptionClient(AsyncPocketOptionClient):
         super().__init__(ssid=ssid, is_demo=is_demo, **kwargs)
 
     def _validate_and_parse_ssid(self, ssid: str) -> None:
-        super()._validate_and_parse_ssid(ssid)
+        super()._validate_and_parse_ssid(normalize_ssid(ssid))
         # Re-build _formatted_ssid preserving tournament flags when in TOURNAMENT mode
         if self.account_mode == "TOURNAMENT" and self._auth_extras:
             payload = dict(self._auth_extras)

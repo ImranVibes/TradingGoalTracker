@@ -1240,6 +1240,7 @@ export default function BinaryTradingPage() {
                     { id: "LOCAL", label: "Local Virtual" },
                     { id: "DERIV_DEMO", label: "Deriv Demo (VRTC)" },
                     { id: "DERIV_REAL", label: "Deriv Real (CR)" },
+                    { id: "POCKET_OPTION", label: "Pocket Option" },
                   ] as const
                 ).map((m) => (
                   <button
@@ -1249,6 +1250,8 @@ export default function BinaryTradingPage() {
                       config?.accountMode === m.id
                         ? m.id === "DERIV_REAL"
                           ? "bg-rose-500/20 text-rose-300 border border-rose-500/40"
+                          : m.id === "POCKET_OPTION"
+                          ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
                           : "bg-[#00F0FF]/15 text-[#00F0FF] border border-[#00F0FF]/35"
                         : "text-slate-400 hover:text-white"
                     }`}
