@@ -403,6 +403,16 @@ const g = globalThis as unknown as {
   };
 };
 
+/**
+ * Silent failures in trading cost money: a failed credential refresh, a failed settlement
+ * reconcile or a failed calendar fetch must leave a trace. Background paths can recur every
+ * 10s tick, so these log at warn level with context instead of vanishing into empty catches.
+ */
+function logBinaryFailure(context: string, err: any): void {
+  const msg = err?.message || String(err || "unknown error");
+  console.warn(`[BinaryEngine] ${context}: ${msg}`);
+}
+
 export function getBinaryBackgroundWorkerStatus() {
   return (
     g.__binaryBgWorkerStats || {
@@ -1114,7 +1124,9 @@ export async function executeBinaryTradeNow(params: {
     try {
       const candles = await fetchDerivCandles(config.derivAppId, params.symbol, 60, 40);
       if (candles.length > 0) spot = candles[candles.length - 1].close;
-    } catch {}
+    } catch (err) {
+      logBinaryFailure("Spot fallback fetch for stake sizing", err);
+    }
   }
 
   const opened = openLocalBinaryContract(localAcc, {
@@ -1398,7 +1410,9 @@ export async function settleExpiredContractsIfNeeded(): Promise<void> {
       try {
         const c = await fetchDerivCandles(config.derivAppId, sym, 60, 5);
         if (c.length > 0) latestPriceBySymbol[sym] = c[c.length - 1].close;
-      } catch {}
+      } catch (err) {
+        logBinaryFailure(`Settlement spot fetch (${sym})`, err);
+      }
     })
   );
 
@@ -1606,7 +1620,11 @@ export async function settleExpiredContractsIfNeeded(): Promise<void> {
           t.reconciled = true;
           changed = true;
         }
-      } catch {}
+      } catch (err) {
+        // A failed reconcile leaves the trade unreconciled (marked with broker data missing):
+        // never swallow it, the audit trail depends on knowing this happened.
+        logBinaryFailure(`Deriv trade-history reconcile (${hint})`, err);
+      }
     }
   };
   if (hasUnreconciledDemo) await reconcileFallback(state.derivDemoClosedTrades, config.derivDemoToken, "demo");
@@ -2003,7 +2021,9 @@ export async function runBinaryEngineCycle(
               if (profile === "DERIV_DEMO") config.derivDemoAccountInfo = info;
               else config.derivRealAccountInfo = info;
               await setSettingValue(BINARY_CONFIG_KEY, config);
-            } catch {}
+            } catch (err) {
+              logBinaryFailure(`Deriv credential refresh (${profile})`, err);
+            }
           } else if (Date.now() > oc.expiryTime + 25_000) {
             // Contract is >25s past expiry and Deriv hasn't flagged is_sold yet: settle via spot
             const spot = st.exitSpot || st.currentSpot || latestPriceBySymbol[oc.symbol] || oc.currentSpot || oc.entrySpot;
@@ -2308,7 +2328,9 @@ export async function runBinaryEngineCycle(
           try {
             const cal = await fetchEconomicCalendar();
             newsEvents = cal.events || [];
-          } catch {}
+          } catch (err) {
+            logBinaryFailure("Economic calendar fetch (news blackout)", err);
+          }
         }
 
         // A recovery step is paid for with a bigger stake, so it must earn its way in on a

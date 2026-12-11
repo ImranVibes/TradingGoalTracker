@@ -71,6 +71,166 @@ export interface BinaryBacktestResult {
   recentTrades: BacktestTradeRecord[];
 }
 
+/**
+ * Payout-adjusted expectancy per 1 unit staked: EV = (winRate × payout) − lossRate.
+ * Win rate alone is meaningless for binary options — at an 80% payout the strategy must
+ * clear the 55.6% break-even win rate just to stand still.
+ */
+export function computeBinaryExpectancy(winRatePct: number, payoutPct: number): {
+  evPerUnit: number;
+  breakEvenWinRatePct: number;
+  edgePct: number;
+} {
+  const p = Math.min(Math.max(payoutPct, 1), 100) / 100;
+  const wr = Math.min(Math.max(winRatePct, 0), 100) / 100;
+  const evPerUnit = Number((wr * p - (1 - wr)).toFixed(4));
+  const breakEvenWinRatePct = Number(((1 / (1 + p)) * 100).toFixed(2));
+  const edgePct = Number((winRatePct - breakEvenWinRatePct).toFixed(2));
+  return { evPerUnit, breakEvenWinRatePct, edgePct };
+}
+
+export type WalkForwardVerdict = "VALIDATED" | "OVERFIT" | "INSUFFICIENT_SAMPLE";
+
+export interface WalkForwardStrategyRow {
+  strategyId: BinaryStrategyId;
+  name: string;
+  isWinRatePct: number;
+  isTrades: number;
+  isEvPerUnit: number;
+  oosWinRatePct: number;
+  oosTrades: number;
+  oosEvPerUnit: number;
+  oosEdgePct: number;
+  verdict: WalkForwardVerdict;
+}
+
+export interface BinaryWalkForwardResult {
+  symbol: string;
+  timeframe: BinaryTimeframe;
+  /** Candle count used for the in-sample (first 60%) segment. */
+  inSampleCandles: number;
+  /** Candle count used for the out-of-sample (last 40%) segment. */
+  outOfSampleCandles: number;
+  breakEvenWinRatePct: number;
+  strategies: WalkForwardStrategyRow[];
+}
+
+const MIN_OOS_TRADES = 8;
+
+/**
+ * Chronological walk-forward evaluation (spec §11.5): the first 60% of the candles is the
+ * in-sample segment, the last 40% is out-of-sample. A strategy is only VALIDATED when its
+ * payout-adjusted expectancy stays positive on data it was never selected on — otherwise the
+ * reported edge is selection bias, not skill. Never run a strategy on IS data and claim the
+ * same numbers validate it.
+ */
+export function runBinaryWalkForward(params: BinaryBacktestParams): BinaryWalkForwardResult | null {
+  const n = params.candles.length;
+  if (n < 250) return null; // not enough history for a meaningful IS/OOS split
+  const isEnd = Math.floor(n * 0.6);
+  const isRun = runBinaryBacktest({ ...params, candles: params.candles.slice(0, isEnd) });
+  const oosRun = runBinaryBacktest({ ...params, candles: params.candles.slice(isEnd) });
+
+  const isByStrategy = new Map(isRun.strategyStats.map((s) => [s.strategyId, s]));
+  const oosByStrategy = new Map(oosRun.strategyStats.map((s) => [s.strategyId, s]));
+  const breakEvenWinRatePct = computeBinaryExpectancy(50, params.payoutPct).breakEvenWinRatePct;
+
+  const strategies = ALL_BINARY_STRATEGIES.map((meta) => {
+    const is = isByStrategy.get(meta.id);
+    const oos = oosByStrategy.get(meta.id);
+    const isTrades = is?.trades ?? 0;
+    const oosTrades = oos?.trades ?? 0;
+    const oosWinRatePct = oos?.winRatePct ?? 0;
+    const oosEv = computeBinaryExpectancy(oosWinRatePct, params.payoutPct);
+    const verdict: WalkForwardVerdict =
+      oosTrades < MIN_OOS_TRADES
+        ? "INSUFFICIENT_SAMPLE"
+        : oosEv.evPerUnit > 0 && oosWinRatePct > breakEvenWinRatePct
+        ? "VALIDATED"
+        : "OVERFIT";
+    return {
+      strategyId: meta.id,
+      name: meta.name,
+      isWinRatePct: is?.winRatePct ?? 0,
+      isTrades,
+      isEvPerUnit: computeBinaryExpectancy(is?.winRatePct ?? 0, params.payoutPct).evPerUnit,
+      oosWinRatePct,
+      oosTrades,
+      oosEvPerUnit: oosEv.evPerUnit,
+      oosEdgePct: oosEv.edgePct,
+      verdict,
+    };
+  });
+
+  return {
+    symbol: params.symbol,
+    timeframe: params.timeframe,
+    inSampleCandles: isEnd,
+    outOfSampleCandles: n - isEnd,
+    breakEvenWinRatePct,
+    strategies,
+  };
+}
+
+export interface TimeframeRankRow {
+  timeframe: BinaryTimeframe;
+  trades: number;
+  winRatePct: number;
+  evPerUnit: number;
+  edgePct: number;
+  netPnlUsd: number;
+  maxDrawdownPct: number;
+  /** Expectancy from the Wilson-lower win rate: what the sample actually proves. Higher is better. */
+  score: number;
+}
+
+/** Wilson 95% lower bound of a win rate — what the sample actually proves, not what it hopes. */
+export function wilsonLowerBoundWinRatePct(wins: number, trades: number): number {
+  const n = wins + (trades - wins) || 0;
+  if (n <= 0) return 0;
+  const z = 1.96;
+  const p = wins / n;
+  const denom = 1 + (z * z) / n;
+  const centre = p + (z * z) / (2 * n);
+  const margin = z * Math.sqrt((p * (1 - p)) / n + (z * z) / (4 * n * n));
+  return Number((((centre - margin) / denom) * 100).toFixed(2));
+}
+
+/**
+ * Rank analyzed timeframes by payout-adjusted expectancy (spec §7.1) — never by raw win rate.
+ * The score uses the Wilson 95% lower bound of the win rate, so a 6-trade 90% fluke can never
+ * outrank a 400-trade 58% edge: small samples prove very little, and the bound says so.
+ */
+export function rankBinaryTimeframes(
+  results: Array<{ timeframe: BinaryTimeframe; result: BinaryBacktestResult }>,
+  payoutPct: number
+): TimeframeRankRow[] {
+  const breakEven = computeBinaryExpectancy(50, payoutPct).breakEvenWinRatePct;
+  return results
+    .map(({ timeframe, result }) => {
+      const conservativeWr = wilsonLowerBoundWinRatePct(result.wins, result.totalTrades);
+      const conservativeEv = computeBinaryExpectancy(conservativeWr, payoutPct);
+      const ev = computeBinaryExpectancy(result.winRatePct, payoutPct);
+      return {
+        timeframe,
+        trades: result.totalTrades,
+        winRatePct: result.winRatePct,
+        evPerUnit: ev.evPerUnit,
+        edgePct: ev.edgePct,
+        netPnlUsd: result.netPnlUsd,
+        maxDrawdownPct: result.maxDrawdownPct,
+        // Conservative (Wilson-lower) expectancy: what the sample actually proves.
+        score: conservativeEv.evPerUnit,
+      };
+    })
+    .sort((a, b) => {
+      const aProven = a.score > 0 ? 1 : 0;
+      const bProven = b.score > 0 ? 1 : 0;
+      if (aProven !== bProven) return bProven - aProven;
+      return b.score - a.score;
+    });
+}
+
 export function runBinaryBacktest(params: BinaryBacktestParams): BinaryBacktestResult {
   const {
     candles,

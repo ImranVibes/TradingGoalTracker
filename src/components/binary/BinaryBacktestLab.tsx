@@ -4,7 +4,7 @@ import React, { useState } from "react";
 import { Award, CheckCircle2, FlaskConical, Play, Sparkles } from "lucide-react";
 import type { DerivMarketSymbol } from "@/lib/derivClient";
 import { ALL_TIMEFRAMES, type BinaryTimeframe, type StrategyGrade } from "@/lib/binaryStrategy";
-import type { BinaryBacktestResult, BacktestStrategyStat } from "@/lib/binaryBacktester";
+import type { BinaryBacktestResult, BacktestStrategyStat, WalkForwardStrategyRow } from "@/lib/binaryBacktester";
 import { NumericInput } from "./NumericInput";
 
 interface GradedStrategyStat extends BacktestStrategyStat {
@@ -16,6 +16,10 @@ interface MultiTfBacktestItem {
   result: Omit<BinaryBacktestResult, "strategyStats"> & {
     strategyStats: GradedStrategyStat[];
   };
+  walkForward?: {
+    breakEvenWinRatePct: number;
+    strategies: WalkForwardStrategyRow[];
+  } | null;
 }
 
 interface BinaryBacktestLabProps {
@@ -79,7 +83,7 @@ export function BinaryBacktestLab({ symbols, defaultSymbol }: BinaryBacktestLabP
         setError(data.error || "Backtest failed");
       } else {
         const items: MultiTfBacktestItem[] = data.multiTimeframeResults || [
-          { timeframe: data.result.timeframe, result: data.result },
+          { timeframe: data.result.timeframe, result: data.result, walkForward: data.walkForward },
         ];
         setMultiResults(items);
         if (items.length > 0) {
@@ -191,6 +195,9 @@ export function BinaryBacktestLab({ symbols, defaultSymbol }: BinaryBacktestLabP
   const rankedStats = focusedItem
     ? [...focusedItem.result.strategyStats].sort((a, b) => b.winRatePct - a.winRatePct)
     : [];
+  const wfByStrategy = new Map(
+    (focusedItem?.walkForward?.strategies || []).map((r) => [r.strategyId, r])
+  );
 
   return (
     <div className="space-y-5">
@@ -423,6 +430,15 @@ export function BinaryBacktestLab({ symbols, defaultSymbol }: BinaryBacktestLabP
                 <Award className="w-4 h-4 text-[#00F0FF]" />
                 Ranked Strategies on {symbol} ({focusedItem.timeframe})
               </div>
+              <div className="text-xs font-bold text-white mb-3 flex items-center gap-1.5">
+                <Award className="w-4 h-4 text-[#00F0FF]" />
+                Ranked Strategies on {symbol} ({focusedItem.timeframe})
+                {focusedItem?.walkForward && (
+                  <span className="ml-2 font-normal text-slate-400">
+                    OOS = out-of-sample (last 40%); break-even {focusedItem.walkForward.breakEvenWinRatePct}%
+                  </span>
+                )}
+              </div>
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="text-slate-400 border-b border-white/10">
@@ -431,11 +447,13 @@ export function BinaryBacktestLab({ symbols, defaultSymbol }: BinaryBacktestLabP
                     <th className="pb-2 text-right">Win Rate</th>
                     <th className="pb-2 text-right">W / L</th>
                     <th className="pb-2 text-right">Net PnL</th>
+                    <th className="pb-2 text-center" title="Walk-forward out-of-sample verdict — the edge must survive data the strategy was never selected on">OOS</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/5 font-mono tabular-nums">
                   {rankedStats.map((s) => {
                     const grade = s.grade || "C";
+                    const wf = wfByStrategy.get(s.strategyId);
                     return (
                       <tr key={s.strategyId} className={s.trades === 0 ? "opacity-40" : ""}>
                         <td className="py-2.5 font-sans font-semibold text-white">{s.name}</td>
@@ -460,6 +478,34 @@ export function BinaryBacktestLab({ symbols, defaultSymbol }: BinaryBacktestLabP
                           }`}
                         >
                           {s.netPnlUsd >= 0 ? "+" : ""}${s.netPnlUsd.toFixed(2)}
+                        </td>
+                        <td className="py-2.5 text-center">
+                          {wf ? (
+                            wf.verdict === "VALIDATED" ? (
+                              <span
+                                className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold"
+                                title={`In-sample ${wf.isWinRatePct}% → out-of-sample ${wf.oosWinRatePct}% (${wf.oosTrades}T, EV ${wf.oosEvPerUnit}/unit)`}
+                              >
+                                ✓ {wf.oosWinRatePct}%
+                              </span>
+                            ) : wf.verdict === "OVERFIT" ? (
+                              <span
+                                className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30 text-[10px] font-bold"
+                                title={`In-sample ${wf.isWinRatePct}% → out-of-sample ${wf.oosWinRatePct}%: the edge did not survive new data`}
+                              >
+                                ✗ {wf.oosWinRatePct}%
+                              </span>
+                            ) : (
+                              <span
+                                className="px-1.5 py-0.5 rounded bg-slate-500/15 text-slate-300 border border-slate-500/30 text-[10px]"
+                                title={`Only ${wf.oosTrades} out-of-sample trades — not enough to judge`}
+                              >
+                                · {wf.oosTrades}T
+                              </span>
+                            )
+                          ) : (
+                            <span className="text-slate-600 text-[10px]">—</span>
+                          )}
                         </td>
                       </tr>
                     );

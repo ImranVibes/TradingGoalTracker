@@ -9,7 +9,7 @@ import {
   type BinaryTimeframe,
   timeframeToGranularitySec,
 } from "@/lib/binaryStrategy";
-import { runBinaryBacktest } from "@/lib/binaryBacktester";
+import { runBinaryBacktest, runBinaryWalkForward } from "@/lib/binaryBacktester";
 import { withBinaryTenant } from "@/lib/binaryAuth";
 
 export const dynamic = "force-dynamic";
@@ -88,12 +88,34 @@ export async function POST(req: NextRequest) {
           grade: gradeStrategy(s.winRatePct, s.trades),
         }));
 
+        // Out-of-sample validation: a strategy only counts as validated when its payout-adjusted
+        // expectancy survives the last 40% of data it was never selected on (walk-forward).
+        const walkForward = runBinaryWalkForward({
+          candles,
+          symbol: p.symbol,
+          timeframe: tf,
+          expiryCandles: p.expiryCandles,
+          payoutPct: p.payoutPct,
+          startingBalance: p.startingBalance,
+          stakeMode: p.stakeMode,
+          fixedStakeUsd: p.fixedStakeUsd,
+          riskPct: p.riskPct,
+          martingaleEnabled: p.martingaleEnabled,
+          martingaleMultiplier: p.martingaleMultiplier,
+          martingaleMaxSteps: p.martingaleMaxSteps,
+          maxSingleStakeUsd: p.maxSingleStakeUsd,
+          executionMode: p.executionMode,
+          minConfidence: p.minConfidence,
+          enabledStrategies,
+        });
+
         return {
           timeframe: tf,
           result: {
             ...res,
             strategyStats: gradedStats,
           },
+          walkForward,
         };
       })
     );
@@ -110,6 +132,7 @@ export async function POST(req: NextRequest) {
       success: true,
       mode: p.timeframe === "ALL" ? "ALL" : "SINGLE",
       result: validResults[0].result,
+      walkForward: validResults[0].walkForward ?? null,
       multiTimeframeResults: validResults,
     });
   } catch (err: any) {
