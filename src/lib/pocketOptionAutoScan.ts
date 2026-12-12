@@ -228,29 +228,32 @@ export async function runPocketOptionAutoScan(
   const poData = await getPocketOptionPayouts();
   const weekend = poData.isWeekend || isForexWeekendUtc();
 
-  // Filter qualifying Forex pairs (excluding OTC unless explicitly enabled).
-  // Historical backtesting works on weekends too using past market data.
-  let qualifying: PoPayoutItem[] = poData.payouts
-    .filter((p) => {
-      if (!params.includeOtc && p.isOtc) return false;
-      if (p.category !== "FOREX" && !(params.includeOtc && p.category === "OTC")) return false;
-      if (!weekend && !p.isOpen) return false;
-      if (!weekend && p.livePayoutKnown && p.payoutPct < params.minPayoutPct) return false;
-      return true;
-    })
+  // Auto-Scan scans ALL available Forex pairs regardless of current live payout %.
+  // Live payout % filtering (e.g. >= 80%) is enforced during live trading, not historical scanning.
+  const payoutBySym = new Map<string, PoPayoutItem>();
+  for (const p of poData.payouts) {
+    if (!params.includeOtc && p.isOtc) continue;
+    if (p.category !== "FOREX" && !(params.includeOtc && p.category === "OTC")) continue;
+    payoutBySym.set(p.symbol, p);
+  }
+  if (!params.includeOtc) {
+    for (const sym of ALL_FOREX_FALLBACK) {
+      if (!payoutBySym.has(sym)) {
+        payoutBySym.set(sym, {
+          symbol: sym,
+          category: "FOREX",
+          isOtc: false,
+          payoutPct: params.minPayoutPct,
+          isOpen: !weekend,
+          livePayoutKnown: false,
+        });
+      }
+    }
+  }
+
+  const qualifying: PoPayoutItem[] = Array.from(payoutBySym.values())
     .sort((a, b) => b.payoutPct - a.payoutPct)
     .slice(0, params.maxPairs ?? 40);
-
-  if (qualifying.length === 0 && !params.includeOtc) {
-    qualifying = ALL_FOREX_FALLBACK.slice(0, params.maxPairs ?? 40).map((sym) => ({
-      symbol: sym,
-      category: "FOREX",
-      isOtc: false,
-      payoutPct: params.minPayoutPct,
-      isOpen: !weekend,
-      livePayoutKnown: false,
-    }));
-  }
 
   const botConfig = await getBinaryBotConfig();
   const allStratIds = params.onlyStrategyId

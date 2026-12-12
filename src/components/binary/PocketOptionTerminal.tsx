@@ -2056,6 +2056,20 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
                       className="w-full px-3 py-2 rounded-xl bg-[#07090E] border border-white/10 text-xs font-mono text-white"
                     />
                   </div>
+                  <div>
+                    <label className="text-xs text-slate-400 block mb-1">Min Live Trade Payout (%)</label>
+                    <NumericInput
+                      value={botConfig.minPayoutPct ?? 80}
+                      min={50}
+                      max={95}
+                      allowDecimal={false}
+                      onChangeValue={(v) => updateBotConfig({ minPayoutPct: Math.round(v) }, "Min live payout % updated")}
+                      className="w-full px-3 py-2 rounded-xl bg-[#07090E] border border-white/10 text-xs font-mono text-white"
+                    />
+                    <p className="text-[10px] text-slate-500 mt-1">
+                      Live trades only execute when broker payout is ≥ this %. Auto-Scan tests all pairs regardless.
+                    </p>
+                  </div>
                 </div>
 
                 {/* Allowed Timeframes (15m Forex!) */}

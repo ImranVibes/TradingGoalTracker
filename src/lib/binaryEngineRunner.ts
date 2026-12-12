@@ -65,6 +65,7 @@ import {
   fetchPocketOptionCandles,
   getPocketOptionBalance,
   getPocketOptionOrders,
+  getPocketOptionPayouts,
   placePocketOptionTrade,
 } from "./binaryPocketOption";
 
@@ -884,6 +885,35 @@ export async function executeBinaryTradeNow(params: {
   // Pocket Option execution: the order goes through the local bridge (WebSocket session owned
   // there). Same stake clamps and tenant limits as Deriv; no Deriv contract-list checks.
   if (config.accountMode === "POCKET_OPTION") {
+    const minRequiredPayout = config.minPayoutPct ?? 80;
+    let liveMatchedPayoutPct: number | undefined;
+    try {
+      const poPayoutData = await getPocketOptionPayouts();
+      const normSym = params.symbol.replace(/[\s/_-]/g, "").toUpperCase();
+      const matched = poPayoutData.payouts.find(
+        (p) => p.symbol.replace(/[\s/_-]/g, "").toUpperCase() === normSym
+      );
+      if (matched) {
+        if (!matched.isOpen) {
+          return {
+            ok: false,
+            error: `${params.symbol} is currently closed on Pocket Option.`,
+          };
+        }
+        if (matched.livePayoutKnown && matched.payoutPct < minRequiredPayout) {
+          return {
+            ok: false,
+            error: `${params.symbol} live payout is ${matched.payoutPct}%, below your ${minRequiredPayout}% minimum requirement.`,
+          };
+        }
+        if (matched.livePayoutKnown && matched.payoutPct > 0) {
+          liveMatchedPayoutPct = matched.payoutPct;
+        }
+      }
+    } catch {
+      // Transient payout probe failure should not block execution if bridge can place the order
+    }
+
     const durationSec = Math.max(5, Math.min(Math.round(durationMinutes * 60), 14400));
     state.aiState = "EXECUTING_ORDER";
     try {
@@ -900,7 +930,7 @@ export async function executeBinaryTradeNow(params: {
 
       const key = `${params.symbol}:${params.timeframe || "1m"}`;
       const fallbackSpot = state.lastCandlesByKey[key]?.slice(-1)[0]?.close ?? 0;
-      const payoutPct = config.minPayoutPct ?? 85;
+      const payoutPct = liveMatchedPayoutPct ?? config.minPayoutPct ?? 85;
       const contract: BinaryOpenContract = {
         id: `po_${res.orderId}`,
         accountMode: "POCKET_OPTION",

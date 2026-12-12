@@ -90,7 +90,7 @@ export function PocketOptionAutoScanPanel({
   const [report, setReport] = useState<PoAutoScanReport | null>(null);
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
   const [filterPair, setFilterPair] = useState("ALL");
-  const [onlyProfitable, setOnlyProfitable] = useState(true);
+  const [onlyProfitable, setOnlyProfitable] = useState(false);
 
   const cellKey = (c: PoAutoScanCell) => `${c.symbol}:${c.timeframe}:${c.strategyId}`;
 
@@ -313,7 +313,7 @@ export function PocketOptionAutoScanPanel({
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-bold text-white flex items-center gap-2">
               <Filter className="w-4 h-4 text-amber-400" />
-              1. Broker Payout &amp; Forex Filter
+              1. Backtest Assumed Payout &amp; Market Scope
             </h3>
             <button
               type="button"
@@ -328,7 +328,7 @@ export function PocketOptionAutoScanPanel({
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="text-[11px] text-slate-400 block mb-1">Min Payout Ratio (%)</label>
+              <label className="text-[11px] text-slate-400 block mb-1">Assumed Payout % (Live filter is in Settings)</label>
               <div className="flex flex-wrap gap-1.5 mb-2">
                 {[70, 75, 80, 85, 90].map((p) => (
                   <button
@@ -384,7 +384,7 @@ export function PocketOptionAutoScanPanel({
 
           <div>
             <div className="text-[11px] text-slate-400 mb-1.5">
-              Qualifying Pairs ({livePayouts.length})
+              Available Pairs ({livePayouts.length}) — Auto-Scan tests all Forex pairs
             </div>
             <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
               {livePayouts.length === 0 ? (
@@ -670,7 +670,7 @@ export function PocketOptionAutoScanPanel({
                 checked={onlyProfitable}
                 onChange={(e) => setOnlyProfitable(e.target.checked)}
               />
-              Show Profitable Only
+              Show Profitable Only (Hide Losing)
             </label>
           </div>
 
@@ -720,7 +720,7 @@ export function PocketOptionAutoScanPanel({
                           {ps.candles1mCount.toLocaleString()} bars ({ps.source})
                         </span>
                         <span className="text-[11px] font-mono text-amber-300">
-                          {ps.profitableCombos} profitable
+                          {ps.profitableCombos}/{allPairCells.length} profitable
                         </span>
                       </div>
 
@@ -740,9 +740,21 @@ export function PocketOptionAutoScanPanel({
                         >
                           Select Profitable ({ps.profitableCombos})
                         </button>
-                        <span className="text-xs text-slate-400 font-mono">
-                          {isExpanded ? "▲ Hide" : "▼ Show TFs"}
-                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setExpandedPairs((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(ps.symbol)) next.delete(ps.symbol);
+                              else next.add(ps.symbol);
+                              return next;
+                            });
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-white/5 border border-white/15 text-xs text-slate-200 font-mono hover:bg-white/10"
+                        >
+                          {isExpanded ? "▲ Hide Details" : "▼ Advanced Details"}
+                        </button>
                       </div>
                     </div>
 
