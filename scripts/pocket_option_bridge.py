@@ -115,8 +115,12 @@ class TournamentAwarePocketOptionClient(AsyncPocketOptionClient):
         **kwargs: Any,
     ):
         self.account_mode = account_mode.upper()
-        self.tournament_id = tournament_id
         self._auth_extras = parse_auth_json(ssid)
+        if not tournament_id and isinstance(self._auth_extras.get("currentUrl"), str):
+            m = re.search(r"tournament/[^/]+/(\d+)", self._auth_extras["currentUrl"])
+            if m:
+                tournament_id = m.group(1)
+        self.tournament_id = tournament_id
         is_demo = self.account_mode == "DEMO"
         super().__init__(ssid=ssid, is_demo=is_demo, **kwargs)
 
@@ -133,6 +137,11 @@ class TournamentAwarePocketOptionClient(AsyncPocketOptionClient):
             if self.tournament_id:
                 payload["tournamentId"] = self.tournament_id
             self._formatted_ssid = f'42["auth",{json.dumps(payload, separators=(",", ":"))}]'
+        if self._auth_extras.get("uid") is not None:
+            try:
+                self.uid = int(self._auth_extras["uid"])
+            except (TypeError, ValueError):
+                pass
 
     async def _send_order(self, order: Order) -> None:
         asset_name = order.asset
@@ -215,12 +224,14 @@ class BridgeState:
             if mode not in ("DEMO", "REAL", "TOURNAMENT"):
                 raise ValueError("accountMode must be DEMO, REAL, or TOURNAMENT")
 
-            await self.disconnect(silent=True)
+            prev_client = self.client
+            prev_connected = self.connected
+            prev_mode = self.account_mode
+            prev_tournament_id = self.tournament_id
+            prev_raw_ssid = self.raw_ssid
+
             self.connecting = True
             self.last_error = None
-            self.account_mode = mode
-            self.tournament_id = tournament_id
-            self.raw_ssid = clean_ssid
 
             region_errors: List[str] = []
             sink_id = logger.add(
@@ -236,14 +247,24 @@ class BridgeState:
                     auto_reconnect=True,
                     enable_logging=True,
                 )
-                ok = await asyncio.wait_for(client.connect(), timeout=15.0)
+                ok = await asyncio.wait_for(client.connect(), timeout=16.0)
                 if not ok:
                     detail = region_errors[-1] if region_errors else "All Pocket Option regions rejected the connection"
                     raise RuntimeError(f"Pocket Option WebSocket failed: {detail}")
 
+                # Only disconnect the old session AFTER the new session succeeds!
+                if prev_client is not None:
+                    try:
+                        await prev_client.disconnect()
+                    except Exception:
+                        pass
+
                 self.client = client
                 self.connected = True
                 self.connecting = False
+                self.account_mode = mode
+                self.tournament_id = tournament_id
+                self.raw_ssid = clean_ssid
                 self.connected_at = time.time()
                 self.uid = getattr(client, "uid", 0) or 0
 
@@ -263,9 +284,13 @@ class BridgeState:
             except Exception as exc:
                 err_msg = str(exc) or type(exc).__name__
                 self.last_error = err_msg
-                self.connected = False
-                self.client = None
-                self.add_log("ERROR", f"Connection failed: {err_msg}")
+                # Restore previous working session if one existed
+                self.client = prev_client
+                self.connected = prev_connected
+                self.account_mode = prev_mode
+                self.tournament_id = prev_tournament_id
+                self.raw_ssid = prev_raw_ssid
+                self.add_log("ERROR", f"Connection failed ({mode}): {err_msg}")
                 raise RuntimeError(err_msg) from exc
             finally:
                 try:

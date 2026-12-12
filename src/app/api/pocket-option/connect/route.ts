@@ -3,9 +3,10 @@ import { z } from "zod";
 import { withBinaryTenant } from "@/lib/binaryAuth";
 import {
   callPocketOptionBridge,
-  loadPocketOptionConfig,
-  maskSsid,
-  savePocketOptionConfig,
+  getSsidForMode,
+  loadPocketOptionConfigAsync,
+  savePocketOptionConfigAsync,
+  toPoConfigView,
 } from "@/lib/pocketOptionBridge";
 
 export const dynamic = "force-dynamic";
@@ -62,16 +63,25 @@ export async function POST(req: NextRequest) {
     }
 
     const data = parsed.data;
-    const existing = loadPocketOptionConfig();
-    const nextSsid = data.ssid !== undefined && data.ssid.trim() ? data.ssid.trim() : existing.ssid;
-    const detectedMode = data.ssid?.trim() && data.autoDetectMode !== false ? detectModeFromSsid(nextSsid) : null;
-    const nextMode = detectedMode ?? data.accountMode ?? existing.accountMode;
+    const existing = await loadPocketOptionConfigAsync();
+    const pastedSsid = data.ssid?.trim() || "";
+    const detectedMode =
+      pastedSsid && data.autoDetectMode !== false ? detectModeFromSsid(pastedSsid) : null;
+    const nextMode = data.action === "switch_mode"
+      ? (data.accountMode ?? existing.accountMode)
+      : (detectedMode ?? data.accountMode ?? existing.accountMode);
+
+    const nextSsidForMode = pastedSsid || getSsidForMode(existing, nextMode);
     const nextTournamentId =
       data.tournamentId !== undefined ? data.tournamentId.trim() : existing.tournamentId;
 
-    const saved = savePocketOptionConfig({
-      ssid: nextSsid,
+    const saved = await savePocketOptionConfigAsync({
       accountMode: nextMode,
+      ssid: nextSsidForMode,
+      ssids: {
+        ...existing.ssids,
+        ...(pastedSsid ? { [nextMode]: pastedSsid } : {}),
+      },
       tournamentId: nextTournamentId,
       activeSymbol: data.activeSymbol ?? existing.activeSymbol,
       defaultStakeUsd: data.defaultStakeUsd ?? existing.defaultStakeUsd,
@@ -81,21 +91,22 @@ export async function POST(req: NextRequest) {
     if (data.action === "save_prefs") {
       return NextResponse.json({
         ok: true,
-        config: {
-          accountMode: saved.accountMode,
-          hasSsid: Boolean(saved.ssid),
-          maskedSsid: maskSsid(saved.ssid),
-          tournamentId: saved.tournamentId,
-          activeSymbol: saved.activeSymbol,
-          defaultStakeUsd: saved.defaultStakeUsd,
-          defaultDurationSec: saved.defaultDurationSec,
-        },
+        saved: true,
+        config: toPoConfigView(saved),
       });
     }
 
-    if (!saved.ssid) {
+    if (!nextSsidForMode) {
+      if (data.action === "switch_mode") {
+        return NextResponse.json({
+          ok: true,
+          switchedOnly: true,
+          config: toPoConfigView(saved),
+          bridge: null,
+        });
+      }
       return NextResponse.json(
-        { error: "Paste your Pocket Option SSID first." },
+        { error: `Paste your ${nextMode} Pocket Option SSID first.`, config: toPoConfigView(saved) },
         { status: 400 }
       );
     }
@@ -104,7 +115,7 @@ export async function POST(req: NextRequest) {
     const bridge = await callPocketOptionBridge<Record<string, unknown>>(endpoint, {
       method: "POST",
       body: JSON.stringify({
-        ssid: saved.ssid,
+        ssid: nextSsidForMode,
         accountMode: saved.accountMode,
         tournamentId: saved.tournamentId || undefined,
       }),
@@ -122,15 +133,7 @@ export async function POST(req: NextRequest) {
         ok: bridge.ok,
         saved: true,
         ...(bridgeError ? { error: bridgeError } : {}),
-        config: {
-          accountMode: saved.accountMode,
-          hasSsid: Boolean(saved.ssid),
-          maskedSsid: maskSsid(saved.ssid),
-          tournamentId: saved.tournamentId,
-          activeSymbol: saved.activeSymbol,
-          defaultStakeUsd: saved.defaultStakeUsd,
-          defaultDurationSec: saved.defaultDurationSec,
-        },
+        config: toPoConfigView(saved),
         bridge: bridge.data,
       },
       { status: bridge.ok ? 200 : bridge.status }

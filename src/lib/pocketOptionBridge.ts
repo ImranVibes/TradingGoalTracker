@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { spawn } from "child_process";
+import { getSettingValue, setSettingValue } from "./db";
 import { currentBinaryTenant, tenantKey } from "./tenant";
 
 export type PocketOptionAccountMode = "DEMO" | "REAL" | "TOURNAMENT";
@@ -8,6 +9,7 @@ export type PocketOptionAccountMode = "DEMO" | "REAL" | "TOURNAMENT";
 export interface PocketOptionTenantConfig {
   accountMode: PocketOptionAccountMode;
   ssid: string;
+  ssids: Partial<Record<PocketOptionAccountMode, string>>;
   tournamentId: string;
   activeSymbol: string;
   defaultStakeUsd: number;
@@ -17,6 +19,7 @@ export interface PocketOptionTenantConfig {
 const DEFAULT_PO_CONFIG: PocketOptionTenantConfig = {
   accountMode: "DEMO",
   ssid: "",
+  ssids: {},
   tournamentId: "",
   activeSymbol: "EURUSD",
   defaultStakeUsd: 5,
@@ -25,6 +28,10 @@ const DEFAULT_PO_CONFIG: PocketOptionTenantConfig = {
 
 const BRIDGE_URL = process.env.PO_BRIDGE_URL || "http://127.0.0.1:8765";
 
+function basePoTenant(): string {
+  return currentBinaryTenant().replace(/__po$/, "");
+}
+
 function getConfigPath(): string {
   const dataDir = path.join(process.cwd(), "data");
   try {
@@ -32,46 +39,133 @@ function getConfigPath(): string {
       fs.mkdirSync(dataDir, { recursive: true });
     }
   } catch {
-    // Fallback to /tmp if /app/data is read-only
     const tmpDir = path.join("/tmp", "tgt-data");
     if (!fs.existsSync(tmpDir)) fs.mkdirSync(tmpDir, { recursive: true });
-    const baseTenant = currentBinaryTenant().replace(/__po$/, "");
-    return path.join(tmpDir, `${tenantKey("pocket_option", baseTenant)}.json`);
+    return path.join(tmpDir, `${tenantKey("pocket_option", basePoTenant())}.json`);
   }
-  const baseTenant = currentBinaryTenant().replace(/__po$/, "");
-  const filename = `${tenantKey("pocket_option", baseTenant)}.json`;
-  return path.join(dataDir, filename);
+  return path.join(dataDir, `${tenantKey("pocket_option", basePoTenant())}.json`);
+}
+
+function normalizePoConfig(raw: Partial<PocketOptionTenantConfig> | null | undefined): PocketOptionTenantConfig {
+  const merged: PocketOptionTenantConfig = {
+    ...DEFAULT_PO_CONFIG,
+    ...(raw || {}),
+    ssids: { ...((raw?.ssids as Record<string, string>) || {}) },
+  };
+  // Migrate legacy single `ssid` into `ssids[accountMode]` if missing
+  if (merged.ssid && !merged.ssids[merged.accountMode]) {
+    merged.ssids[merged.accountMode] = merged.ssid;
+  }
+  merged.ssid = merged.ssids[merged.accountMode] || merged.ssid || "";
+  return merged;
+}
+
+export function getSsidForMode(
+  config: PocketOptionTenantConfig,
+  mode: PocketOptionAccountMode = config.accountMode
+): string {
+  return (config.ssids?.[mode] || (config.accountMode === mode ? config.ssid : "") || "").trim();
+}
+
+export function toPoConfigView(config: PocketOptionTenantConfig) {
+  const demoSsid = getSsidForMode(config, "DEMO");
+  const realSsid = getSsidForMode(config, "REAL");
+  const tourneySsid = getSsidForMode(config, "TOURNAMENT");
+  const activeSsid = getSsidForMode(config, config.accountMode);
+  return {
+    accountMode: config.accountMode,
+    hasSsid: Boolean(activeSsid),
+    maskedSsid: maskSsid(activeSsid),
+    hasSsidByMode: {
+      DEMO: Boolean(demoSsid),
+      REAL: Boolean(realSsid),
+      TOURNAMENT: Boolean(tourneySsid),
+    },
+    maskedSsidByMode: {
+      DEMO: maskSsid(demoSsid),
+      REAL: maskSsid(realSsid),
+      TOURNAMENT: maskSsid(tourneySsid),
+    },
+    tournamentId: config.tournamentId,
+    activeSymbol: config.activeSymbol,
+    defaultStakeUsd: config.defaultStakeUsd,
+    defaultDurationSec: config.defaultDurationSec,
+  };
 }
 
 export function loadPocketOptionConfig(): PocketOptionTenantConfig {
   const filePath = getConfigPath();
   if (!fs.existsSync(filePath)) {
-    return { ...DEFAULT_PO_CONFIG };
+    return { ...DEFAULT_PO_CONFIG, ssids: {} };
   }
   try {
     const raw = fs.readFileSync(filePath, "utf-8");
-    const parsed = JSON.parse(raw);
-    return {
-      ...DEFAULT_PO_CONFIG,
-      ...parsed,
-    };
+    return normalizePoConfig(JSON.parse(raw));
   } catch {
-    return { ...DEFAULT_PO_CONFIG };
+    return { ...DEFAULT_PO_CONFIG, ssids: {} };
   }
+}
+
+export async function loadPocketOptionConfigAsync(): Promise<PocketOptionTenantConfig> {
+  const dbKey = tenantKey("pocket_option_config", basePoTenant());
+  try {
+    const dbVal = await getSettingValue<Partial<PocketOptionTenantConfig>>(dbKey);
+    if (dbVal) {
+      const normalized = normalizePoConfig(dbVal);
+      // Keep local file warm too
+      try {
+        fs.writeFileSync(getConfigPath(), JSON.stringify(normalized, null, 2), "utf-8");
+      } catch {}
+      return normalized;
+    }
+  } catch {
+    // fall back to file
+  }
+  return loadPocketOptionConfig();
 }
 
 export function savePocketOptionConfig(
   patch: Partial<PocketOptionTenantConfig>
 ): PocketOptionTenantConfig {
   const current = loadPocketOptionConfig();
-  const next: PocketOptionTenantConfig = {
+  const next = normalizePoConfig({
     ...current,
     ...patch,
-  };
+    ssids: {
+      ...current.ssids,
+      ...(patch.ssids || {}),
+    },
+  });
   try {
     fs.writeFileSync(getConfigPath(), JSON.stringify(next, null, 2), "utf-8");
   } catch (err: any) {
     console.error("[PO Bridge] Failed to write config:", err?.message || err);
+  }
+  return next;
+}
+
+export async function savePocketOptionConfigAsync(
+  patch: Partial<PocketOptionTenantConfig>
+): Promise<PocketOptionTenantConfig> {
+  const current = await loadPocketOptionConfigAsync();
+  const next = normalizePoConfig({
+    ...current,
+    ...patch,
+    ssids: {
+      ...current.ssids,
+      ...(patch.ssids || {}),
+    },
+  });
+  try {
+    fs.writeFileSync(getConfigPath(), JSON.stringify(next, null, 2), "utf-8");
+  } catch (err: any) {
+    console.error("[PO Bridge] Failed to write file config:", err?.message || err);
+  }
+  try {
+    const dbKey = tenantKey("pocket_option_config", basePoTenant());
+    await setSettingValue(dbKey, next);
+  } catch (err: any) {
+    console.error("[PO Bridge] Failed to write DB config:", err?.message || err);
   }
   return next;
 }
@@ -188,7 +282,7 @@ export async function callPocketOptionBridge<T = unknown>(
         "Content-Type": "application/json",
         ...(options?.headers || {}),
       },
-      signal: options?.signal ?? AbortSignal.timeout(20000),
+      signal: options?.signal ?? AbortSignal.timeout(25000),
       cache: "no-store",
     });
 

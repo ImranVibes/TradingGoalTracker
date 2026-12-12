@@ -120,6 +120,8 @@ interface PoConfigView {
   accountMode: PocketOptionAccountMode;
   hasSsid: boolean;
   maskedSsid: string;
+  hasSsidByMode?: Record<PocketOptionAccountMode, boolean>;
+  maskedSsidByMode?: Record<PocketOptionAccountMode, string>;
   tournamentId: string;
   activeSymbol: string;
   defaultStakeUsd: number;
@@ -337,6 +339,7 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
   const [nowMs, setNowMs] = useState(() => Date.now());
   const tvContainerRef = useRef<HTMLDivElement | null>(null);
   const prevOpenIdsRef = useRef<Set<string> | null>(null);
+  const initializedModeRef = useRef(false);
 
   const activeAsset = useMemo(() => {
     if (customAsset.trim()) return customAsset.trim();
@@ -350,14 +353,17 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
 
   const detectedSsidMode = useMemo(() => detectSsidMode(ssidInput), [ssidInput]);
 
-  // Poll Pocket Option bridge status
+  // Poll Pocket Option bridge status (never overwrite user's active mode tab after initial load)
   const fetchPoStatus = useCallback(async () => {
     try {
       const res = await fetch("/api/pocket-option/status", { cache: "no-store" });
       const data = await res.json();
       if (data.config) {
         setConfig(data.config);
-        setAccountMode(data.config.accountMode);
+        if (!initializedModeRef.current) {
+          initializedModeRef.current = true;
+          setAccountMode(data.config.accountMode);
+        }
         if (data.config.tournamentId && !tournamentIdInput) {
           setTournamentIdInput(data.config.tournamentId);
         }
@@ -628,6 +634,8 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
           data?.bridge?.lastError ||
           `Connection failed (HTTP ${res.status})`;
         showToast("err", data?.saved ? `SSID saved, but bridge failed: ${msg}` : msg);
+      } else if (data?.switchedOnly) {
+        showToast("ok", `Switched to ${effectiveMode} mode — paste your ${effectiveMode} SSID to connect`);
       } else {
         setSsidInput("");
         showToast("ok", `Connected to Pocket Option (${data.config?.accountMode || effectiveMode})`);
@@ -655,15 +663,25 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
   };
 
   const handleSwitchMode = async (mode: PocketOptionAccountMode) => {
+    initializedModeRef.current = true;
     setAccountMode(mode);
-    if (bridge?.connected || config?.hasSsid) {
+    setSsidInput("");
+    const hasSavedForMode = config?.hasSsidByMode?.[mode] ?? (config?.accountMode === mode && config?.hasSsid);
+    if (hasSavedForMode) {
       await handleConnect(mode, true);
     } else {
-      await fetch("/api/pocket-option/connect", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "save_prefs", accountMode: mode }),
-      });
+      try {
+        const res = await fetch("/api/pocket-option/connect", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "switch_mode", accountMode: mode }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (data?.config) setConfig(data.config);
+        showToast("ok", `Switched to ${mode} — paste your ${mode} SSID to connect`);
+      } catch {
+        // ignore transient switch error
+      }
     }
   };
 
@@ -769,7 +787,40 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
   const wonBridge = closedBridgeOrders.filter((o) => o.status === "WON").length;
   const settledBridge = closedBridgeOrders.filter((o) => o.status === "WON" || o.status === "LOST").length;
 
-  const displayTrades = closedTrades.length > 0 ? closedTrades : [];
+  const displayTrades = useMemo<BinaryClosedTrade[]>(() => {
+    const knownIds = new Set(closedTrades.map((t) => t.id.replace(/^po_/, "")));
+    const manualSettled: BinaryClosedTrade[] = closedBridgeOrders
+      .filter((o) => (o.status === "WON" || o.status === "LOST" || o.status === "DRAW") && !knownIds.has(o.orderId))
+      .map((o) => {
+        const result: BinaryClosedTrade["result"] =
+          o.status === "WON" ? "WIN" : o.status === "LOST" ? "LOSS" : "TIE";
+        const netPnlUsd = result === "WIN" ? Number(o.profit || 0) : result === "LOSS" ? -Math.abs(o.amount) : 0;
+        const openMs = Date.parse(o.openedAt) || Date.now();
+        const closeMs = o.closedAt ? Date.parse(o.closedAt) || openMs + o.durationSec * 1000 : openMs + o.durationSec * 1000;
+        return {
+          id: `po_${o.orderId}`,
+          accountMode: "POCKET_OPTION",
+          symbol: o.asset,
+          timeframe: (o.durationSec >= 900 ? "15m" : o.durationSec >= 300 ? "5m" : o.durationSec >= 180 ? "3m" : o.durationSec >= 120 ? "2m" : "1m") as BinaryTimeframe,
+          direction: o.direction,
+          stakeUsd: o.amount,
+          payoutPct: 85,
+          entrySpot: 0,
+          exitSpot: 0,
+          durationMinutes: Math.max(1, Math.round(o.durationSec / 60)),
+          openTime: openMs,
+          expiryTime: Date.parse(o.expiresAt) || closeMs,
+          settledTime: closeMs,
+          result,
+          netPnlUsd,
+          strategy: "MANUAL_PO",
+          confidence: 100,
+          reasons: ["Manual Quick Trade"],
+          reconciled: true,
+        };
+      });
+    return [...closedTrades, ...manualSettled].sort((a, b) => (b.settledTime || b.openTime) - (a.settledTime || a.openTime));
+  }, [closedTrades, closedBridgeOrders]);
   const wonCount = metrics?.wins ?? wonBridge;
   const settledCount = metrics ? metrics.wins + metrics.losses : settledBridge;
   const winRate =
@@ -1599,9 +1650,37 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
                 )}
 
                 <div>
+                  <div className="grid grid-cols-3 gap-1.5 mb-2">
+                    {(["DEMO", "TOURNAMENT", "REAL"] as const).map((m) => {
+                      const savedForMode = config?.hasSsidByMode?.[m] ?? (config?.accountMode === m && config?.hasSsid);
+                      const active = accountMode === m;
+                      return (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => handleSwitchMode(m)}
+                          className={`px-2 py-1.5 rounded-lg text-[10px] font-mono border text-left transition-all ${
+                            active
+                              ? "bg-amber-500/20 border-amber-400/50 text-amber-200"
+                              : "bg-[#07090E] border-white/10 text-slate-400 hover:text-white"
+                          }`}
+                        >
+                          <div className="font-bold">{m}</div>
+                          <div className={savedForMode ? "text-emerald-400" : "text-slate-500"}>
+                            {savedForMode ? "Saved" : "Not Set"}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="text-[11px] text-slate-400">
-                      SSID String {config?.hasSsid ? `(Saved: ${config.maskedSsid})` : ""}
+                      {accountMode} SSID{" "}
+                      {config?.maskedSsidByMode?.[accountMode]
+                        ? `(Saved: ${config.maskedSsidByMode[accountMode]})`
+                        : config?.hasSsid && config.accountMode === accountMode
+                          ? `(Saved: ${config.maskedSsid})`
+                          : "(Not saved yet)"}
                     </label>
                     {detectedSsidMode && (
                       <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
@@ -1839,10 +1918,30 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
             {settingsSubTab === "accounts" && (
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 <div className="space-y-3">
-                  <h3 className="text-sm font-bold text-white">Pocket Option Connection</h3>
-                  <p className="text-xs text-slate-400">
-                    Current Saved SSID: <span className="font-mono text-amber-300">{config?.hasSsid ? config.maskedSsid : "None"}</span>
-                  </p>
+                  <h3 className="text-sm font-bold text-white">Pocket Option Connections ({accountMode} selected)</h3>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(["DEMO", "TOURNAMENT", "REAL"] as const).map((m) => {
+                      const savedForMode = config?.hasSsidByMode?.[m] ?? (config?.accountMode === m && config?.hasSsid);
+                      const active = accountMode === m;
+                      return (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => handleSwitchMode(m)}
+                          className={`px-3 py-2 rounded-xl text-xs font-mono border text-left transition-all ${
+                            active
+                              ? "bg-amber-500/20 border-amber-400/50 text-amber-200"
+                              : "bg-[#07090E] border-white/10 text-slate-400 hover:text-white"
+                          }`}
+                        >
+                          <div className="font-bold">{m}</div>
+                          <div className={savedForMode ? "text-emerald-400 text-[11px]" : "text-slate-500 text-[11px]"}>
+                            {savedForMode ? (config?.maskedSsidByMode?.[m] || "Saved") : "Not Set"}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
                   <div className="relative">
                     <input
                       type={showSsid ? "text" : "password"}
