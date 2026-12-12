@@ -65,7 +65,6 @@ import {
   type BinaryTimeframe,
 } from "@/lib/binaryStrategy";
 import {
-  simulateWhatIfMartingale,
   type BinaryAccountMetrics,
   type BinaryClosedTrade,
   type BinaryOpenContract,
@@ -327,8 +326,6 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
   const [showMtgShadow, setShowMtgShadow] = useState(true);
   const [selectedTradeIds, setSelectedTradeIds] = useState<string[]>([]);
   const [deletingTrades, setDeletingTrades] = useState(false);
-  const [whatIfMult, setWhatIfMult] = useState(2.1);
-  const [whatIfSteps, setWhatIfSteps] = useState(3);
 
   // Telegram & Preset form
   const [tgEnabledIn, setTgEnabledIn] = useState(true);
@@ -1810,7 +1807,7 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
           )
         )}
 
-        {/* TAB 3: STRATEGY ANALYTICS + WHAT-IF MARTINGALE */}
+        {/* TAB 3: STRATEGY ANALYTICS */}
         {activeTab === "analytics" && (
           botConfig ? (
           <div className="space-y-5">
@@ -1830,54 +1827,6 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
                 await updateBotConfig(patch, "Auto-Prune updated");
               }}
             />
-
-            {/* What-If Martingale Simulator */}
-            <div className="bg-[#0D111A]/90 border border-white/10 rounded-2xl p-5 space-y-4">
-              <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-purple-400" />
-                What-If Martingale Simulator (on {displayTrades.length} Closed Trades)
-              </h3>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
-                <div>
-                  <label className="text-xs text-slate-400 block mb-1">Multiplier</label>
-                  <NumericInput
-                    value={whatIfMult}
-                    min={1.1}
-                    max={5}
-                    onChangeValue={setWhatIfMult}
-                    className="w-full px-3 py-2 rounded-xl bg-[#07090E] border border-white/10 text-xs font-mono text-white"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs text-slate-400 block mb-1">Max Steps</label>
-                  <NumericInput
-                    value={whatIfSteps}
-                    min={1}
-                    max={5}
-                    allowDecimal={false}
-                    onChangeValue={(v) => setWhatIfSteps(Math.round(v))}
-                    className="w-full px-3 py-2 rounded-xl bg-[#07090E] border border-white/10 text-xs font-mono text-white"
-                  />
-                </div>
-                {(() => {
-                  const sim = simulateWhatIfMartingale(displayTrades, {
-                    baseStakeUsd: stakeUsd,
-                    multiplier: whatIfMult,
-                    maxSteps: whatIfSteps,
-                    scope: botConfig.martingaleScope,
-                    maxSingleStakeUsd: botConfig.maxSingleStakeUsd,
-                  });
-                  return (
-                    <div className="p-3 rounded-xl bg-[#07090E] border border-purple-500/30 flex justify-between text-xs font-mono">
-                      <span className="text-slate-400">Sim Net:</span>
-                      <span className={sim.mtgTotalPnl >= 0 ? "text-emerald-400 font-bold" : "text-rose-400 font-bold"}>
-                        {sim.mtgTotalPnl >= 0 ? "+" : ""}${sim.mtgTotalPnl.toFixed(2)} (Peak ${sim.peakMtgStake.toFixed(2)})
-                      </span>
-                    </div>
-                  );
-                })()}
-              </div>
-            </div>
           </div>
           ) : (
             <div className="bg-[#0D111A]/90 border border-white/10 rounded-2xl p-10 flex items-center justify-center gap-2 text-xs text-slate-400">
@@ -2362,16 +2311,18 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
           )
         )}
 
-        {/* TAB 8: TRADE HISTORY (WITH MARTINGALE SHADOW & S1-S3 RECOVERY) */}
+        {/* TAB 8: TRADE HISTORY (WITH 3-STEP PAYOUT-BASED MARTINGALE SHADOW) */}
         {activeTab === "history" && (() => {
           const mtgVisible = showMtgShadow || Boolean(botConfig?.martingaleEnabled);
-          const mtgSim = simulateWhatIfMartingale(displayTrades, {
-            baseStakeUsd: botConfig?.stakeUsd || stakeUsd || 1,
-            multiplier: whatIfMult,
-            maxSteps: whatIfSteps,
-            scope: botConfig?.martingaleScope || "GLOBAL",
-            maxSingleStakeUsd: botConfig?.maxSingleStakeUsd || 25,
-          });
+          const lossTrades = displayTrades.filter((t) => t.result === "LOSS");
+          const s1Wins = lossTrades.filter((t) => t.mtgRecovery?.status === "S1_WIN");
+          const s2Wins = lossTrades.filter((t) => t.mtgRecovery?.status === "S2_WIN");
+          const s3Wins = lossTrades.filter((t) => t.mtgRecovery?.status === "S3_WIN");
+          const mtgFailed = lossTrades.filter((t) => t.mtgRecovery?.status === "FAILED");
+          const s1Net = s1Wins.reduce((sum, t) => sum + (t.mtgRecovery?.netAfterRecoveryUsd ?? 0), 0);
+          const s2Net = s2Wins.reduce((sum, t) => sum + (t.mtgRecovery?.netAfterRecoveryUsd ?? 0), 0);
+          const s3Net = s3Wins.reduce((sum, t) => sum + (t.mtgRecovery?.netAfterRecoveryUsd ?? 0), 0);
+          const failNet = mtgFailed.reduce((sum, t) => sum + (t.mtgRecovery?.netAfterRecoveryUsd ?? 0), 0);
           const uniqueSymbols = Array.from(new Set(displayTrades.map((t) => t.symbol))).sort();
           const filtered = displayTrades.filter((t) => {
             if (historyFilterResult !== "ALL" && t.result !== historyFilterResult) return false;
@@ -2387,63 +2338,38 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
             <div className="space-y-4">
               {mtgVisible && (
                 <div className="bg-[#0D111A] border border-amber-500/25 rounded-2xl p-4 space-y-3">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div>
-                      <h4 className="text-xs font-bold uppercase tracking-wider text-amber-300">
-                        What-If Martingale (MTG) Shadow Simulator
-                      </h4>
-                      <p className="text-[11px] text-slate-400">
-                        Automatically shadows every trade to preview PnL and S1–S3 recovery even while Martingale is OFF.
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-3 text-xs">
-                      <span className="flex items-center gap-1.5 text-slate-300">
-                        Mult:
-                        <NumericInput
-                          min={1.1}
-                          max={5}
-                          value={whatIfMult}
-                          onChangeValue={setWhatIfMult}
-                          className="w-14 bg-[#07090E] border border-white/15 rounded-lg px-2 py-1 font-mono text-white text-center"
-                        />
-                      </span>
-                      <span className="flex items-center gap-1.5 text-slate-300">
-                        Steps:
-                        <NumericInput
-                          min={1}
-                          max={5}
-                          allowDecimal={false}
-                          value={whatIfSteps}
-                          onChangeValue={(v) => setWhatIfSteps(Math.round(v))}
-                          className="w-12 bg-[#07090E] border border-white/15 rounded-lg px-2 py-1 font-mono text-white text-center"
-                        />
-                      </span>
-                    </div>
+                  <div>
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                      3-Step Payout-Based Martingale Shadow (Maximum: 3-step martingale)
+                    </h4>
+                    <p className="text-[11px] text-slate-400">
+                      Automatically waits for the next AI signal on the same pair and calculates S1/S2/S3 recovery stakes from the pair&apos;s payout % — even while Martingale is OFF.
+                    </p>
                   </div>
 
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono tabular-nums">
-                    <div className="bg-[#07090E] border border-white/10 rounded-xl p-2.5">
-                      <div className="text-[10px] text-slate-400">Actual PnL</div>
-                      <div className={`text-sm font-bold ${mtgSim.actualTotalPnl >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
-                        {mtgSim.actualTotalPnl >= 0 ? "+" : ""}${mtgSim.actualTotalPnl.toFixed(2)}
+                    <div className="bg-[#07090E] border border-emerald-500/20 rounded-xl p-2.5">
+                      <div className="text-[10px] text-slate-400">S1 Recoveries</div>
+                      <div className="text-sm font-bold text-emerald-400">
+                        {s1Wins.length} ({s1Net >= 0 ? "+" : ""}${s1Net.toFixed(2)})
                       </div>
                     </div>
-                    <div className="bg-[#07090E] border border-amber-500/20 rounded-xl p-2.5">
-                      <div className="text-[10px] text-amber-300">With MTG PnL</div>
-                      <div className={`text-sm font-bold ${mtgSim.mtgTotalPnl >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
-                        {mtgSim.mtgTotalPnl >= 0 ? "+" : ""}${mtgSim.mtgTotalPnl.toFixed(2)}
+                    <div className="bg-[#07090E] border border-emerald-500/20 rounded-xl p-2.5">
+                      <div className="text-[10px] text-slate-400">S2 Recoveries</div>
+                      <div className="text-sm font-bold text-emerald-400">
+                        {s2Wins.length} ({s2Net >= 0 ? "+" : ""}${s2Net.toFixed(2)})
                       </div>
                     </div>
-                    <div className="bg-[#07090E] border border-white/10 rounded-xl p-2.5">
-                      <div className="text-[10px] text-slate-400">MTG Difference</div>
-                      <div className={`text-sm font-bold ${mtgSim.pnlDelta >= 0 ? "text-cyan-300" : "text-rose-400"}`}>
-                        {mtgSim.pnlDelta >= 0 ? "+" : ""}${mtgSim.pnlDelta.toFixed(2)}
+                    <div className="bg-[#07090E] border border-cyan-500/20 rounded-xl p-2.5">
+                      <div className="text-[10px] text-slate-400">S3 Recoveries</div>
+                      <div className="text-sm font-bold text-cyan-300">
+                        {s3Wins.length} ({s3Net >= 0 ? "+" : ""}${s3Net.toFixed(2)})
                       </div>
                     </div>
-                    <div className="bg-[#07090E] border border-white/10 rounded-xl p-2.5">
-                      <div className="text-[10px] text-slate-400">Peak MTG Stake / Step</div>
-                      <div className="text-sm font-bold text-white">
-                        ${mtgSim.peakMtgStake.toFixed(2)} (Step {mtgSim.maxStepReached})
+                    <div className="bg-[#07090E] border border-rose-500/20 rounded-xl p-2.5">
+                      <div className="text-[10px] text-slate-400">S1–S3 Failed</div>
+                      <div className="text-sm font-bold text-rose-400">
+                        {mtgFailed.length} (${failNet.toFixed(2)})
                       </div>
                     </div>
                   </div>
@@ -2648,6 +2574,24 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
                                     <span className="text-[11px] text-slate-500">
                                       — ({t.result === "WIN" ? "Direct Win" : "Tie"})
                                     </span>
+                                  ) : t.mtgRecovery?.steps && t.mtgRecovery.steps.length > 0 ? (
+                                    <div className="flex flex-wrap items-center gap-1">
+                                      {t.mtgRecovery.steps.map((st) => (
+                                        <span
+                                          key={st.step}
+                                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                                            st.outcome === "WIN"
+                                              ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-400"
+                                              : st.outcome === "LOSS"
+                                                ? "bg-rose-500/15 border-rose-500/35 text-rose-400"
+                                                : "bg-amber-500/15 border-amber-500/35 text-amber-300"
+                                          }`}
+                                        >
+                                          S{st.step}: ${st.stakeUsd.toFixed(2)} {st.outcome}
+                                          {st.outcome === "WIN" ? ` (${st.netAfterUsd >= 0 ? "+" : ""}$${st.netAfterUsd.toFixed(2)})` : ""}
+                                        </span>
+                                      ))}
+                                    </div>
                                   ) : t.mtgRecovery?.status === "S1_WIN" ||
                                     t.mtgRecovery?.status === "S2_WIN" ||
                                     t.mtgRecovery?.status === "S3_WIN" ? (
@@ -2668,7 +2612,7 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
                                       <span className="text-slate-400">Risked ${t.mtgRecovery.totalMtgStakeUsd.toFixed(2)}</span>
                                     </span>
                                   ) : (
-                                    <span className="text-[11px] text-slate-500">Analyzing S1–S3...</span>
+                                    <span className="text-[11px] text-slate-500">Waiting next signal (S1–S3)...</span>
                                   )}
                                 </td>
                               )}
