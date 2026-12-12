@@ -82,6 +82,22 @@ const ConfigUpdateSchema = z.object({
   telegramChatId: z.string().max(64).optional(),
 });
 
+export async function GET(req: NextRequest) {
+  return withBinaryTenant(req, async () => {
+    const config = await getBinaryBotConfig();
+    return NextResponse.json({
+      success: true,
+      config: {
+        ...config,
+        derivDemoToken: maskApiToken(config.derivDemoToken),
+        derivRealToken: maskApiToken(config.derivRealToken),
+        hasDemoToken: Boolean(config.derivDemoToken),
+        hasRealToken: Boolean(config.derivRealToken),
+      },
+    });
+  });
+}
+
 export async function POST(req: NextRequest) {
   return withBinaryTenant(req, async () => {
   try {

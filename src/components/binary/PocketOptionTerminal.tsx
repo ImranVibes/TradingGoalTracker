@@ -364,26 +364,24 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
     }
   }, [tournamentIdInput]);
 
-  // Poll shared Binary Engine status (when pointed at POCKET_OPTION, or light config)
+  // Poll shared Binary Engine status (reads config, metrics, radar, candles, analytics from /api/binary/status)
   const fetchEngineStatus = useCallback(
     async (light = false) => {
       try {
-        const cfgRes = await fetch("/api/binary/config", { cache: "no-store" });
-        const cfgData = await cfgRes.json();
-        if (cfgData?.config) {
-          setBotConfig(cfgData.config);
-          setTgEnabledIn(Boolean(cfgData.config.telegramEnabled));
-          setTgChatIdIn(cfgData.config.telegramChatId || "");
-        }
-
         const qs = new URLSearchParams({
           symbol: activeAsset,
           timeframe: activeTimeframe,
           ...(light ? { light: "1" } : {}),
         });
         const stRes = await fetch(`/api/binary/status?${qs.toString()}`, { cache: "no-store" });
+        if (!stRes.ok) return;
         const sd = await stRes.json();
         if (sd?.success) {
+          if (sd.config) {
+            setBotConfig(sd.config);
+            setTgEnabledIn(Boolean(sd.config.telegramEnabled));
+            setTgChatIdIn(sd.config.telegramChatId || "");
+          }
           setAiState(sd.aiState || "STANDBY");
           if (sd.metrics) setMetrics(sd.metrics);
           if (Array.isArray(sd.openContracts)) {
@@ -1681,17 +1679,25 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
         )}
 
         {/* TAB 2: MARKET MATRIX */}
-        {activeTab === "matrix" && botConfig && (
-          <BinaryMarketMatrixStats
-            symbolConfigs={botConfig.symbolConfigs}
-            onApplied={async () => {
-              await fetchEngineStatus(false);
-            }}
-          />
+        {activeTab === "matrix" && (
+          botConfig ? (
+            <BinaryMarketMatrixStats
+              symbolConfigs={botConfig.symbolConfigs}
+              onApplied={async () => {
+                await fetchEngineStatus(false);
+              }}
+            />
+          ) : (
+            <div className="bg-[#0D111A]/90 border border-white/10 rounded-2xl p-10 flex items-center justify-center gap-2 text-xs text-slate-400">
+              <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+              Loading Market Matrix...
+            </div>
+          )
         )}
 
         {/* TAB 3: STRATEGY ANALYTICS + WHAT-IF MARTINGALE */}
-        {activeTab === "analytics" && botConfig && (
+        {activeTab === "analytics" && (
+          botConfig ? (
           <div className="space-y-5">
             <BinaryStrategyAnalytics
               analytics={strategyAnalytics}
@@ -1758,6 +1764,12 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
               </div>
             </div>
           </div>
+          ) : (
+            <div className="bg-[#0D111A]/90 border border-white/10 rounded-2xl p-10 flex items-center justify-center gap-2 text-xs text-slate-400">
+              <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+              Loading Strategy Analytics...
+            </div>
+          )
         )}
 
         {/* TAB 4: NEWS GUARD */}
@@ -1790,7 +1802,8 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
         )}
 
         {/* TAB 7: SETTINGS */}
-        {activeTab === "settings" && botConfig && (
+        {activeTab === "settings" && (
+          botConfig ? (
           <div className="bg-[#0D111A]/95 border border-white/10 rounded-2xl p-5 space-y-5">
             <div className="flex flex-wrap items-center gap-2 border-b border-white/10 pb-3">
               {(
@@ -2205,6 +2218,12 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
               </div>
             )}
           </div>
+          ) : (
+            <div className="bg-[#0D111A]/90 border border-white/10 rounded-2xl p-10 flex items-center justify-center gap-2 text-xs text-slate-400">
+              <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+              Loading Settings...
+            </div>
+          )
         )}
 
         {/* TAB 8: TRADE HISTORY (WITH MARTINGALE SHADOW & S1-S3 RECOVERY) */}
