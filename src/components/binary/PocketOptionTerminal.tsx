@@ -214,7 +214,13 @@ function detectSsidMode(raw: string): PocketOptionAccountMode | null {
   try {
     const parsed = JSON.parse(s.slice('42["auth",'.length, -1));
     if (!parsed || typeof parsed !== "object") return null;
-    if (Number(parsed.isTournament) === 1 || parsed.tournamentId) return "TOURNAMENT";
+    if (
+      Number(parsed.isTournament) === 1 ||
+      parsed.tournamentId ||
+      (typeof parsed.currentUrl === "string" && parsed.currentUrl.toLowerCase().includes("tournament"))
+    ) {
+      return "TOURNAMENT";
+    }
     if (Number(parsed.isDemo) === 1) return "DEMO";
     if (Number(parsed.isDemo) === 0) return "REAL";
   } catch {

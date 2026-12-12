@@ -251,11 +251,12 @@ class BridgeState:
                 )
                 return self.snapshot()
             except Exception as exc:
-                self.last_error = str(exc)
+                err_msg = str(exc) or type(exc).__name__
+                self.last_error = err_msg
                 self.connected = False
                 self.client = None
-                self.add_log("ERROR", f"Connection failed: {exc}")
-                raise
+                self.add_log("ERROR", f"Connection failed: {err_msg}")
+                raise RuntimeError(err_msg) from exc
             finally:
                 self.connecting = False
 

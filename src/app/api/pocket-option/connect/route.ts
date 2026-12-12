@@ -28,7 +28,13 @@ function detectModeFromSsid(rawSsid: string): "DEMO" | "REAL" | "TOURNAMENT" | n
     const inner = s.slice('42["auth",'.length, -1);
     const parsed = JSON.parse(inner);
     if (!parsed || typeof parsed !== "object") return null;
-    if (Number(parsed.isTournament) === 1 || parsed.tournamentId) return "TOURNAMENT";
+    if (
+      Number(parsed.isTournament) === 1 ||
+      parsed.tournamentId ||
+      (typeof parsed.currentUrl === "string" && parsed.currentUrl.toLowerCase().includes("tournament"))
+    ) {
+      return "TOURNAMENT";
+    }
     if (Number(parsed.isDemo) === 1) return "DEMO";
     if (Number(parsed.isDemo) === 0) return "REAL";
   } catch {
