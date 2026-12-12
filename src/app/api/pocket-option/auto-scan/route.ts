@@ -17,6 +17,7 @@ const TimeframeEnum = z.enum([
 const AutoScanPostSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("scan"),
+    stream: z.boolean().optional().default(false),
     minPayoutPct: z.number().min(50).max(98).default(80),
     includeOtc: z.boolean().default(false),
     timeframes: z.array(TimeframeEnum).min(1).default(["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m", "10m"]),
@@ -64,6 +65,39 @@ export async function POST(req: NextRequest) {
 
       const data = parsed.data;
       if (data.action === "scan") {
+        if (data.stream) {
+          const encoder = new TextEncoder();
+          const stream = new ReadableStream({
+            async start(controller) {
+              const send = (payload: unknown) => {
+                try {
+                  controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+                } catch {
+                  // stream closed
+                }
+              };
+              try {
+                const report = await runPocketOptionAutoScan(data, (progress) => {
+                  send({ type: "progress", progress });
+                });
+                send({ type: "done", report });
+              } catch (err: any) {
+                send({ type: "error", error: err?.message || "Auto-scan failed" });
+              } finally {
+                try {
+                  controller.close();
+                } catch {}
+              }
+            },
+          });
+          return new NextResponse(stream, {
+            headers: {
+              "Content-Type": "text/event-stream",
+              "Cache-Control": "no-cache, no-transform",
+              Connection: "keep-alive",
+            },
+          });
+        }
         const report = await runPocketOptionAutoScan(data);
         return NextResponse.json({ success: true, report });
       }

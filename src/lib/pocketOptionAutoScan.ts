@@ -47,6 +47,21 @@ export interface PoAutoScanPairSummary {
   totalCombos: number;
 }
 
+export interface PoAutoScanProgress {
+  phase: "PAYOUTS" | "DOWNLOADING" | "RESAMPLING" | "BACKTESTING" | "DONE";
+  percent: number;
+  message: string;
+  currentPair?: string;
+  pairIndex?: number;
+  totalPairs?: number;
+  currentTimeframe?: BinaryTimeframe;
+  tfIndex?: number;
+  totalTfs?: number;
+  chartsDone?: number;
+  totalCharts?: number;
+  candlesDownloaded?: number;
+}
+
 export interface PoAutoScanReport {
   scannedAt: number;
   isWeekend: boolean;
@@ -108,17 +123,25 @@ function toDerivForexSymbol(poSymbol: string): string | null {
   return null;
 }
 
-export async function runPocketOptionAutoScan(params: {
-  minPayoutPct: number;
-  includeOtc: boolean;
-  timeframes: BinaryTimeframe[];
-  lookbackDays: number;
-  stakeUsd: number;
-  minConfidence: number;
-  minWinRatePct: number;
-  minTrades: number;
-  maxPairs?: number;
-}): Promise<PoAutoScanReport> {
+export async function runPocketOptionAutoScan(
+  params: {
+    minPayoutPct: number;
+    includeOtc: boolean;
+    timeframes: BinaryTimeframe[];
+    lookbackDays: number;
+    stakeUsd: number;
+    minConfidence: number;
+    minWinRatePct: number;
+    minTrades: number;
+    maxPairs?: number;
+  },
+  onProgress?: (ev: PoAutoScanProgress) => void
+): Promise<PoAutoScanReport> {
+  onProgress?.({
+    phase: "PAYOUTS",
+    percent: 3,
+    message: `Checking live Pocket Option payouts (min ${params.minPayoutPct}%)...`,
+  });
   const poData = await getPocketOptionPayouts();
   const weekend = poData.isWeekend || isForexWeekendUtc();
 
@@ -160,9 +183,37 @@ export async function runPocketOptionAutoScan(params: {
   const allStratIds = ALL_BINARY_STRATEGIES.map((s) => s.id);
   const cells: PoAutoScanCell[] = [];
   const pairsScanned: PoAutoScanPairSummary[] = [];
+  const totalPairs = qualifying.length;
+  const totalTfs = params.timeframes.length;
+  const totalCharts = Math.max(1, totalPairs * totalTfs);
+  let chartsDone = 0;
 
-  for (const item of qualifying) {
+  onProgress?.({
+    phase: "PAYOUTS",
+    percent: 8,
+    message: `Found ${totalPairs} qualifying pair(s) — preparing ${totalCharts} chart(s) across ${totalTfs} timeframe(s)...`,
+    totalPairs,
+    totalTfs,
+    chartsDone: 0,
+    totalCharts,
+  });
+
+  for (let pairIdx = 0; pairIdx < qualifying.length; pairIdx++) {
+    const item = qualifying[pairIdx];
     const effectivePayout = item.payoutPct > 0 ? item.payoutPct : params.minPayoutPct;
+    const basePct = 10 + Math.round((pairIdx / Math.max(1, totalPairs)) * 85);
+
+    onProgress?.({
+      phase: "DOWNLOADING",
+      percent: basePct,
+      message: `Downloading 1m chart bars for ${item.symbol} (Pair ${pairIdx + 1}/${totalPairs})...`,
+      currentPair: item.symbol,
+      pairIndex: pairIdx + 1,
+      totalPairs,
+      chartsDone,
+      totalCharts,
+    });
+
     let candles1m = await fetchPocketOption1mHistory(item.symbol, params.lookbackDays, 40).catch(() => []);
     let source: PoAutoScanPairSummary["source"] = "PO";
 
@@ -178,7 +229,20 @@ export async function runPocketOptionAutoScan(params: {
       }
     }
 
+    onProgress?.({
+      phase: "DOWNLOADING",
+      percent: basePct + 2,
+      message: `Downloaded ${candles1m.length.toLocaleString()} 1m bars for ${item.symbol} (${source})`,
+      currentPair: item.symbol,
+      pairIndex: pairIdx + 1,
+      totalPairs,
+      chartsDone,
+      totalCharts,
+      candlesDownloaded: candles1m.length,
+    });
+
     if (candles1m.length < 60) {
+      chartsDone += totalTfs;
       pairsScanned.push({
         symbol: item.symbol,
         payoutPct: effectivePayout,
@@ -201,10 +265,44 @@ export async function runPocketOptionAutoScan(params: {
     let pairProfitable = 0;
     let pairTotal = 0;
 
-    for (const tf of params.timeframes) {
+    for (let tfIdx = 0; tfIdx < params.timeframes.length; tfIdx++) {
+      const tf = params.timeframes[tfIdx];
+      chartsDone += 1;
+      const pct = Math.min(98, 10 + Math.round((chartsDone / totalCharts) * 88));
+
+      onProgress?.({
+        phase: "RESAMPLING",
+        percent: pct,
+        message: `Building ${tf} ${item.symbol} chart (Chart ${chartsDone}/${totalCharts})...`,
+        currentPair: item.symbol,
+        pairIndex: pairIdx + 1,
+        totalPairs,
+        currentTimeframe: tf,
+        tfIndex: tfIdx + 1,
+        totalTfs,
+        chartsDone,
+        totalCharts,
+        candlesDownloaded: candles1m.length,
+      });
+
       const mins = timeframeToMinutes(tf);
       const tfCandles = resampleCandlesFrom1m(candles1m, mins);
       if (tfCandles.length < 45) continue;
+
+      onProgress?.({
+        phase: "BACKTESTING",
+        percent: pct,
+        message: `Scanning all ${allStratIds.length} strategies on ${tf} ${item.symbol} (${tfCandles.length} bars, Chart ${chartsDone}/${totalCharts})...`,
+        currentPair: item.symbol,
+        pairIndex: pairIdx + 1,
+        totalPairs,
+        currentTimeframe: tf,
+        tfIndex: tfIdx + 1,
+        totalTfs,
+        chartsDone,
+        totalCharts,
+        candlesDownloaded: tfCandles.length,
+      });
 
       const bt = runBinaryBacktest({
         candles: tfCandles,
@@ -294,6 +392,15 @@ export async function runPocketOptionAutoScan(params: {
   };
 
   await setSettingValue(tenantKey("po_auto_scan_report"), report);
+  onProgress?.({
+    phase: "DONE",
+    percent: 100,
+    message: `Scan complete: ${report.totalCharts} charts, ${report.totalRuns} strategy tests, ${report.profitableCombosCount} profitable combos.`,
+    totalPairs,
+    totalTfs,
+    chartsDone: totalCharts,
+    totalCharts,
+  });
   return report;
 }
 

@@ -13,7 +13,7 @@ import {
   TrendingUp,
 } from "lucide-react";
 import type { BinaryStrategyId, BinaryTimeframe } from "@/lib/binaryStrategy";
-import type { PoAutoScanCell, PoAutoScanReport } from "@/lib/pocketOptionAutoScan";
+import type { PoAutoScanCell, PoAutoScanProgress, PoAutoScanReport } from "@/lib/pocketOptionAutoScan";
 import type { PoPayoutItem } from "@/lib/binaryPocketOption";
 import { NumericInput } from "./NumericInput";
 
@@ -76,6 +76,8 @@ export function PocketOptionAutoScanPanel({
   const [isWeekend, setIsWeekend] = useState(false);
 
   const [scanning, setScanning] = useState(false);
+  const [scanProgress, setScanProgress] = useState<PoAutoScanProgress | null>(null);
+  const [scanLogs, setScanLogs] = useState<string[]>([]);
   const [applying, setApplying] = useState(false);
   const [report, setReport] = useState<PoAutoScanReport | null>(null);
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
@@ -128,12 +130,19 @@ export function PocketOptionAutoScanPanel({
       return;
     }
     setScanning(true);
+    setScanProgress({
+      phase: "PAYOUTS",
+      percent: 2,
+      message: "Starting Auto-Scan...",
+    });
+    setScanLogs(["Starting Auto-Scan..."]);
     try {
       const res = await fetch("/api/pocket-option/auto-scan?desk=pocket_option", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "scan",
+          stream: true,
           minPayoutPct,
           includeOtc,
           timeframes: selectedTfs,
@@ -145,11 +154,49 @@ export function PocketOptionAutoScanPanel({
           maxPairs: 12,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data?.error || "Auto-Scan failed");
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData?.error || `Auto-Scan failed (HTTP ${res.status})`);
       }
-      const rep = data.report as PoAutoScanReport;
+
+      const contentType = res.headers.get("content-type") || "";
+      let rep: PoAutoScanReport | null = null;
+
+      if (contentType.includes("text/event-stream") && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n\n");
+          buffer = lines.pop() || "";
+          for (const block of lines) {
+            const line = block.trim();
+            if (!line.startsWith("data:")) continue;
+            const jsonStr = line.slice(5).trim();
+            if (!jsonStr) continue;
+            const evt = JSON.parse(jsonStr);
+            if (evt.type === "progress" && evt.progress) {
+              const p = evt.progress as PoAutoScanProgress;
+              setScanProgress(p);
+              setScanLogs((prev) => [p.message, ...prev].slice(0, 30));
+            } else if (evt.type === "done" && evt.report) {
+              rep = evt.report as PoAutoScanReport;
+            } else if (evt.type === "error") {
+              throw new Error(evt.error || "Auto-Scan failed");
+            }
+          }
+        }
+      } else {
+        const data = await res.json();
+        if (!data.success) throw new Error(data?.error || "Auto-Scan failed");
+        rep = data.report as PoAutoScanReport;
+      }
+
+      if (!rep) throw new Error("No scan report returned");
       setReport(rep);
       setSelectedKeys(new Set(rep.cells.filter((c) => c.profitable).map(cellKey)));
       if (rep.weekendBlocked) {
@@ -471,6 +518,47 @@ export function PocketOptionAutoScanPanel({
           </div>
         </div>
       </div>
+
+      {/* LIVE SCAN PROGRESS PANEL */}
+      {(scanning || scanProgress) && (
+        <div className="bg-[#0D111A]/95 border border-cyan-500/30 rounded-2xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 font-bold text-white">
+              {scanning ? <Loader2 className="w-4 h-4 animate-spin text-cyan-400" /> : <CheckCircle2 className="w-4 h-4 text-emerald-400" />}
+              <span>{scanProgress?.message || "Scanning..."}</span>
+            </div>
+            <div className="flex items-center gap-3 font-mono text-[11px] text-amber-300">
+              {scanProgress?.chartsDone !== undefined && scanProgress?.totalCharts ? (
+                <span>Charts: {scanProgress.chartsDone}/{scanProgress.totalCharts}</span>
+              ) : null}
+              {scanProgress?.currentPair && (
+                <span>
+                  {scanProgress.currentTimeframe ? `${scanProgress.currentTimeframe} ` : ""}
+                  {scanProgress.currentPair}
+                </span>
+              )}
+              <span className="font-bold text-cyan-300">{scanProgress?.percent ?? 0}%</span>
+            </div>
+          </div>
+
+          <div className="w-full h-2.5 rounded-full bg-[#07090E] overflow-hidden border border-white/10">
+            <div
+              className="h-full bg-gradient-to-r from-amber-500 via-cyan-400 to-emerald-400 transition-all duration-300"
+              style={{ width: `${Math.min(100, Math.max(2, scanProgress?.percent ?? 0))}%` }}
+            />
+          </div>
+
+          {scanLogs.length > 0 && (
+            <div className="max-h-28 overflow-y-auto space-y-1 font-mono text-[11px] bg-[#07090E] rounded-xl p-2.5 border border-white/5">
+              {scanLogs.map((msg, idx) => (
+                <div key={idx} className={idx === 0 ? "text-cyan-300 font-semibold" : "text-slate-400"}>
+                  • {msg}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* STEP 3: MATRIX RESULTS & AUTO-SELECT */}
       {report && (
