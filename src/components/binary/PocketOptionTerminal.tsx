@@ -51,7 +51,6 @@ import { BinaryLiveChart } from "@/components/binary/BinaryLiveChart";
 import { BinaryMarketPickerModal } from "@/components/binary/BinaryMarketPickerModal";
 import { BinaryStrategyAnalytics } from "@/components/binary/BinaryStrategyAnalytics";
 import { BinaryBacktestLab } from "@/components/binary/BinaryBacktestLab";
-import { BinaryMarketMatrixStats } from "@/components/binary/BinaryMarketMatrixStats";
 import { BinaryNewsPanel } from "@/components/binary/BinaryNewsPanel";
 import { BinaryTradeCalendar } from "@/components/binary/BinaryTradeCalendar";
 import { BinaryAccountMenu } from "@/components/binary/BinaryAccountMenu";
@@ -312,7 +311,7 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
 
   // Tabs & modals
   const [activeTab, setActiveTab] = useState<
-    "radar" | "autoscan" | "matrix" | "analytics" | "news" | "calendar" | "backtest" | "settings" | "history"
+    "radar" | "autoscan" | "analytics" | "news" | "calendar" | "backtest" | "settings" | "history"
   >("radar");
   const [settingsSubTab, setSettingsSubTab] = useState<"accounts" | "risk" | "notifications">("risk");
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -1164,7 +1163,6 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
             [
               { id: "radar", label: "Radar & Desk", icon: Radar },
               { id: "autoscan", label: "Auto Scan (1m–10m)", icon: Sparkles },
-              { id: "matrix", label: "Market Matrix", icon: Cpu },
               { id: "analytics", label: "Strategy Analytics", icon: TrendingUp },
               { id: "news", label: "News Guard", icon: Newspaper },
               { id: "calendar", label: "Trade Calendar", icon: CalendarDays },
@@ -1789,24 +1787,6 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
             }}
             onToast={showToast}
           />
-        )}
-
-        {/* TAB 2: MARKET MATRIX */}
-        {activeTab === "matrix" && (
-          botConfig ? (
-            <BinaryMarketMatrixStats
-              desk="pocket_option"
-              symbolConfigs={botConfig.symbolConfigs}
-              onApplied={async () => {
-                await fetchEngineStatus(false);
-              }}
-            />
-          ) : (
-            <div className="bg-[#0D111A]/90 border border-white/10 rounded-2xl p-10 flex items-center justify-center gap-2 text-xs text-slate-400">
-              <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
-              Loading Market Matrix...
-            </div>
-          )
         )}
 
         {/* TAB 3: STRATEGY ANALYTICS */}
