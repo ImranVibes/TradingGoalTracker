@@ -12,7 +12,7 @@ import {
   Sparkles,
   TrendingUp,
 } from "lucide-react";
-import type { BinaryStrategyId, BinaryTimeframe } from "@/lib/binaryStrategy";
+import { ALL_BINARY_STRATEGIES, type BinaryStrategyId, type BinaryTimeframe } from "@/lib/binaryStrategy";
 import type { PoAutoScanCell, PoAutoScanProgress, PoAutoScanReport } from "@/lib/pocketOptionAutoScan";
 import type { PoPayoutItem } from "@/lib/binaryPocketOption";
 import { NumericInput } from "./NumericInput";
@@ -42,6 +42,8 @@ const LOOKBACK_OPTIONS = [
   { label: "3 Years", days: 1095 },
   { label: "4 Years", days: 1460 },
   { label: "5 Years", days: 1825 },
+  { label: "10 Years", days: 3650 },
+  { label: "20 Years", days: 7300 },
 ];
 
 interface PocketOptionAutoScanPanelProps {
@@ -74,6 +76,8 @@ export function PocketOptionAutoScanPanel({
   const [lookbackDays, setLookbackDays] = useState(30);
   const [minWinRatePct, setMinWinRatePct] = useState(55);
   const [minTrades, setMinTrades] = useState(5);
+  const [onlyStrategyId, setOnlyStrategyId] = useState<string>("ALL");
+  const [expandedPairs, setExpandedPairs] = useState<Set<string>>(new Set());
 
   const [payoutsLoading, setPayoutsLoading] = useState(false);
   const [livePayouts, setLivePayouts] = useState<PoPayoutItem[]>([]);
@@ -155,7 +159,8 @@ export function PocketOptionAutoScanPanel({
           minConfidence,
           minWinRatePct,
           minTrades,
-          maxPairs: 12,
+          maxPairs: 40,
+          ...(onlyStrategyId !== "ALL" ? { onlyStrategyId } : {}),
         }),
       });
 
@@ -467,7 +472,7 @@ export function PocketOptionAutoScanPanel({
             })}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
             <div>
               <label className="text-[11px] text-slate-400 block mb-1">History Lookback</label>
               <select
@@ -478,6 +483,21 @@ export function PocketOptionAutoScanPanel({
                 {LOOKBACK_OPTIONS.map((o) => (
                   <option key={o.days} value={o.days}>
                     {o.label} ({o.days}d)
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="text-[11px] text-slate-400 block mb-1">Strategy Scope</label>
+              <select
+                value={onlyStrategyId}
+                onChange={(e) => setOnlyStrategyId(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-[#07090E] border border-white/10 text-xs text-white"
+              >
+                <option value="ALL">All {ALL_BINARY_STRATEGIES.length} Strategies</option>
+                {ALL_BINARY_STRATEGIES.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.shortName}
                   </option>
                 ))}
               </select>
@@ -654,69 +674,166 @@ export function PocketOptionAutoScanPanel({
             </label>
           </div>
 
-          {/* Results Table */}
-          <div className="overflow-x-auto max-h-[420px] overflow-y-auto">
-            <table className="w-full text-xs text-left">
-              <thead className="text-[11px] uppercase text-slate-400 border-b border-white/10 sticky top-0 bg-[#0D111A]">
-                <tr>
-                  <th className="py-2 pr-2 w-8">Use</th>
-                  <th className="py-2 pr-3">Pair</th>
-                  <th className="py-2 pr-3">Payout</th>
-                  <th className="py-2 pr-3">TF</th>
-                  <th className="py-2 pr-3">Strategy</th>
-                  <th className="py-2 pr-3">Trades</th>
-                  <th className="py-2 pr-3">Win Rate</th>
-                  <th className="py-2 pr-3">Net P&amp;L</th>
-                  <th className="py-2">Grade</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-white/5 font-mono">
-                {filteredCells.length === 0 ? (
-                  <tr>
-                    <td colSpan={9} className="py-8 text-center text-slate-500">
-                      No matching combinations. Uncheck &quot;Show Profitable Only&quot; or adjust thresholds.
-                    </td>
-                  </tr>
-                ) : (
-                  filteredCells.slice(0, 150).map((c) => {
-                    const key = cellKey(c);
-                    const checked = selectedKeys.has(key);
-                    return (
-                      <tr key={key} className={`hover:bg-white/[0.02] ${checked ? "bg-emerald-500/[0.04]" : ""}`}>
-                        <td className="py-2 pr-2">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={(e) => {
-                              setSelectedKeys((prev) => {
-                                const next = new Set(prev);
-                                if (e.target.checked) next.add(key);
-                                else next.delete(key);
-                                return next;
-                              });
-                            }}
-                          />
-                        </td>
-                        <td className="py-2 pr-3 text-white font-bold">{c.symbol}</td>
-                        <td className="py-2 pr-3 text-slate-300">{c.payoutPct}%</td>
-                        <td className="py-2 pr-3 text-amber-300 font-bold">{c.timeframe}</td>
-                        <td className="py-2 pr-3 text-slate-200">{c.strategyName}</td>
-                        <td className="py-2 pr-3 text-slate-300">
-                          {c.trades} ({c.wins}W/{c.losses}L)
-                        </td>
-                        <td className={`py-2 pr-3 font-bold ${c.winRatePct >= 55 ? "text-emerald-400" : "text-rose-400"}`}>
-                          {c.winRatePct}%
-                        </td>
-                        <td className={`py-2 pr-3 font-bold ${c.netPnlUsd >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
-                          {c.netPnlUsd >= 0 ? "+" : ""}${c.netPnlUsd.toFixed(2)}
-                        </td>
-                        <td className="py-2 font-bold text-cyan-300">{c.grade}</td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
+          {/* Grouped-by-Pair Results (All Timeframes Under Each Pair) */}
+          <div className="space-y-3">
+            {report.pairsScanned
+              .filter((ps) => filterPair === "ALL" || ps.symbol === filterPair)
+              .map((ps) => {
+                const pairCells = filteredCells.filter((c) => c.symbol === ps.symbol);
+                const allPairCells = report.cells.filter((c) => c.symbol === ps.symbol);
+                if (onlyProfitable && pairCells.length === 0 && filterPair === "ALL") return null;
+                const isExpanded = expandedPairs.has(ps.symbol) || filterPair === ps.symbol;
+
+                // Per-timeframe summary for this pair
+                const tfMap = new Map<BinaryTimeframe, { trades: number; wins: number; netPnl: number; bestStrat: string }>();
+                for (const c of allPairCells) {
+                  const prev = tfMap.get(c.timeframe);
+                  if (!prev || c.netPnlUsd > prev.netPnl) {
+                    tfMap.set(c.timeframe, {
+                      trades: c.trades,
+                      wins: c.wins,
+                      netPnl: c.netPnlUsd,
+                      bestStrat: c.strategyName,
+                    });
+                  }
+                }
+
+                return (
+                  <div key={ps.symbol} className="rounded-2xl bg-[#07090E] border border-white/10 overflow-hidden">
+                    <div
+                      onClick={() =>
+                        setExpandedPairs((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(ps.symbol)) next.delete(ps.symbol);
+                          else next.add(ps.symbol);
+                          return next;
+                        })
+                      }
+                      className="p-3.5 flex flex-wrap items-center justify-between gap-3 cursor-pointer hover:bg-white/[0.02]"
+                    >
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <span className="text-sm font-mono font-bold text-white">{ps.symbol}</span>
+                        <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 font-bold">
+                          {ps.payoutPct}%
+                        </span>
+                        <span className="text-[11px] font-mono text-slate-400">
+                          {ps.candles1mCount.toLocaleString()} bars ({ps.source})
+                        </span>
+                        <span className="text-[11px] font-mono text-amber-300">
+                          {ps.profitableCombos} profitable
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const profKeys = allPairCells.filter((c) => c.profitable).map(cellKey);
+                            setSelectedKeys((prev) => {
+                              const next = new Set(prev);
+                              profKeys.forEach((k) => next.add(k));
+                              return next;
+                            });
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[11px] font-semibold"
+                        >
+                          Select Profitable ({ps.profitableCombos})
+                        </button>
+                        <span className="text-xs text-slate-400 font-mono">
+                          {isExpanded ? "▲ Hide" : "▼ Show TFs"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Timeframes Strip Directly Under This Pair */}
+                    {tfMap.size > 0 && (
+                      <div className="px-3.5 pb-3 flex flex-wrap gap-1.5 border-t border-white/5 pt-2.5">
+                        {Array.from(tfMap.entries()).map(([tf, info]) => {
+                          const wr = info.trades > 0 ? Math.round((info.wins / info.trades) * 100) : 0;
+                          return (
+                            <div
+                              key={tf}
+                              className={`px-2.5 py-1 rounded-lg border text-[11px] font-mono ${
+                                info.netPnl >= 0
+                                  ? "bg-emerald-950/30 border-emerald-500/30 text-emerald-300"
+                                  : "bg-rose-950/30 border-rose-500/25 text-rose-300"
+                              }`}
+                              title={`Best: ${info.bestStrat}`}
+                            >
+                              <span className="font-bold text-white mr-1">{tf}:</span>
+                              {info.netPnl >= 0 ? "+" : ""}${info.netPnl.toFixed(2)} ({wr}%)
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Expanded Strategy Breakdown for This Pair */}
+                    {isExpanded && (
+                      <div className="border-t border-white/10 overflow-x-auto max-h-72 overflow-y-auto px-3.5 py-2">
+                        <table className="w-full text-xs text-left">
+                          <thead className="text-[10px] uppercase text-slate-400 border-b border-white/10">
+                            <tr>
+                              <th className="py-1.5 pr-2 w-8">Use</th>
+                              <th className="py-1.5 pr-3">TF</th>
+                              <th className="py-1.5 pr-3">Strategy</th>
+                              <th className="py-1.5 pr-3">Trades</th>
+                              <th className="py-1.5 pr-3">Win Rate</th>
+                              <th className="py-1.5 pr-3">Net P&amp;L</th>
+                              <th className="py-1.5">Grade</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-white/5 font-mono">
+                            {pairCells.length === 0 ? (
+                              <tr>
+                                <td colSpan={7} className="py-4 text-center text-slate-500">
+                                  No profitable strategies on {ps.symbol} (uncheck &quot;Show Profitable Only&quot; to inspect all).
+                                </td>
+                              </tr>
+                            ) : (
+                              pairCells.map((c) => {
+                                const key = cellKey(c);
+                                const checked = selectedKeys.has(key);
+                                return (
+                                  <tr key={key} className={`hover:bg-white/[0.02] ${checked ? "bg-emerald-500/[0.04]" : ""}`}>
+                                    <td className="py-1.5 pr-2">
+                                      <input
+                                        type="checkbox"
+                                        checked={checked}
+                                        onChange={(e) => {
+                                          setSelectedKeys((prev) => {
+                                            const next = new Set(prev);
+                                            if (e.target.checked) next.add(key);
+                                            else next.delete(key);
+                                            return next;
+                                          });
+                                        }}
+                                      />
+                                    </td>
+                                    <td className="py-1.5 pr-3 text-amber-300 font-bold">{c.timeframe}</td>
+                                    <td className="py-1.5 pr-3 text-slate-200">{c.strategyName}</td>
+                                    <td className="py-1.5 pr-3 text-slate-300">
+                                      {c.trades} ({c.wins}W/{c.losses}L)
+                                    </td>
+                                    <td className={`py-1.5 pr-3 font-bold ${c.winRatePct >= 55 ? "text-emerald-400" : "text-rose-400"}`}>
+                                      {c.winRatePct}%
+                                    </td>
+                                    <td className={`py-1.5 pr-3 font-bold ${c.netPnlUsd >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                                      {c.netPnlUsd >= 0 ? "+" : ""}${c.netPnlUsd.toFixed(2)}
+                                    </td>
+                                    <td className="py-1.5 font-bold text-cyan-300">{c.grade}</td>
+                                  </tr>
+                                );
+                              })
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
           </div>
         </div>
       )}

@@ -1,3 +1,5 @@
+import fs from "fs";
+import path from "path";
 import { fetchDerivCandles, type DerivCandle } from "./derivClient";
 import {
   fetchPocketOption1mHistory,
@@ -123,6 +125,86 @@ function toDerivForexSymbol(poSymbol: string): string | null {
   return null;
 }
 
+const ALL_FOREX_FALLBACK = [
+  "EURUSD", "GBPUSD", "USDJPY", "EURJPY", "AUDUSD",
+  "USDCAD", "USDCHF", "NZDUSD", "EURGBP", "GBPJPY",
+  "EURAUD", "EURCAD", "EURCHF", "EURNZD", "GBPAUD",
+  "GBPCAD", "GBPCHF", "GBPNZD", "AUDCAD", "AUDCHF",
+  "AUDJPY", "AUDNZD", "CADCHF", "CADJPY", "CHFJPY",
+  "NZDCAD", "NZDCHF", "NZDJPY",
+];
+
+function getHistCacheDir(): string {
+  const primary = path.join(process.cwd(), "data", "hist_cache");
+  try {
+    if (!fs.existsSync(primary)) fs.mkdirSync(primary, { recursive: true });
+    return primary;
+  } catch {
+    const tmp = path.join("/tmp", "tgt-hist-cache");
+    if (!fs.existsSync(tmp)) fs.mkdirSync(tmp, { recursive: true });
+    return tmp;
+  }
+}
+
+async function getCachedOrFetchForexCandles(
+  appId: string,
+  derivSym: string,
+  granularitySec: number,
+  lookbackDays: number
+): Promise<DerivCandle[]> {
+  const cacheFile = path.join(getHistCacheDir(), `${derivSym}_${granularitySec}_${lookbackDays}.json`);
+  try {
+    if (fs.existsSync(cacheFile)) {
+      const stat = fs.statSync(cacheFile);
+      // Reuse static historical cache for 24 hours so repeat/single-strategy scans are instant
+      if (Date.now() - stat.mtimeMs < 24 * 60 * 60 * 1000) {
+        const parsed = JSON.parse(fs.readFileSync(cacheFile, "utf-8"));
+        if (Array.isArray(parsed) && parsed.length >= 60) return parsed;
+      }
+    }
+  } catch {}
+
+  let candles = await fetchDerivCandles(appId, derivSym, granularitySec, 5000).catch(() => []);
+  // For multi-year (1y-20y), also try Yahoo Finance hourly/daily fallback if we need deeper span
+  if (lookbackDays >= 365 && granularitySec >= 900 && candles.length < 5000) {
+    try {
+      const yfSym = `${derivSym.replace(/^frx/, "")}=X`;
+      const yfInterval = lookbackDays > 730 ? "1d" : "1h";
+      const yfRange = lookbackDays >= 3650 ? "max" : `${Math.min(20, Math.ceil(lookbackDays / 365))}y`;
+      const res = await fetch(
+        `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yfSym)}?interval=${yfInterval}&range=${yfRange}`,
+        { signal: AbortSignal.timeout(8000), cache: "no-store" }
+      );
+      if (res.ok) {
+        const json = await res.json();
+        const r = json?.chart?.result?.[0];
+        const ts: number[] = r?.timestamp || [];
+        const q = r?.indicators?.quote?.[0] || {};
+        const yfCandles: DerivCandle[] = [];
+        for (let i = 0; i < ts.length; i++) {
+          const o = Number(q.open?.[i]);
+          const h = Number(q.high?.[i]);
+          const l = Number(q.low?.[i]);
+          const c = Number(q.close?.[i]);
+          if (Number.isFinite(o) && Number.isFinite(c) && c > 0) {
+            yfCandles.push({ time: ts[i], open: o, high: h || o, low: l || o, close: c });
+          }
+        }
+        if (yfCandles.length > candles.length) {
+          candles = yfCandles;
+        }
+      }
+    } catch {}
+  }
+
+  if (candles.length >= 60) {
+    try {
+      fs.writeFileSync(cacheFile, JSON.stringify(candles), "utf-8");
+    } catch {}
+  }
+  return candles;
+}
+
 export async function runPocketOptionAutoScan(
   params: {
     minPayoutPct: number;
@@ -134,6 +216,7 @@ export async function runPocketOptionAutoScan(
     minWinRatePct: number;
     minTrades: number;
     maxPairs?: number;
+    onlyStrategyId?: BinaryStrategyId;
   },
   onProgress?: (ev: PoAutoScanProgress) => void
 ): Promise<PoAutoScanReport> {
@@ -156,13 +239,10 @@ export async function runPocketOptionAutoScan(
       return true;
     })
     .sort((a, b) => b.payoutPct - a.payoutPct)
-    .slice(0, params.maxPairs ?? 15);
+    .slice(0, params.maxPairs ?? 40);
 
   if (qualifying.length === 0 && !params.includeOtc) {
-    qualifying = [
-      "EURUSD", "GBPUSD", "USDJPY", "EURJPY", "AUDUSD",
-      "USDCAD", "USDCHF", "NZDUSD", "EURGBP", "GBPJPY",
-    ].map((sym) => ({
+    qualifying = ALL_FOREX_FALLBACK.slice(0, params.maxPairs ?? 40).map((sym) => ({
       symbol: sym,
       category: "FOREX",
       isOtc: false,
@@ -173,7 +253,9 @@ export async function runPocketOptionAutoScan(
   }
 
   const botConfig = await getBinaryBotConfig();
-  const allStratIds = ALL_BINARY_STRATEGIES.map((s) => s.id);
+  const allStratIds = params.onlyStrategyId
+    ? [params.onlyStrategyId]
+    : ALL_BINARY_STRATEGIES.map((s) => s.id);
   const cells: PoAutoScanCell[] = [];
   const pairsScanned: PoAutoScanPairSummary[] = [];
   const totalPairs = qualifying.length;
@@ -212,11 +294,11 @@ export async function runPocketOptionAutoScan(
     let candles1m = await fetchPocketOption1mHistory(item.symbol, Math.min(params.lookbackDays, 30), 40).catch(() => []);
     let source: PoAutoScanPairSummary["source"] = "PO";
 
-    // For real Forex pairs (or weekends / multi-year lookbacks), fetch deep historical candles from Deriv Forex
+    // For real Forex pairs (or weekends / multi-year lookbacks), fetch cached/deep historical candles
     if (!item.isOtc && (candles1m.length < 600 || weekend || params.lookbackDays > 7)) {
       const derivSym = toDerivForexSymbol(item.symbol);
       if (derivSym) {
-        const derivCandles = await fetchDerivCandles(botConfig.derivAppId, derivSym, 60, 5000).catch(() => []);
+        const derivCandles = await getCachedOrFetchForexCandles(botConfig.derivAppId, derivSym, 60, params.lookbackDays);
         if (derivCandles.length > candles1m.length) {
           candles1m = derivCandles;
           source = "DERIV_FOREX";
@@ -282,11 +364,11 @@ export async function runPocketOptionAutoScan(
 
       const mins = timeframeToMinutes(tf);
       let tfCandles = resampleCandlesFrom1m(candles1m, mins);
-      // For multi-month / 1y-5y lookbacks on higher TFs (5m-15m), fetch native granularity up to 5,000 bars for deeper history
+      // For multi-month / 1y-20y lookbacks on higher TFs (5m-15m), fetch native granularity from cache/Deriv/Yahoo
       if (!item.isOtc && params.lookbackDays >= 30 && mins >= 5) {
         const derivSym = toDerivForexSymbol(item.symbol);
         if (derivSym) {
-          const deepCandles = await fetchDerivCandles(botConfig.derivAppId, derivSym, mins * 60, 5000).catch(() => []);
+          const deepCandles = await getCachedOrFetchForexCandles(botConfig.derivAppId, derivSym, mins * 60, params.lookbackDays);
           if (deepCandles.length > tfCandles.length) {
             tfCandles = deepCandles;
           }

@@ -21,12 +21,13 @@ const AutoScanPostSchema = z.discriminatedUnion("action", [
     minPayoutPct: z.number().min(50).max(98).default(80),
     includeOtc: z.boolean().default(false),
     timeframes: z.array(TimeframeEnum).min(1).default(["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m", "10m"]),
-    lookbackDays: z.number().int().min(1).max(1825).default(30),
+    lookbackDays: z.number().int().min(1).max(7300).default(30),
     stakeUsd: z.number().min(1).max(10000).default(5),
     minConfidence: z.number().min(50).max(98).default(68),
     minWinRatePct: z.number().min(45).max(95).default(55),
     minTrades: z.number().int().min(1).max(500).default(5),
-    maxPairs: z.number().int().min(1).max(30).default(12),
+    maxPairs: z.number().int().min(1).max(50).default(40),
+    onlyStrategyId: z.string().optional(),
   }),
   z.object({
     action: z.literal("apply"),
@@ -65,6 +66,10 @@ export async function POST(req: NextRequest) {
 
       const data = parsed.data;
       if (data.action === "scan") {
+        const scanParams = {
+          ...data,
+          onlyStrategyId: data.onlyStrategyId as BinaryStrategyId | undefined,
+        };
         if (data.stream) {
           const encoder = new TextEncoder();
           const stream = new ReadableStream({
@@ -77,7 +82,7 @@ export async function POST(req: NextRequest) {
                 }
               };
               try {
-                const report = await runPocketOptionAutoScan(data, (progress) => {
+                const report = await runPocketOptionAutoScan(scanParams, (progress) => {
                   send({ type: "progress", progress });
                 });
                 send({ type: "done", report });
@@ -98,7 +103,7 @@ export async function POST(req: NextRequest) {
             },
           });
         }
-        const report = await runPocketOptionAutoScan(data);
+        const report = await runPocketOptionAutoScan(scanParams);
         return NextResponse.json({ success: true, report });
       }
 
