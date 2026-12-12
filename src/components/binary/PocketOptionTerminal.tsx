@@ -511,6 +511,9 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
       support_host: "https://www.tradingview.com",
     });
     container.appendChild(script);
+    return () => {
+      container.innerHTML = "";
+    };
   }, [activeAsset, activeTimeframe, chartMode]);
 
   const updateBotConfig = useCallback(
@@ -1279,28 +1282,39 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
                 </div>
 
                 {chartMode === "tv" ? (
-                  <div ref={tvContainerRef} className="w-full h-[440px] bg-[#07090E]" />
-                ) : (
-                  <div className="p-2 bg-[#07090E]">
-                    <BinaryLiveChart
-                      candles={candles}
-                      symbol={activeAsset}
-                      timeframe={activeTimeframe}
-                      openPositions={openContracts.map((o) => ({
-                        id: o.id,
-                        entrySpot: o.entrySpot,
-                        direction: o.direction,
-                        stakeUsd: o.stakeUsd,
-                      }))}
-                      closedTrades={displayTrades.slice(0, 30).map((t) => ({
-                        id: t.id,
-                        openTime: t.openTime,
-                        direction: t.direction,
-                        result: t.result,
-                      }))}
-                    />
-                  </div>
-                )}
+                  <div key="tv-chart-box" ref={tvContainerRef} className="w-full h-[460px] bg-[#07090E]" />
+                ) : (() => {
+                  const activeSig = radar.find(
+                    (r) => r.symbol === activeAsset && r.timeframe === activeTimeframe
+                  ) || radar.find((r) => r.symbol === activeAsset);
+                  return (
+                    <div key="ai-chart-box" className="p-2 bg-[#07090E] min-h-[460px]">
+                      <BinaryLiveChart
+                        candles={candles}
+                        symbol={activeAsset}
+                        timeframe={activeTimeframe}
+                        signalDirection={(activeSig?.direction as "CALL" | "PUT" | "NEUTRAL") || "NEUTRAL"}
+                        signalReason={
+                          activeSig
+                            ? `${activeSig.strategyUsed} (${activeSig.confidence}%)`
+                            : undefined
+                        }
+                        openPositions={openContracts.map((o) => ({
+                          id: o.id,
+                          entrySpot: o.entrySpot,
+                          direction: o.direction,
+                          stakeUsd: o.stakeUsd,
+                        }))}
+                        closedTrades={displayTrades.slice(0, 30).map((t) => ({
+                          id: t.id,
+                          openTime: t.openTime,
+                          direction: t.direction,
+                          result: t.result,
+                        }))}
+                      />
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* AI OPPORTUNITY RADAR */}
