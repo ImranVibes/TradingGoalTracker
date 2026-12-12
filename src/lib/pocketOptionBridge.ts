@@ -15,12 +15,12 @@ export interface PocketOptionTenantConfig {
 }
 
 const DEFAULT_PO_CONFIG: PocketOptionTenantConfig = {
-  accountMode: "TOURNAMENT",
+  accountMode: "DEMO",
   ssid: "",
   tournamentId: "",
   activeSymbol: "EURUSD",
   defaultStakeUsd: 5,
-  defaultDurationSec: 60,
+  defaultDurationSec: 900,
 };
 
 const BRIDGE_URL = process.env.PO_BRIDGE_URL || "http://127.0.0.1:8765";
@@ -71,6 +71,7 @@ export function maskSsid(ssid: string): string {
 }
 
 let spawnInFlight: Promise<boolean> | null = null;
+let lastSpawnError: string | null = null;
 
 async function pingBridge(): Promise<boolean> {
   try {
@@ -86,33 +87,48 @@ async function pingBridge(): Promise<boolean> {
 }
 
 export async function ensurePocketOptionBridge(): Promise<boolean> {
-  if (await pingBridge()) return true;
+  if (await pingBridge()) {
+    lastSpawnError = null;
+    return true;
+  }
   if (spawnInFlight) return spawnInFlight;
 
   spawnInFlight = (async () => {
     try {
       const scriptPath = path.join(process.cwd(), "scripts", "pocket_option_bridge.py");
       if (!fs.existsSync(scriptPath)) {
+        lastSpawnError = `Bridge script not found at ${scriptPath}`;
         return false;
       }
 
       const pythonBin =
         process.env.PO_PYTHON_PATH ||
         (process.platform === "win32" ? "python" : "python3");
+      let spawnFailure: string | null = null;
       const child = spawn(pythonBin, [scriptPath], {
         cwd: process.cwd(),
         detached: true,
         stdio: "ignore",
         windowsHide: true,
       });
+      child.on("error", (err) => {
+        spawnFailure = err.message;
+      });
       child.unref();
 
-      for (let i = 0; i < 12; i++) {
-        await new Promise((r) => setTimeout(r, 350));
+      // Cold-starting Python + pocketoptionapi_async can take 6-10s on first boot.
+      for (let i = 0; i < 24; i++) {
+        await new Promise((r) => setTimeout(r, 500));
+        if (spawnFailure) {
+          lastSpawnError = `Failed to launch Python (${pythonBin}): ${spawnFailure}`;
+          return false;
+        }
         if (await pingBridge()) {
+          lastSpawnError = null;
           return true;
         }
       }
+      lastSpawnError = `Pocket Option Python bridge (${pythonBin}) did not respond on ${BRIDGE_URL} within 12s.`;
       return false;
     } finally {
       spawnInFlight = null;
@@ -132,7 +148,9 @@ export async function callPocketOptionBridge<T = unknown>(
       ok: false,
       status: 503,
       data: {
-        error: "Pocket Option Python bridge could not start. Check Python & pocketoptionapi-async.",
+        error:
+          lastSpawnError ||
+          "Pocket Option Python bridge could not start. Check Python & pocketoptionapi-async.",
         bridgeOnline: false,
       } as T,
     };

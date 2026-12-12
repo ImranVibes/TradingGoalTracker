@@ -14,11 +14,28 @@ const ConnectSchema = z.object({
   action: z.enum(["connect", "switch_mode", "save_prefs"]).optional().default("connect"),
   ssid: z.string().max(4000).optional(),
   accountMode: z.enum(["DEMO", "REAL", "TOURNAMENT"]).optional(),
+  autoDetectMode: z.boolean().optional(),
   tournamentId: z.string().max(64).optional(),
   activeSymbol: z.string().regex(/^[#A-Za-z0-9_/-]{3,24}$/).optional(),
   defaultStakeUsd: z.number().min(1).max(20000).optional(),
   defaultDurationSec: z.number().int().min(5).max(14400).optional(),
 });
+
+function detectModeFromSsid(rawSsid: string): "DEMO" | "REAL" | "TOURNAMENT" | null {
+  const s = (rawSsid || "").trim();
+  if (!s.startsWith('42["auth",') || !s.endsWith("]")) return null;
+  try {
+    const inner = s.slice('42["auth",'.length, -1);
+    const parsed = JSON.parse(inner);
+    if (!parsed || typeof parsed !== "object") return null;
+    if (Number(parsed.isTournament) === 1 || parsed.tournamentId) return "TOURNAMENT";
+    if (Number(parsed.isDemo) === 1) return "DEMO";
+    if (Number(parsed.isDemo) === 0) return "REAL";
+  } catch {
+    // ignore malformed auth JSON
+  }
+  return null;
+}
 
 export async function POST(req: NextRequest) {
   return withBinaryTenant(req, async () => {
@@ -40,7 +57,8 @@ export async function POST(req: NextRequest) {
     const data = parsed.data;
     const existing = loadPocketOptionConfig();
     const nextSsid = data.ssid !== undefined && data.ssid.trim() ? data.ssid.trim() : existing.ssid;
-    const nextMode = data.accountMode ?? existing.accountMode;
+    const detectedMode = data.ssid?.trim() && data.autoDetectMode !== false ? detectModeFromSsid(nextSsid) : null;
+    const nextMode = detectedMode ?? data.accountMode ?? existing.accountMode;
     const nextTournamentId =
       data.tournamentId !== undefined ? data.tournamentId.trim() : existing.tournamentId;
 
@@ -85,9 +103,18 @@ export async function POST(req: NextRequest) {
       }),
     });
 
+    const bridgeError =
+      !bridge.ok && typeof bridge.data?.error === "string"
+        ? bridge.data.error
+        : !bridge.ok
+          ? "Pocket Option bridge connection failed"
+          : undefined;
+
     return NextResponse.json(
       {
         ok: bridge.ok,
+        saved: true,
+        ...(bridgeError ? { error: bridgeError } : {}),
         config: {
           accountMode: saved.accountMode,
           hasSsid: Boolean(saved.ssid),

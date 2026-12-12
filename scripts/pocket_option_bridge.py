@@ -233,6 +233,7 @@ class BridgeState:
 
                 self.client = client
                 self.connected = True
+                self.connecting = False
                 self.connected_at = time.time()
                 self.uid = getattr(client, "uid", 0) or 0
 

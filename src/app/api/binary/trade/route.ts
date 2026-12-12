@@ -80,6 +80,11 @@ export async function POST(req: NextRequest) {
           ? []
           : state.derivRealClosedTrades.filter((t) => !idSet.has(t.id));
         await saveBinaryEngineState(state, { replace: true });
+      } else if (config.accountMode === "POCKET_OPTION") {
+        state.poClosedTrades = delAll
+          ? []
+          : state.poClosedTrades.filter((t) => !idSet.has(t.id));
+        await saveBinaryEngineState(state, { replace: true });
       } else {
         localAcc.closedTrades = delAll
           ? []

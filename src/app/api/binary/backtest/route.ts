@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getBinaryBotConfig } from "@/lib/binaryEngineRunner";
 import { fetchDerivCandles } from "@/lib/derivClient";
+import { fetchPocketOptionCandles } from "@/lib/binaryPocketOption";
 import {
   ALL_BINARY_STRATEGIES,
   gradeStrategy,
@@ -16,7 +17,7 @@ export const dynamic = "force-dynamic";
 
 const BacktestRequestSchema = z.object({
   symbol: z.string().min(2).max(32),
-  timeframe: z.enum(["ALL", "1m", "2m", "3m", "5m", "1h"]).default("ALL"),
+  timeframe: z.enum(["ALL", "1m", "2m", "3m", "5m", "15m", "1h"]).default("ALL"),
   candleCount: z.number().int().min(100).max(5000).default(2000),
   expiryCandles: z.number().int().min(1).max(10).default(1),
   payoutPct: z.number().min(50).max(100).default(85),
@@ -55,12 +56,18 @@ export async function POST(req: NextRequest) {
     ) as BinaryStrategyId[];
 
     const timeframesToTest: BinaryTimeframe[] =
-      p.timeframe === "ALL" ? ["1m", "2m", "3m", "5m"] : [p.timeframe];
+      p.timeframe === "ALL" ? ["1m", "2m", "3m", "5m", "15m"] : [p.timeframe];
 
     const multiTimeframeResults = await Promise.all(
       timeframesToTest.map(async (tf) => {
         const gran = timeframeToGranularitySec(tf);
-        const candles = await fetchDerivCandles(config.derivAppId, p.symbol, gran, p.candleCount);
+        let candles =
+          config.accountMode === "POCKET_OPTION"
+            ? await fetchPocketOptionCandles(p.symbol, gran, p.candleCount).catch(() => [])
+            : [];
+        if (candles.length < 40) {
+          candles = await fetchDerivCandles(config.derivAppId, p.symbol, gran, p.candleCount).catch(() => []);
+        }
         if (candles.length < 40) {
           return { timeframe: tf, error: `Insufficient candles (${candles.length})`, result: null };
         }

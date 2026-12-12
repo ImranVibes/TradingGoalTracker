@@ -27,6 +27,7 @@ import {
   getDerivRiseFallSupport,
   getDerivSocketHealth,
 } from "@/lib/derivClient";
+import { getPocketOptionBalance } from "@/lib/binaryPocketOption";
 import { withBinaryTenant } from "@/lib/binaryAuth";
 
 export const dynamic = "force-dynamic";
@@ -75,21 +76,30 @@ export async function GET(req: NextRequest) {
 
     const view = getActiveAccountView(config, state, localAcc);
     const derivHealth = getDerivSocketHealth();
-    // What Deriv actually offers per configured market: Rise/Fall availability plus the minimum
-    // contract duration. Forex CALL/PUT starts at 15m, so a 1m forex chart can be viewed but not
-    // traded. The dashboard needs this to explain why a chart is idle instead of looking broken.
-    const marketSupport = config.symbolConfigs.map((sc) => {
-      const support = getCachedDerivRiseFallSupport(sc.symbol);
-      return {
-        symbol: sc.symbol,
-        supported: support ? support.supported : null,
-        minMinutes: support?.minMinutes || 0,
-        maxMinutes: support?.maxMinutes || 0,
-        error: support?.error || null,
-      };
-    });
-    // Warm the cache for the chart on screen without holding up the response.
-    void getDerivRiseFallSupport(activeSym).catch(() => {});
+    const isPoMode = config.accountMode === "POCKET_OPTION";
+    const poHealth = isPoMode ? await getPocketOptionBalance().catch(() => null) : null;
+    const marketSupport = isPoMode
+      ? config.symbolConfigs.map((sc) => ({
+          symbol: sc.symbol,
+          supported: true as boolean | null,
+          minMinutes: 1,
+          maxMinutes: 240,
+          error: null as string | null,
+        }))
+      : config.symbolConfigs.map((sc) => {
+          const support = getCachedDerivRiseFallSupport(sc.symbol);
+          return {
+            symbol: sc.symbol,
+            supported: support ? support.supported : null,
+            minMinutes: support?.minMinutes || 0,
+            maxMinutes: support?.maxMinutes || 0,
+            error: support?.error || null,
+          };
+        });
+    if (!isPoMode) {
+      // Warm the cache for the chart on screen without holding up the response.
+      void getDerivRiseFallSupport(activeSym).catch(() => {});
+    }
     const whyNotTrading: string[] = [];
     if (!config.autoTradeEnabled) whyNotTrading.push("AI bot is disengaged — press Engage AI Bot");
     if (state.riskHalt && state.riskHalt.until > Date.now()) {
@@ -97,12 +107,17 @@ export async function GET(req: NextRequest) {
         `Risk pause: ${state.riskHalt.reason} until ${new Date(state.riskHalt.until).toISOString().slice(0, 16).replace("T", " ")} UTC`
       );
     }
-    if (!derivHealth.connected) whyNotTrading.push("Deriv market socket is reconnecting — charts and signals may be stale");
+    if (isPoMode) {
+      if (!poHealth?.connected) whyNotTrading.push("Pocket Option bridge is disconnected — connect your SSID in Settings");
+    } else if (!derivHealth.connected) {
+      whyNotTrading.push("Deriv market socket is reconnecting — charts and signals may be stale");
+    }
     if (view.openContracts.length >= config.maxConcurrentTrades) {
       whyNotTrading.push(`Max concurrent trades reached (${view.openContracts.length}/${config.maxConcurrentTrades})`);
     }
     const activeSupport = marketSupport.find((m) => m.symbol === activeSym);
     if (
+      !isPoMode &&
       activeSupport?.supported &&
       activeSupport.minMinutes > 0 &&
       timeframeToMinutes(activeTf) < activeSupport.minMinutes

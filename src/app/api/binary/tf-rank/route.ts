@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getBinaryBotConfig } from "@/lib/binaryEngineRunner";
 import { fetchDerivCandles } from "@/lib/derivClient";
+import { fetchPocketOptionCandles } from "@/lib/binaryPocketOption";
 import {
   ALL_BINARY_STRATEGIES,
   type BinaryStrategyId,
@@ -49,12 +50,18 @@ export async function POST(req: NextRequest) {
           : ALL_BINARY_STRATEGIES.map((s) => s.id)
       ) as BinaryStrategyId[];
 
-      const timeframes: BinaryTimeframe[] = ["1m", "2m", "3m", "5m"];
+      const timeframes: BinaryTimeframe[] = ["1m", "2m", "3m", "5m", "15m"];
       const results = await Promise.all(
         timeframes.map(async (tf) => {
           try {
             const gran = timeframeToGranularitySec(tf);
-            const candles = await fetchDerivCandles(config.derivAppId, p.symbol, gran, p.candleCount);
+            let candles =
+              config.accountMode === "POCKET_OPTION"
+                ? await fetchPocketOptionCandles(p.symbol, gran, p.candleCount).catch(() => [])
+                : [];
+            if (candles.length < 250) {
+              candles = await fetchDerivCandles(config.derivAppId, p.symbol, gran, p.candleCount).catch(() => []);
+            }
             if (candles.length < 250) {
               return { timeframe: tf, result: null, error: `Insufficient candles (${candles.length})` };
             }

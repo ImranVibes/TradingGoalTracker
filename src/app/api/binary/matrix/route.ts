@@ -7,6 +7,7 @@ import {
 } from "@/lib/binaryMatrixDb";
 import { getBinaryBotConfig, saveBinaryBotConfig } from "@/lib/binaryEngineRunner";
 import { fetchDerivActiveSymbols, isStructurallyNonBinarySymbol } from "@/lib/derivClient";
+import { getPocketOptionAssets } from "@/lib/binaryPocketOption";
 import { ALL_BINARY_STRATEGIES, type BinaryTimeframe } from "@/lib/binaryStrategy";
 import { withBinaryTenant } from "@/lib/binaryAuth";
 
@@ -64,14 +65,20 @@ export async function POST(req: NextRequest) {
     ) as BinaryTimeframe[];
 
     if (action === "sync_and_calibrate_all") {
-      const allActive = await fetchDerivActiveSymbols(config.derivAppId);
+      const allActive =
+        config.accountMode === "POCKET_OPTION"
+          ? (await getPocketOptionAssets().catch(() => [])).map((a) => ({
+              symbol: a.symbol,
+              label: a.isOtc ? `${a.symbol.replace(/_otc$/i, "")} (OTC)` : a.symbol,
+            }))
+          : await fetchDerivActiveSymbols(config.derivAppId);
       const existingMap = new Map(config.symbolConfigs.map((s) => [s.symbol, s]));
       const allStratIds = ALL_BINARY_STRATEGIES.map((s) => s.id);
       const nextConfigs = [...config.symbolConfigs];
 
       for (const m of allActive) {
         // Boom/Crash and crypto have no intraday Rise/Fall. Range Break (RB*) does offer it.
-        if (isStructurallyNonBinarySymbol(m.symbol)) continue;
+        if (config.accountMode !== "POCKET_OPTION" && isStructurallyNonBinarySymbol(m.symbol)) continue;
         if (!existingMap.has(m.symbol) && nextConfigs.length < 150) {
           nextConfigs.push({
             symbol: m.symbol,
