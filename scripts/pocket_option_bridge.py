@@ -187,7 +187,8 @@ class BridgeState:
         if len(self.logs) > 80:
             self.logs = self.logs[:80]
 
-    async def disconnect(self) -> None:
+    async def disconnect(self, silent: bool = False) -> None:
+        was_active = self.client is not None or self.connected
         if self.client is not None:
             try:
                 await self.client.disconnect()
@@ -196,7 +197,8 @@ class BridgeState:
         self.client = None
         self.connected = False
         self.connected_at = None
-        self.add_log("INFO", "Disconnected from Pocket Option")
+        if was_active and not silent:
+            self.add_log("INFO", "Disconnected from Pocket Option")
 
     async def connect(
         self,
@@ -213,7 +215,7 @@ class BridgeState:
             if mode not in ("DEMO", "REAL", "TOURNAMENT"):
                 raise ValueError("accountMode must be DEMO, REAL, or TOURNAMENT")
 
-            await self.disconnect()
+            await self.disconnect(silent=True)
             self.connecting = True
             self.last_error = None
             self.account_mode = mode
