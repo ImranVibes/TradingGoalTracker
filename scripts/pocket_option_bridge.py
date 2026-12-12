@@ -125,6 +125,8 @@ class TournamentAwarePocketOptionClient(AsyncPocketOptionClient):
         # Re-build _formatted_ssid preserving tournament flags when in TOURNAMENT mode
         if self.account_mode == "TOURNAMENT" and self._auth_extras:
             payload = dict(self._auth_extras)
+            if "session" not in payload and payload.get("sessionToken"):
+                payload["session"] = str(payload.pop("sessionToken"))
             payload["isDemo"] = 0
             if "isTournament" not in payload:
                 payload["isTournament"] = 1
@@ -218,6 +220,11 @@ class BridgeState:
             self.tournament_id = tournament_id
             self.raw_ssid = clean_ssid
 
+            region_errors: List[str] = []
+            sink_id = logger.add(
+                lambda msg: region_errors.append(msg.record["message"]) if msg.record["level"].name in ("WARNING", "ERROR") else None,
+                level="WARNING",
+            )
             try:
                 client = TournamentAwarePocketOptionClient(
                     ssid=clean_ssid,
@@ -229,7 +236,8 @@ class BridgeState:
                 )
                 ok = await asyncio.wait_for(client.connect(), timeout=15.0)
                 if not ok:
-                    raise RuntimeError("Pocket Option WebSocket connection returned False")
+                    detail = region_errors[-1] if region_errors else "All Pocket Option regions rejected the connection"
+                    raise RuntimeError(f"Pocket Option WebSocket failed: {detail}")
 
                 self.client = client
                 self.connected = True
@@ -258,6 +266,10 @@ class BridgeState:
                 self.add_log("ERROR", f"Connection failed: {err_msg}")
                 raise RuntimeError(err_msg) from exc
             finally:
+                try:
+                    logger.remove(sink_id)
+                except Exception:
+                    pass
                 self.connecting = False
 
     def snapshot(self) -> Dict[str, Any]:
