@@ -41,7 +41,13 @@ const LOOKBACK_OPTIONS = [
   { label: "2 Months", days: 60 },
   { label: "3 Months", days: 90 },
   { label: "6 Months", days: 180 },
-  { label: "1 Year Max (Deriv 1m Limit)", days: 360 },
+  { label: "1 Year", days: 365 },
+  { label: "2 Years", days: 730 },
+  { label: "3 Years", days: 1095 },
+  { label: "4 Years", days: 1460 },
+  { label: "5 Years", days: 1825 },
+  { label: "10 Years", days: 3650 },
+  { label: "20 Years", days: 7300 },
 ];
 
 interface PocketOptionAutoScanPanelProps {
@@ -651,7 +657,7 @@ export function PocketOptionAutoScanPanel({
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <span className="text-[11px] text-slate-400">
-              Paginates real 1m candles from Deriv&apos;s historical feed (up to ~360d / ~370,000 bars per pair) and resamples all {selectedTfs.length} selected timeframes locally across {ALL_BINARY_STRATEGIES.length} strategies.
+              Downloads real 1m Forex OHLC history from HistData.com (1w up to 20y / millions of 1m bars per pair, cached locally) and resamples all {selectedTfs.length} selected timeframes across {ALL_BINARY_STRATEGIES.length} strategies.
             </span>
             <div className="flex flex-wrap items-center gap-2">
               {report && (

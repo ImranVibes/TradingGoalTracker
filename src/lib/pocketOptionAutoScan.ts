@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { fetchDeepDerivCandles, type DerivCandle } from "./derivClient";
+import { clearHistDataCache, fetchHistData1mCandles } from "./histDataClient";
 import {
   fetchPocketOption1mHistory,
   getPocketOptionPayouts,
@@ -40,7 +41,7 @@ export interface PoAutoScanPairSummary {
   symbol: string;
   payoutPct: number;
   candles1mCount: number;
-  source: "PO" | "DERIV_FOREX" | "PO+DERIV";
+  source: "HISTDATA" | "PO" | "DERIV_FOREX" | "PO+DERIV";
   bestTimeframe: BinaryTimeframe | null;
   bestStrategyId: BinaryStrategyId | null;
   bestWinRatePct: number;
@@ -92,7 +93,14 @@ export function isForexWeekendUtc(now = new Date()): boolean {
 export function resampleCandlesFrom1m(candles1m: DerivCandle[], targetMinutes: number): DerivCandle[] {
   if (targetMinutes <= 1) return candles1m;
   const bucketSec = targetMinutes * 60;
-  const sorted = [...candles1m].sort((a, b) => a.time - b.time);
+  let alreadySorted = true;
+  for (let i = 1; i < candles1m.length; i++) {
+    if (candles1m[i].time < candles1m[i - 1].time) {
+      alreadySorted = false;
+      break;
+    }
+  }
+  const sorted = alreadySorted ? candles1m : [...candles1m].sort((a, b) => a.time - b.time);
   const out: DerivCandle[] = [];
   let currentBucket = -1;
   let bar: DerivCandle | null = null;
@@ -264,11 +272,41 @@ export async function runPocketOptionAutoScan(
       totalCharts,
     });
 
-    let candles1m = await fetchPocketOption1mHistory(item.symbol, Math.min(params.lookbackDays, 30), 40).catch(() => []);
+    let candles1m: DerivCandle[] = [];
     let source: PoAutoScanPairSummary["source"] = "PO";
 
-    // For real Forex pairs (or weekends / deep lookbacks), fetch paginated 1m history (up to ~360d)
-    if (!item.isOtc && (candles1m.length < 600 || weekend || params.lookbackDays > 3)) {
+    // Primary multi-year source for real Forex pairs: HistData.com (up to 20+ years of real 1m OHLC bars)
+    if (!item.isOtc) {
+      const histCandles = await fetchHistData1mCandles(
+        item.symbol,
+        params.lookbackDays,
+        ({ period, totalLoaded, step, totalSteps }) => {
+          onProgress?.({
+            phase: "DOWNLOADING",
+            percent: basePct + 1,
+            message: `HistData ${item.symbol} [${period}] (${step}/${totalSteps}): ${totalLoaded.toLocaleString()} 1m bars...`,
+            currentPair: item.symbol,
+            pairIndex: pairIdx + 1,
+            totalPairs,
+            chartsDone,
+            totalCharts,
+            candlesDownloaded: totalLoaded,
+          });
+        }
+      ).catch(() => []);
+
+      if (histCandles.length >= 60) {
+        candles1m = histCandles;
+        source = "HISTDATA";
+      }
+    }
+
+    // Fallback for OTC pairs or exotic pairs not listed on HistData
+    if (candles1m.length < 60) {
+      candles1m = await fetchPocketOption1mHistory(item.symbol, Math.min(params.lookbackDays, 30), 40).catch(() => []);
+      source = "PO";
+    }
+    if (!item.isOtc && candles1m.length < 600) {
       const derivSym = toDerivForexSymbol(item.symbol);
       if (derivSym) {
         const derivCandles = await getCachedOrFetchForexCandles(
@@ -282,7 +320,7 @@ export async function runPocketOptionAutoScan(
             onProgress?.({
               phase: "DOWNLOADING",
               percent: basePct + 1,
-              message: `Downloading ${item.symbol} 1m: ${loaded.toLocaleString()} bars (chunk ${chunk}${sinceDate ? `, since ${sinceDate}` : ""})...`,
+              message: `Fallback feed ${item.symbol} 1m: ${loaded.toLocaleString()} bars (chunk ${chunk}${sinceDate ? `, since ${sinceDate}` : ""})...`,
               currentPair: item.symbol,
               pairIndex: pairIdx + 1,
               totalPairs,
@@ -483,7 +521,7 @@ export async function getLastPoAutoScanReport(): Promise<PoAutoScanReport | null
 
 export async function clearPoAutoScanData(): Promise<{ clearedFiles: number }> {
   await setSettingValue(tenantKey("po_auto_scan_report"), null);
-  let clearedFiles = 0;
+  let clearedFiles = clearHistDataCache();
   try {
     const dir = getHistCacheDir();
     if (fs.existsSync(dir)) {
