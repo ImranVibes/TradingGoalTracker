@@ -1,6 +1,6 @@
 import fs from "fs";
 import path from "path";
-import { fetchDerivCandles, type DerivCandle } from "./derivClient";
+import { fetchDeepDerivCandles, type DerivCandle } from "./derivClient";
 import {
   fetchPocketOption1mHistory,
   getPocketOptionPayouts,
@@ -147,12 +147,13 @@ function getHistCacheDir(): string {
 }
 
 async function getCachedOrFetchForexCandles(
-  appId: string,
   derivSym: string,
   granularitySec: number,
-  lookbackDays: number
+  lookbackDays: number,
+  onChunk?: (info: { loaded: number; chunk: number; oldestEpoch: number }) => void
 ): Promise<DerivCandle[]> {
-  const cacheFile = path.join(getHistCacheDir(), `${derivSym}_${granularitySec}_${lookbackDays}.json`);
+  const effectiveDays = Math.min(Math.max(lookbackDays, 1), 365);
+  const cacheFile = path.join(getHistCacheDir(), `${derivSym}_${granularitySec}_${effectiveDays}.json`);
   try {
     if (fs.existsSync(cacheFile)) {
       const stat = fs.statSync(cacheFile);
@@ -164,38 +165,7 @@ async function getCachedOrFetchForexCandles(
     }
   } catch {}
 
-  let candles = await fetchDerivCandles(appId, derivSym, granularitySec, 5000).catch(() => []);
-  // For multi-year (1y-20y), also try Yahoo Finance hourly/daily fallback if we need deeper span
-  if (lookbackDays >= 365 && granularitySec >= 900 && candles.length < 5000) {
-    try {
-      const yfSym = `${derivSym.replace(/^frx/, "")}=X`;
-      const yfInterval = lookbackDays > 730 ? "1d" : "1h";
-      const yfRange = lookbackDays >= 3650 ? "max" : `${Math.min(20, Math.ceil(lookbackDays / 365))}y`;
-      const res = await fetch(
-        `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yfSym)}?interval=${yfInterval}&range=${yfRange}`,
-        { signal: AbortSignal.timeout(8000), cache: "no-store" }
-      );
-      if (res.ok) {
-        const json = await res.json();
-        const r = json?.chart?.result?.[0];
-        const ts: number[] = r?.timestamp || [];
-        const q = r?.indicators?.quote?.[0] || {};
-        const yfCandles: DerivCandle[] = [];
-        for (let i = 0; i < ts.length; i++) {
-          const o = Number(q.open?.[i]);
-          const h = Number(q.high?.[i]);
-          const l = Number(q.low?.[i]);
-          const c = Number(q.close?.[i]);
-          if (Number.isFinite(o) && Number.isFinite(c) && c > 0) {
-            yfCandles.push({ time: ts[i], open: o, high: h || o, low: l || o, close: c });
-          }
-        }
-        if (yfCandles.length > candles.length) {
-          candles = yfCandles;
-        }
-      }
-    } catch {}
-  }
+  const candles = await fetchDeepDerivCandles(derivSym, granularitySec, effectiveDays, onChunk).catch(() => []);
 
   if (candles.length >= 60) {
     try {
@@ -297,11 +267,31 @@ export async function runPocketOptionAutoScan(
     let candles1m = await fetchPocketOption1mHistory(item.symbol, Math.min(params.lookbackDays, 30), 40).catch(() => []);
     let source: PoAutoScanPairSummary["source"] = "PO";
 
-    // For real Forex pairs (or weekends / multi-year lookbacks), fetch cached/deep historical candles
-    if (!item.isOtc && (candles1m.length < 600 || weekend || params.lookbackDays > 7)) {
+    // For real Forex pairs (or weekends / deep lookbacks), fetch paginated 1m history (up to ~360d)
+    if (!item.isOtc && (candles1m.length < 600 || weekend || params.lookbackDays > 3)) {
       const derivSym = toDerivForexSymbol(item.symbol);
       if (derivSym) {
-        const derivCandles = await getCachedOrFetchForexCandles(botConfig.derivAppId, derivSym, 60, params.lookbackDays);
+        const derivCandles = await getCachedOrFetchForexCandles(
+          derivSym,
+          60,
+          params.lookbackDays,
+          ({ loaded, chunk, oldestEpoch }) => {
+            const sinceDate = Number.isFinite(oldestEpoch)
+              ? new Date(oldestEpoch * 1000).toISOString().slice(0, 10)
+              : "";
+            onProgress?.({
+              phase: "DOWNLOADING",
+              percent: basePct + 1,
+              message: `Downloading ${item.symbol} 1m: ${loaded.toLocaleString()} bars (chunk ${chunk}${sinceDate ? `, since ${sinceDate}` : ""})...`,
+              currentPair: item.symbol,
+              pairIndex: pairIdx + 1,
+              totalPairs,
+              chartsDone,
+              totalCharts,
+              candlesDownloaded: loaded,
+            });
+          }
+        );
         if (derivCandles.length > candles1m.length) {
           candles1m = derivCandles;
           source = "DERIV_FOREX";
@@ -366,17 +356,7 @@ export async function runPocketOptionAutoScan(
       });
 
       const mins = timeframeToMinutes(tf);
-      let tfCandles = resampleCandlesFrom1m(candles1m, mins);
-      // For multi-month / 1y-20y lookbacks on higher TFs (5m-15m), fetch native granularity from cache/Deriv/Yahoo
-      if (!item.isOtc && params.lookbackDays >= 30 && mins >= 5) {
-        const derivSym = toDerivForexSymbol(item.symbol);
-        if (derivSym) {
-          const deepCandles = await getCachedOrFetchForexCandles(botConfig.derivAppId, derivSym, mins * 60, params.lookbackDays);
-          if (deepCandles.length > tfCandles.length) {
-            tfCandles = deepCandles;
-          }
-        }
-      }
+      const tfCandles = resampleCandlesFrom1m(candles1m, mins);
       if (tfCandles.length < 45) continue;
 
       // Yield to event loop so UI/SSE stays responsive and never lags
@@ -499,6 +479,23 @@ export async function runPocketOptionAutoScan(
 
 export async function getLastPoAutoScanReport(): Promise<PoAutoScanReport | null> {
   return getSettingValue<PoAutoScanReport>(tenantKey("po_auto_scan_report"));
+}
+
+export async function clearPoAutoScanData(): Promise<{ clearedFiles: number }> {
+  await setSettingValue(tenantKey("po_auto_scan_report"), null);
+  let clearedFiles = 0;
+  try {
+    const dir = getHistCacheDir();
+    if (fs.existsSync(dir)) {
+      for (const file of fs.readdirSync(dir)) {
+        if (file.endsWith(".json")) {
+          fs.unlinkSync(path.join(dir, file));
+          clearedFiles += 1;
+        }
+      }
+    }
+  } catch {}
+  return { clearedFiles };
 }
 
 export async function applyAutoScanSelections(

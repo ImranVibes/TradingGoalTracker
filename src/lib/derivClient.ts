@@ -1094,6 +1094,91 @@ export async function fetchDerivCandles(
 }
 
 /**
+ * Paginates backward through Deriv's public ticks_history feed in 5,000-bar chunks
+ * up to `lookbackDays` (Deriv retains up to ~360 days of 1m bars).
+ * Stops cleanly as soon as the target start date or retention boundary is reached.
+ */
+export async function fetchDeepDerivCandles(
+  symbol: string,
+  granularitySec: number,
+  lookbackDays: number,
+  onChunk?: (info: { loaded: number; chunk: number; oldestEpoch: number }) => void
+): Promise<DerivCandle[]> {
+  const safeDays = Math.min(Math.max(lookbackDays, 1), 365);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const targetStartEpoch = nowSec - safeDays * 86400;
+  const maxChunks = Math.min(
+    85,
+    Math.max(2, Math.ceil((safeDays * 1440 * 60) / (granularitySec * 5000)) + 4)
+  );
+
+  const seen = new Map<number, DerivCandle>();
+  let end: string | number = "latest";
+  let prevOldest = Infinity;
+
+  for (let chunk = 1; chunk <= maxChunks; chunk++) {
+    const payload: Record<string, any> = {
+      ticks_history: symbol,
+      count: 5000,
+      end,
+      granularity: granularitySec,
+      style: "candles",
+    };
+    if (end === "latest") payload.adjust_start_time = 1;
+
+    let res: any;
+    try {
+      res = await publicOptionsRpc<any>(payload, 20000, false);
+    } catch {
+      break;
+    }
+    const rawCandles = res?.candles;
+    if (!Array.isArray(rawCandles) || rawCandles.length === 0) break;
+
+    const firstEpoch = Number(rawCandles[0]?.epoch);
+    // If Deriv ignored `end` (past its ~360d retention boundary) and returned latest candles, stop cleanly.
+    if (typeof end === "number" && Number.isFinite(firstEpoch) && firstEpoch > end + granularitySec * 2) {
+      break;
+    }
+
+    let chunkOldest = Infinity;
+    for (const c of rawCandles) {
+      const time = Number(c.epoch);
+      const open = Number(c.open);
+      const high = Number(c.high);
+      const low = Number(c.low);
+      const close = Number(c.close);
+      if (Number.isFinite(time) && Number.isFinite(close) && close > 0) {
+        if (time < chunkOldest) chunkOldest = time;
+        if (!seen.has(time)) {
+          seen.set(time, {
+            time,
+            open: Number.isFinite(open) ? open : close,
+            high: Number.isFinite(high) ? high : close,
+            low: Number.isFinite(low) ? low : close,
+            close,
+          });
+        }
+      }
+    }
+
+    onChunk?.({ loaded: seen.size, chunk, oldestEpoch: chunkOldest });
+
+    if (!Number.isFinite(chunkOldest) || chunkOldest >= prevOldest) break;
+    prevOldest = chunkOldest;
+
+    if (chunkOldest <= targetStartEpoch) break;
+    if (rawCandles.length < 100) break;
+
+    end = chunkOldest - 1;
+  }
+
+  return Array.from(seen.values())
+    .filter((c) => c.time >= targetStartEpoch)
+    .sort((a, b) => a.time - b.time);
+}
+
+/**
  * Fetches the latest single tick price + epoch for a symbol using priority RPC.
  */
 export async function fetchDerivLatestTick(

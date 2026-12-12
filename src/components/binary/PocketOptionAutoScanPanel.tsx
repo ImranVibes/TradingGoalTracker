@@ -5,16 +5,20 @@ import {
   AlertTriangle,
   CheckCircle2,
   Filter,
+  Layers,
   Loader2,
   Play,
   Radar,
   RefreshCw,
   Sparkles,
+  Trash2,
   TrendingUp,
+  X,
 } from "lucide-react";
 import { ALL_BINARY_STRATEGIES, type BinaryStrategyId, type BinaryTimeframe } from "@/lib/binaryStrategy";
 import type { PoAutoScanCell, PoAutoScanProgress, PoAutoScanReport } from "@/lib/pocketOptionAutoScan";
 import type { PoPayoutItem } from "@/lib/binaryPocketOption";
+import type { SymbolBinaryConfig } from "@/lib/binaryEngineRunner";
 import { NumericInput } from "./NumericInput";
 
 const SCAN_TIMEFRAMES: BinaryTimeframe[] = [
@@ -37,13 +41,7 @@ const LOOKBACK_OPTIONS = [
   { label: "2 Months", days: 60 },
   { label: "3 Months", days: 90 },
   { label: "6 Months", days: 180 },
-  { label: "1 Year", days: 365 },
-  { label: "2 Years", days: 730 },
-  { label: "3 Years", days: 1095 },
-  { label: "4 Years", days: 1460 },
-  { label: "5 Years", days: 1825 },
-  { label: "10 Years", days: 3650 },
-  { label: "20 Years", days: 7300 },
+  { label: "1 Year Max (Deriv 1m Limit)", days: 360 },
 ];
 
 interface PocketOptionAutoScanPanelProps {
@@ -91,6 +89,9 @@ export function PocketOptionAutoScanPanel({
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
   const [filterPair, setFilterPair] = useState("ALL");
   const [onlyProfitable, setOnlyProfitable] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  const [activeConfigs, setActiveConfigs] = useState<SymbolBinaryConfig[]>([]);
+  const [savingActive, setSavingActive] = useState(false);
 
   const cellKey = (c: PoAutoScanCell) => `${c.symbol}:${c.timeframe}:${c.strategyId}`;
 
@@ -127,10 +128,23 @@ export function PocketOptionAutoScanPanel({
     }
   }, []);
 
+  const loadActiveConfigs = useCallback(async () => {
+    try {
+      const res = await fetch("/api/binary/config?desk=pocket_option", { cache: "no-store" });
+      const data = await res.json();
+      if (data?.success && Array.isArray(data?.config?.symbolConfigs)) {
+        setActiveConfigs(data.config.symbolConfigs);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
     void fetchPayouts();
     void loadLastReport();
-  }, [fetchPayouts, loadLastReport]);
+    void loadActiveConfigs();
+  }, [fetchPayouts, loadLastReport, loadActiveConfigs]);
 
   const handleRunScan = async () => {
     if (selectedTfs.length === 0) {
@@ -263,6 +277,7 @@ export function PocketOptionAutoScanPanel({
         throw new Error(data?.error || "Failed to apply Auto-Scan selection");
       }
       await onApplied();
+      await loadActiveConfigs();
       onToast(
         "ok",
         `Applied ${data.appliedCombos} profitable strategy×TF rules across ${data.appliedPairs} pairs to Pocket Option AI Bot`
@@ -272,6 +287,114 @@ export function PocketOptionAutoScanPanel({
     } finally {
       setApplying(false);
     }
+  };
+
+  const handleClearScanData = async () => {
+    setClearing(true);
+    try {
+      const res = await fetch("/api/pocket-option/auto-scan?desk=pocket_option", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "clear" }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || "Failed to clear scan data");
+      }
+      setReport(null);
+      setSelectedKeys(new Set());
+      setScanProgress(null);
+      setScanLogs([]);
+      setExpandedPairs(new Set());
+      setFilterPair("ALL");
+      onToast("ok", `Cleared scan results & ${data.clearedFiles ?? 0} cached chart file(s).`);
+    } catch (err: any) {
+      onToast("err", err?.message || "Failed to clear scan data");
+    } finally {
+      setClearing(false);
+    }
+  };
+
+  const saveActiveConfigs = async (nextConfigs: SymbolBinaryConfig[], toastMsg: string) => {
+    setSavingActive(true);
+    try {
+      const res = await fetch("/api/binary/config?desk=pocket_option", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ symbolConfigs: nextConfigs }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || "Failed to update active pairs");
+      }
+      setActiveConfigs(nextConfigs);
+      await onApplied();
+      onToast("ok", toastMsg);
+    } catch (err: any) {
+      onToast("err", err?.message || "Failed to update active configuration");
+    } finally {
+      setSavingActive(false);
+    }
+  };
+
+  const removeActivePair = (symbol: string) => {
+    const next = activeConfigs.filter((c) => c.symbol !== symbol);
+    void saveActiveConfigs(next, `Removed ${symbol} from active trading`);
+  };
+
+  const removeActiveTimeframe = (symbol: string, tf: BinaryTimeframe) => {
+    const next = activeConfigs
+      .map((c) => {
+        if (c.symbol !== symbol) return c;
+        const nextTfs = c.timeframes.filter((t) => t !== tf);
+        if (nextTfs.length === 0) return null;
+        const nextByTf = { ...(c.strategiesByTimeframe || {}) };
+        delete nextByTf[tf];
+        const remainingStrats = new Set<BinaryStrategyId>();
+        for (const t of nextTfs) {
+          const list = nextByTf[t] ?? c.enabledStrategies;
+          list.forEach((s) => remainingStrats.add(s));
+        }
+        return {
+          ...c,
+          timeframes: nextTfs,
+          strategiesByTimeframe: nextByTf,
+          enabledStrategies: Array.from(remainingStrats),
+        };
+      })
+      .filter((x): x is SymbolBinaryConfig => x !== null);
+    void saveActiveConfigs(next, `Removed ${symbol} ${tf} from active trading`);
+  };
+
+  const removeActiveStrategy = (symbol: string, tf: BinaryTimeframe, stratId: BinaryStrategyId) => {
+    const next = activeConfigs
+      .map((c) => {
+        if (c.symbol !== symbol) return c;
+        const byTf = { ...(c.strategiesByTimeframe || {}) };
+        const currentTfStrats = byTf[tf] ?? c.enabledStrategies;
+        const filtered = currentTfStrats.filter((s) => s !== stratId);
+        let nextTfs = [...c.timeframes];
+        if (filtered.length === 0) {
+          nextTfs = nextTfs.filter((t) => t !== tf);
+          delete byTf[tf];
+        } else {
+          byTf[tf] = filtered;
+        }
+        if (nextTfs.length === 0) return null;
+        const remainingStrats = new Set<BinaryStrategyId>();
+        for (const t of nextTfs) {
+          const list = byTf[t] ?? c.enabledStrategies;
+          list.forEach((s) => remainingStrats.add(s));
+        }
+        return {
+          ...c,
+          timeframes: nextTfs,
+          strategiesByTimeframe: byTf,
+          enabledStrategies: Array.from(remainingStrats),
+        };
+      })
+      .filter((x): x is SymbolBinaryConfig => x !== null);
+    void saveActiveConfigs(next, `Removed ${stratId} on ${symbol} ${tf}`);
   };
 
   const filteredCells = useMemo(() => {
@@ -528,17 +651,30 @@ export function PocketOptionAutoScanPanel({
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <span className="text-[11px] text-slate-400">
-              Downloads 1m candles once per qualifying pair and resamples all {selectedTfs.length} selected timeframes locally across all 14+ strategies.
+              Paginates real 1m candles from Deriv&apos;s historical feed (up to ~360d / ~370,000 bars per pair) and resamples all {selectedTfs.length} selected timeframes locally across {ALL_BINARY_STRATEGIES.length} strategies.
             </span>
-            <button
-              type="button"
-              onClick={handleRunScan}
-              disabled={scanning}
-              className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold text-xs flex items-center gap-2 shadow-[0_0_25px_rgba(245,158,11,0.25)]"
-            >
-              {scanning ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
-              {scanning ? "Scanning & Backtesting..." : "Start Full Auto-Scan"}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {report && (
+                <button
+                  type="button"
+                  onClick={handleClearScanData}
+                  disabled={clearing || scanning}
+                  className="px-3.5 py-2.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 disabled:opacity-50 text-rose-300 font-bold text-xs flex items-center gap-1.5"
+                >
+                  {clearing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                  Clear Scan Data
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleRunScan}
+                disabled={scanning}
+                className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold text-xs flex items-center gap-2 shadow-[0_0_25px_rgba(245,158,11,0.25)]"
+              >
+                {scanning ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
+                {scanning ? "Scanning & Backtesting..." : "Start Full Auto-Scan"}
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -583,6 +719,98 @@ export function PocketOptionAutoScanPanel({
           )}
         </div>
       )}
+
+      {/* ACTIVE TRADING CONFIG (CURRENTLY ENABLED PAIRS, TIMEFRAMES & STRATEGIES) */}
+      <div className="bg-[#0D111A]/95 border border-emerald-500/25 rounded-2xl p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-white flex items-center gap-2">
+              <Layers className="w-4 h-4 text-emerald-400" />
+              Currently Enabled for AI Trading ({activeConfigs.length} {activeConfigs.length === 1 ? "pair" : "pairs"})
+            </h3>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              These are the exact pairs, timeframes, and strategies currently active on your Pocket Option AI bot. Click × to remove any item, or apply new ones from scan results below.
+            </p>
+          </div>
+          {activeConfigs.length > 0 && (
+            <button
+              type="button"
+              disabled={savingActive}
+              onClick={() => void saveActiveConfigs([], "Cleared all active trading pairs")}
+              className="px-3 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/35 text-rose-300 text-[11px] font-semibold hover:bg-rose-500/25 disabled:opacity-50 flex items-center gap-1"
+            >
+              <Trash2 className="w-3 h-3" />
+              Clear All Active
+            </button>
+          )}
+        </div>
+
+        {activeConfigs.length === 0 ? (
+          <div className="text-xs text-slate-500 bg-[#07090E] border border-white/5 rounded-xl p-3">
+            No pairs/strategies currently enabled. Run Auto-Scan below and click <b>Auto-Select All Profitable</b> or <b>Apply Selected</b>, or use <b>Settings → Markets</b>.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {activeConfigs.map((sc) => (
+              <div key={sc.symbol} className="rounded-xl bg-[#07090E] border border-white/10 p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-mono font-bold text-white">{sc.symbol}</span>
+                  <button
+                    type="button"
+                    disabled={savingActive}
+                    onClick={() => removeActivePair(sc.symbol)}
+                    className="text-[10px] font-mono text-rose-400 hover:text-rose-300 flex items-center gap-0.5"
+                  >
+                    <X className="w-3 h-3" />
+                    Remove Pair
+                  </button>
+                </div>
+                <div className="space-y-1.5">
+                  {sc.timeframes.map((tf) => {
+                    const strats = sc.strategiesByTimeframe?.[tf] ?? sc.enabledStrategies;
+                    return (
+                      <div key={tf} className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-300 font-bold">
+                          {tf}
+                          <button
+                            type="button"
+                            disabled={savingActive}
+                            onClick={() => removeActiveTimeframe(sc.symbol, tf)}
+                            title={`Remove ${tf} from ${sc.symbol}`}
+                            className="hover:text-white"
+                          >
+                            <X className="w-2.5 h-2.5" />
+                          </button>
+                        </span>
+                        {strats.map((sid) => {
+                          const meta = ALL_BINARY_STRATEGIES.find((s) => s.id === sid);
+                          return (
+                            <span
+                              key={sid}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300"
+                            >
+                              {meta?.shortName || sid}
+                              <button
+                                type="button"
+                                disabled={savingActive}
+                                onClick={() => removeActiveStrategy(sc.symbol, tf, sid)}
+                                title={`Remove ${meta?.name || sid} from ${sc.symbol} ${tf}`}
+                                className="hover:text-rose-300"
+                              >
+                                <X className="w-2.5 h-2.5" />
+                              </button>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       {/* STEP 3: MATRIX RESULTS & AUTO-SELECT */}
       {report && (

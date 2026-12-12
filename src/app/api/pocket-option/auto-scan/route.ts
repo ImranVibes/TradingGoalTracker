@@ -3,6 +3,7 @@ import { z } from "zod";
 import { withBinaryTenant } from "@/lib/binaryAuth";
 import {
   applyAutoScanSelections,
+  clearPoAutoScanData,
   getLastPoAutoScanReport,
   runPocketOptionAutoScan,
 } from "@/lib/pocketOptionAutoScan";
@@ -28,6 +29,9 @@ const AutoScanPostSchema = z.discriminatedUnion("action", [
     minTrades: z.number().int().min(1).max(500).default(5),
     maxPairs: z.number().int().min(1).max(50).default(40),
     onlyStrategyId: z.string().optional(),
+  }),
+  z.object({
+    action: z.literal("clear"),
   }),
   z.object({
     action: z.literal("apply"),
@@ -65,6 +69,10 @@ export async function POST(req: NextRequest) {
       }
 
       const data = parsed.data;
+      if (data.action === "clear") {
+        const cleared = await clearPoAutoScanData();
+        return NextResponse.json({ success: true, ...cleared });
+      }
       if (data.action === "scan") {
         const scanParams = {
           ...data,
