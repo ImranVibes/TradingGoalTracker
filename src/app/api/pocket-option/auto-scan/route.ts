@@ -21,7 +21,7 @@ const AutoScanPostSchema = z.discriminatedUnion("action", [
     minPayoutPct: z.number().min(50).max(98).default(80),
     includeOtc: z.boolean().default(false),
     timeframes: z.array(TimeframeEnum).min(1).default(["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m", "10m"]),
-    lookbackDays: z.number().int().min(1).max(365).default(30),
+    lookbackDays: z.number().int().min(1).max(1825).default(30),
     stakeUsd: z.number().min(1).max(10000).default(5),
     minConfidence: z.number().min(50).max(98).default(68),
     minWinRatePct: z.number().min(45).max(95).default(55),

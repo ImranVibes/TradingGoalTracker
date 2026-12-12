@@ -38,6 +38,10 @@ const LOOKBACK_OPTIONS = [
   { label: "3 Months", days: 90 },
   { label: "6 Months", days: 180 },
   { label: "1 Year", days: 365 },
+  { label: "2 Years", days: 730 },
+  { label: "3 Years", days: 1095 },
+  { label: "4 Years", days: 1460 },
+  { label: "5 Years", days: 1825 },
 ];
 
 interface PocketOptionAutoScanPanelProps {
@@ -284,7 +288,7 @@ export function PocketOptionAutoScanPanel({
           <div className="flex items-center gap-2.5 text-xs text-amber-200">
             <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
             <span>
-              <b>Weekend Forex Market Closed (Sat/Sun UTC):</b> Real Forex pairs are paused. Enable OTC temporarily only if you want to scan/trade OTC markets.
+              <b>Weekend Forex Market Closed (Sat/Sun UTC):</b> Live Forex trading is paused, but <b>Auto-Scan still works</b> using historical Forex market data.
             </span>
           </div>
           <button

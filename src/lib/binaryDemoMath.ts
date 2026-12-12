@@ -248,6 +248,85 @@ export function settleLocalBinaryContracts(
   return settled;
 }
 
+export interface CapitalMartingaleLevel {
+  step: number;
+  stakeUsd: number;
+  cumulativeStakeUsd: number;
+  winProfitUsd: number;
+  netIfWonUsd: number;
+}
+
+export interface CapitalMartingaleSchedule {
+  balanceUsd: number;
+  steps: number;
+  minPayoutPct: number;
+  minStakeFloorUsd: number;
+  baseStakeUsd: number;
+  totalRequiredUsd: number;
+  fitsBalance: boolean;
+  levels: CapitalMartingaleLevel[];
+}
+
+/**
+ * Calculates a capital-aware N-step Martingale schedule from the user's entire balance
+ * using the lowest expected payout % (e.g. 80%), respecting Pocket Option's $1.00 floor.
+ */
+export function computeCapitalMartingaleSchedule(
+  balanceUsd: number,
+  steps = 5,
+  minPayoutPct = 80,
+  minStakeFloorUsd = 1.0
+): CapitalMartingaleSchedule {
+  const safeSteps = Math.min(8, Math.max(1, Math.round(steps || 5)));
+  const payoutRatio = Math.max(0.5, Math.min(0.98, (minPayoutPct || 80) / 100));
+  const floor = Math.max(0.35, minStakeFloorUsd || 1.0);
+  const safeBalance = Math.max(0, Number(balanceUsd) || 0);
+
+  // Build unit ratios u[0..N-1] where each step recovers prior losses + 10% of base unit
+  const unitStakes: number[] = [1];
+  let unitCum = 1;
+  for (let i = 1; i < safeSteps; i++) {
+    const nextUnit = (unitCum + 0.1) / payoutRatio;
+    unitStakes.push(nextUnit);
+    unitCum += nextUnit;
+  }
+
+  const rawBase = safeBalance > 0 ? safeBalance / unitCum : floor;
+  const baseStakeUsd = Math.max(floor, Math.floor(rawBase * 100) / 100);
+
+  const levels: CapitalMartingaleLevel[] = [];
+  let priorLoss = 0;
+  for (let i = 0; i < safeSteps; i++) {
+    const stakeUsd =
+      i === 0
+        ? baseStakeUsd
+        : Math.max(floor, Number(((priorLoss + baseStakeUsd * 0.1) / payoutRatio).toFixed(2)));
+    const cumulativeStakeUsd = Number((priorLoss + stakeUsd).toFixed(2));
+    const winProfitUsd = Number((stakeUsd * payoutRatio).toFixed(2));
+    const netIfWonUsd = Number((winProfitUsd - priorLoss).toFixed(2));
+    levels.push({
+      step: i + 1,
+      stakeUsd,
+      cumulativeStakeUsd,
+      winProfitUsd,
+      netIfWonUsd,
+    });
+    priorLoss = cumulativeStakeUsd;
+  }
+
+  const totalRequiredUsd = levels[levels.length - 1]?.cumulativeStakeUsd ?? baseStakeUsd;
+  return {
+    balanceUsd: Number(safeBalance.toFixed(2)),
+    steps: safeSteps,
+    minPayoutPct,
+    minStakeFloorUsd: floor,
+    baseStakeUsd,
+    totalRequiredUsd,
+    fitsBalance: safeBalance >= totalRequiredUsd,
+    levels,
+  };
+}
+
 export function computeBinaryAccountMetrics(
   balance: number,
   startingBalance: number,

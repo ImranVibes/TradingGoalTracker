@@ -60,6 +60,7 @@ import {
   settleLocalBinaryContracts,
   StrategyPerformanceRow,
 } from "./binaryDemoAccount";
+import { computeCapitalMartingaleSchedule } from "./binaryDemoMath";
 import {
   fetchPocketOptionCandles,
   getPocketOptionBalance,
@@ -141,7 +142,7 @@ export interface BinaryBotConfig {
   disabledStrategies: BinaryStrategyId[];
 
   // Position sizing & part-trade controls
-  stakeMode: "FIXED" | "RISK_PCT";
+  stakeMode: "FIXED" | "RISK_PCT" | "MTG_CAPITAL";
   stakeUsd: number;
   riskPct: number;
   minConfidence: number;
@@ -156,6 +157,7 @@ export interface BinaryBotConfig {
   martingaleScope: "GLOBAL" | "PER_SYMBOL";
   /** Recovery (ladder) entries must clear this confidence, not just minConfidence. */
   martingaleMinConfidence: number;
+  martingaleCapitalMinPayoutPct?: number;
   maxSingleStakeUsd: number;
 
   // Hard Circuit Breakers & Trailing Profit Lock
@@ -523,7 +525,7 @@ export async function saveBinaryBotConfig(patch: Partial<BinaryBotConfig>): Prom
     maxTradesPerSymbol: Math.min(Math.max(Math.round(Number(patch.maxTradesPerSymbol ?? current.maxTradesPerSymbol) || 1), 1), 5),
     cooldownSeconds: Math.min(Math.max(Math.round(Number(patch.cooldownSeconds ?? current.cooldownSeconds) || 45), 5), 600),
     martingaleMultiplier: Math.min(Math.max(Number(patch.martingaleMultiplier ?? current.martingaleMultiplier) || 2.1, 1.1), 5),
-    martingaleMaxSteps: Math.min(Math.max(Math.round(Number(patch.martingaleMaxSteps ?? current.martingaleMaxSteps) || 3), 1), 5),
+    martingaleMaxSteps: Math.min(Math.max(Math.round(Number(patch.martingaleMaxSteps ?? current.martingaleMaxSteps) || 3), 1), 8),
     martingaleMinConfidence: Math.min(
       Math.max(Number(patch.martingaleMinConfidence ?? current.martingaleMinConfidence) || 86, 50),
       98
@@ -784,10 +786,28 @@ function computeNextStake(
   symbol: string,
   bankroll: number
 ): number {
+  const minFloor = config.accountMode === "POCKET_OPTION" ? 1.0 : 0.35;
+
+  if (config.stakeMode === "MTG_CAPITAL") {
+    const schedule = computeCapitalMartingaleSchedule(
+      bankroll,
+      config.martingaleMaxSteps || 5,
+      config.martingaleCapitalMinPayoutPct ?? 80,
+      minFloor
+    );
+    const streak =
+      config.martingaleScope === "PER_SYMBOL"
+        ? state.lossStreakBySymbol[symbol] || 0
+        : state.lossStreakGlobal || 0;
+    const idx = Math.min(streak, Math.max(0, schedule.levels.length - 1));
+    const amt = schedule.levels[idx]?.stakeUsd ?? minFloor;
+    return Math.min(Math.max(minFloor, amt), Math.max(minFloor, bankroll));
+  }
+
   const base =
     config.stakeMode === "RISK_PCT"
-      ? Math.max(0.35, Number(((bankroll * config.riskPct) / 100).toFixed(2)))
-      : Math.max(0.35, config.stakeUsd);
+      ? Math.max(minFloor, Number(((bankroll * config.riskPct) / 100).toFixed(2)))
+      : Math.max(minFloor, config.stakeUsd);
 
   if (!config.martingaleEnabled) {
     return Math.min(base, config.maxSingleStakeUsd);

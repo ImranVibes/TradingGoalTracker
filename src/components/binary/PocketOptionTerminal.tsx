@@ -65,6 +65,7 @@ import {
   type BinaryTimeframe,
 } from "@/lib/binaryStrategy";
 import {
+  computeCapitalMartingaleSchedule,
   type BinaryAccountMetrics,
   type BinaryClosedTrade,
   type BinaryOpenContract,
@@ -136,7 +137,7 @@ interface BinaryConfigView {
   activeTimeframe: BinaryTimeframe;
   symbolConfigs: SymbolBinaryConfig[];
   disabledStrategies: BinaryStrategyId[];
-  stakeMode: "FIXED" | "RISK_PCT";
+  stakeMode: "FIXED" | "RISK_PCT" | "MTG_CAPITAL";
   stakeUsd: number;
   riskPct: number;
   minConfidence: number;
@@ -148,6 +149,7 @@ interface BinaryConfigView {
   martingaleMaxSteps: number;
   martingaleScope: "GLOBAL" | "PER_SYMBOL";
   martingaleMinConfidence: number;
+  martingaleCapitalMinPayoutPct?: number;
   maxSingleStakeUsd: number;
   dailyStopLossType: "USD" | "PCT";
   dailyStopLossValue: number;
@@ -312,7 +314,7 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
   const [activeTab, setActiveTab] = useState<
     "radar" | "autoscan" | "matrix" | "analytics" | "news" | "calendar" | "backtest" | "settings" | "history"
   >("radar");
-  const [settingsSubTab, setSettingsSubTab] = useState<"accounts" | "risk" | "notifications">("accounts");
+  const [settingsSubTab, setSettingsSubTab] = useState<"accounts" | "risk" | "notifications">("risk");
   const [pickerOpen, setPickerOpen] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -1873,8 +1875,8 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
             <div className="flex flex-wrap items-center gap-2 border-b border-white/10 pb-3">
               {(
                 [
+                  { id: "risk", label: "Risk, Capital Martingale & 15m Scope" },
                   { id: "accounts", label: "Pocket Option SSID & Markets" },
-                  { id: "risk", label: "Risk, Martingale, 15m Scope & Presets" },
                   { id: "notifications", label: "Telegram Alerts" },
                 ] as const
               ).map((st) => (
@@ -1977,26 +1979,56 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
               <div className="space-y-6">
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <div>
-                    <label className="text-xs text-slate-400 block mb-1">Stake Mode</label>
+                    <label className="text-xs text-slate-400 block mb-1">Stake / Capital Mode</label>
                     <select
                       value={botConfig.stakeMode}
                       onChange={(e) => updateBotConfig({ stakeMode: e.target.value }, "Stake mode updated")}
                       className="w-full px-3 py-2 rounded-xl bg-[#07090E] border border-white/10 text-xs text-white"
                     >
-                      <option value="FIXED">Fixed USD</option>
-                      <option value="RISK_PCT">Risk % of Balance</option>
+                      <option value="FIXED">Fixed USD ($1+)</option>
+                      <option value="RISK_PCT">Dynamic Risk % ($1 Min Floor)</option>
+                      <option value="MTG_CAPITAL">Capital-All-In Martingale (N Steps)</option>
                     </select>
                   </div>
-                  <div>
-                    <label className="text-xs text-slate-400 block mb-1">AI Base Stake (USD)</label>
-                    <NumericInput
-                      value={botConfig.stakeUsd}
-                      min={1}
-                      max={10000}
-                      onChangeValue={(v) => updateBotConfig({ stakeUsd: v }, "Stake updated")}
-                      className="w-full px-3 py-2 rounded-xl bg-[#07090E] border border-white/10 text-xs font-mono text-white"
-                    />
-                  </div>
+                  {botConfig.stakeMode === "FIXED" && (
+                    <div>
+                      <label className="text-xs text-slate-400 block mb-1">AI Base Stake (USD)</label>
+                      <NumericInput
+                        value={botConfig.stakeUsd}
+                        min={1}
+                        max={10000}
+                        onChangeValue={(v) => updateBotConfig({ stakeUsd: v }, "Stake updated")}
+                        className="w-full px-3 py-2 rounded-xl bg-[#07090E] border border-white/10 text-xs font-mono text-white"
+                      />
+                    </div>
+                  )}
+                  {botConfig.stakeMode === "RISK_PCT" && (
+                    <div>
+                      <label className="text-xs text-slate-400 block mb-1">
+                        Risk % of Balance (Next: ${Math.max(1, Number(((balance * botConfig.riskPct) / 100).toFixed(2))).toFixed(2)})
+                      </label>
+                      <NumericInput
+                        value={botConfig.riskPct}
+                        min={0.2}
+                        max={25}
+                        onChangeValue={(v) => updateBotConfig({ riskPct: v }, "Risk % updated")}
+                        className="w-full px-3 py-2 rounded-xl bg-[#07090E] border border-white/10 text-xs font-mono text-white"
+                      />
+                    </div>
+                  )}
+                  {botConfig.stakeMode === "MTG_CAPITAL" && (
+                    <div>
+                      <label className="text-xs text-slate-400 block mb-1">Lowest Payout % Assumed (e.g. 80%)</label>
+                      <NumericInput
+                        value={botConfig.martingaleCapitalMinPayoutPct ?? 80}
+                        min={50}
+                        max={95}
+                        allowDecimal={false}
+                        onChangeValue={(v) => updateBotConfig({ martingaleCapitalMinPayoutPct: Math.round(v) }, "Assumed payout % updated")}
+                        className="w-full px-3 py-2 rounded-xl bg-[#07090E] border border-white/10 text-xs font-mono text-white"
+                      />
+                    </div>
+                  )}
                   <div>
                     <label className="text-xs text-slate-400 block mb-1">Min Confidence (%)</label>
                     <NumericInput
@@ -2094,11 +2126,11 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
                     />
                   </div>
                   <div>
-                    <label className="text-xs text-slate-400 block mb-1">Martingale Max Steps</label>
+                    <label className="text-xs text-slate-400 block mb-1">Martingale Max Steps (1–8)</label>
                     <NumericInput
                       value={botConfig.martingaleMaxSteps}
                       min={1}
-                      max={5}
+                      max={8}
                       allowDecimal={false}
                       onChangeValue={(v) => updateBotConfig({ martingaleMaxSteps: Math.round(v) }, "Max steps updated")}
                       className="w-full px-3 py-2 rounded-xl bg-[#07090E] border border-white/10 text-xs font-mono text-white"
@@ -2157,6 +2189,37 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
                     />
                   </div>
                 </div>
+
+                {/* Capital-All-In Martingale Live Schedule Preview */}
+                {botConfig.stakeMode === "MTG_CAPITAL" && (() => {
+                  const sched = computeCapitalMartingaleSchedule(
+                    balance > 0 ? balance : 100,
+                    botConfig.martingaleMaxSteps || 5,
+                    botConfig.martingaleCapitalMinPayoutPct ?? 80,
+                    1.0
+                  );
+                  return (
+                    <div className="p-4 rounded-xl bg-[#07090E] border border-amber-500/30 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-bold text-amber-300">
+                          Capital-All-In {sched.steps}-Step Schedule (@ {sched.minPayoutPct}% payout on ${sched.balanceUsd.toFixed(2)})
+                        </span>
+                        <span className={sched.fitsBalance ? "text-emerald-400 font-mono" : "text-rose-400 font-mono"}>
+                          Total Needed: ${sched.totalRequiredUsd.toFixed(2)} {sched.fitsBalance ? "✓ Fits Balance" : "⚠ Balance too low for $1 floor"}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 font-mono text-[11px]">
+                        {sched.levels.map((lv) => (
+                          <div key={lv.step} className="p-2 rounded-lg bg-[#0D111A] border border-white/10">
+                            <div className="text-slate-400">Step {lv.step}</div>
+                            <div className="text-white font-bold">${lv.stakeUsd.toFixed(2)}</div>
+                            <div className="text-emerald-400 text-[10px]">Net +${lv.netIfWonUsd.toFixed(2)}</div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* News Blackout & Trailing Profit Lock */}
                 <div className="grid grid-cols-1 md:grid-cols-4 gap-4 border-t border-white/10 pt-4">

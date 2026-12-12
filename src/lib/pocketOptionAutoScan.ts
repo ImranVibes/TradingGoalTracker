@@ -145,39 +145,32 @@ export async function runPocketOptionAutoScan(
   const poData = await getPocketOptionPayouts();
   const weekend = poData.isWeekend || isForexWeekendUtc();
 
-  if (weekend && !params.includeOtc) {
-    const empty: PoAutoScanReport = {
-      scannedAt: Date.now(),
-      isWeekend: true,
-      weekendBlocked: true,
-      minPayoutPct: params.minPayoutPct,
-      includeOtc: false,
-      lookbackDays: params.lookbackDays,
-      timeframes: params.timeframes,
-      minWinRatePct: params.minWinRatePct,
-      minTrades: params.minTrades,
-      totalPairs: 0,
-      totalCharts: 0,
-      totalRuns: 0,
-      profitableCombosCount: 0,
-      pairsScanned: [],
-      cells: [],
-    };
-    await setSettingValue(tenantKey("po_auto_scan_report"), empty);
-    return empty;
-  }
-
-  // Filter qualifying Forex pairs (excluding OTC unless explicitly enabled)
-  const qualifying: PoPayoutItem[] = poData.payouts
+  // Filter qualifying Forex pairs (excluding OTC unless explicitly enabled).
+  // Historical backtesting works on weekends too using past market data.
+  let qualifying: PoPayoutItem[] = poData.payouts
     .filter((p) => {
       if (!params.includeOtc && p.isOtc) return false;
       if (p.category !== "FOREX" && !(params.includeOtc && p.category === "OTC")) return false;
-      if (!p.isOpen) return false;
-      if (p.livePayoutKnown && p.payoutPct < params.minPayoutPct) return false;
+      if (!weekend && !p.isOpen) return false;
+      if (!weekend && p.livePayoutKnown && p.payoutPct < params.minPayoutPct) return false;
       return true;
     })
     .sort((a, b) => b.payoutPct - a.payoutPct)
     .slice(0, params.maxPairs ?? 15);
+
+  if (qualifying.length === 0 && !params.includeOtc) {
+    qualifying = [
+      "EURUSD", "GBPUSD", "USDJPY", "EURJPY", "AUDUSD",
+      "USDCAD", "USDCHF", "NZDUSD", "EURGBP", "GBPJPY",
+    ].map((sym) => ({
+      symbol: sym,
+      category: "FOREX",
+      isOtc: false,
+      payoutPct: params.minPayoutPct,
+      isOpen: !weekend,
+      livePayoutKnown: false,
+    }));
+  }
 
   const botConfig = await getBinaryBotConfig();
   const allStratIds = ALL_BINARY_STRATEGIES.map((s) => s.id);
@@ -191,7 +184,9 @@ export async function runPocketOptionAutoScan(
   onProgress?.({
     phase: "PAYOUTS",
     percent: 8,
-    message: `Found ${totalPairs} qualifying pair(s) — preparing ${totalCharts} chart(s) across ${totalTfs} timeframe(s)...`,
+    message: weekend
+      ? `Weekend mode: scanning ${totalPairs} Forex pairs on historical data (${totalCharts} charts)...`
+      : `Found ${totalPairs} qualifying pair(s) — preparing ${totalCharts} chart(s) across ${totalTfs} timeframe(s)...`,
     totalPairs,
     totalTfs,
     chartsDone: 0,
@@ -214,17 +209,17 @@ export async function runPocketOptionAutoScan(
       totalCharts,
     });
 
-    let candles1m = await fetchPocketOption1mHistory(item.symbol, params.lookbackDays, 40).catch(() => []);
+    let candles1m = await fetchPocketOption1mHistory(item.symbol, Math.min(params.lookbackDays, 30), 40).catch(() => []);
     let source: PoAutoScanPairSummary["source"] = "PO";
 
-    // For real Forex pairs, supplement deeper history if PO socket returned fewer than 600 bars
-    if (!item.isOtc && candles1m.length < 600) {
+    // For real Forex pairs (or weekends / multi-year lookbacks), fetch deep historical candles from Deriv Forex
+    if (!item.isOtc && (candles1m.length < 600 || weekend || params.lookbackDays > 7)) {
       const derivSym = toDerivForexSymbol(item.symbol);
       if (derivSym) {
         const derivCandles = await fetchDerivCandles(botConfig.derivAppId, derivSym, 60, 5000).catch(() => []);
         if (derivCandles.length > candles1m.length) {
           candles1m = derivCandles;
-          source = candles1m.length > 0 ? "DERIV_FOREX" : "PO";
+          source = "DERIV_FOREX";
         }
       }
     }
@@ -286,8 +281,21 @@ export async function runPocketOptionAutoScan(
       });
 
       const mins = timeframeToMinutes(tf);
-      const tfCandles = resampleCandlesFrom1m(candles1m, mins);
+      let tfCandles = resampleCandlesFrom1m(candles1m, mins);
+      // For multi-month / 1y-5y lookbacks on higher TFs (5m-15m), fetch native granularity up to 5,000 bars for deeper history
+      if (!item.isOtc && params.lookbackDays >= 30 && mins >= 5) {
+        const derivSym = toDerivForexSymbol(item.symbol);
+        if (derivSym) {
+          const deepCandles = await fetchDerivCandles(botConfig.derivAppId, derivSym, mins * 60, 5000).catch(() => []);
+          if (deepCandles.length > tfCandles.length) {
+            tfCandles = deepCandles;
+          }
+        }
+      }
       if (tfCandles.length < 45) continue;
+
+      // Yield to event loop so UI/SSE stays responsive and never lags
+      await new Promise((r) => setTimeout(r, 0));
 
       onProgress?.({
         phase: "BACKTESTING",

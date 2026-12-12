@@ -45,7 +45,7 @@ const ConfigUpdateSchema = z.object({
   symbolConfigs: z.array(SymbolConfigSchema).max(150).optional(),
   disabledStrategies: z.array(z.string()).optional(),
 
-  stakeMode: z.enum(["FIXED", "RISK_PCT"]).optional(),
+  stakeMode: z.enum(["FIXED", "RISK_PCT", "MTG_CAPITAL"]).optional(),
   stakeUsd: z.number().min(0.35).max(10000).optional(),
   riskPct: z.number().min(0.2).max(25).optional(),
   minConfidence: z.number().min(50).max(98).optional(),
@@ -55,9 +55,10 @@ const ConfigUpdateSchema = z.object({
 
   martingaleEnabled: z.boolean().optional(),
   martingaleMultiplier: z.number().min(1.1).max(5).optional(),
-  martingaleMaxSteps: z.number().int().min(1).max(5).optional(),
+  martingaleMaxSteps: z.number().int().min(1).max(8).optional(),
   martingaleScope: z.enum(["GLOBAL", "PER_SYMBOL"]).optional(),
   martingaleMinConfidence: z.number().min(50).max(98).optional(),
+  martingaleCapitalMinPayoutPct: z.number().min(50).max(95).optional(),
   maxSingleStakeUsd: z.number().min(0.35).max(50000).optional(),
 
   dailyStopLossType: z.enum(["USD", "PCT"]).optional(),
