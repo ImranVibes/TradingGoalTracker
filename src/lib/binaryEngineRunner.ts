@@ -491,10 +491,9 @@ export async function getBinaryBotConfig(): Promise<BinaryBotConfig> {
     derivAppId: (saved?.derivAppId || DEFAULT_DERIV_APP_ID).trim() || DEFAULT_DERIV_APP_ID,
     derivDemoToken: saved?.derivDemoToken || "",
     derivRealToken: saved?.derivRealToken || "",
-    symbolConfigs:
-      Array.isArray(saved?.symbolConfigs) && saved!.symbolConfigs.length > 0
-        ? saved!.symbolConfigs.slice(0, 150)
-        : defaults.symbolConfigs,
+    symbolConfigs: Array.isArray(saved?.symbolConfigs)
+      ? saved!.symbolConfigs.slice(0, 150)
+      : defaults.symbolConfigs,
     disabledStrategies: Array.isArray(saved?.disabledStrategies) ? saved!.disabledStrategies : [],
     calibrationMinWinRate: Math.min(Math.max(Number(saved?.calibrationMinWinRate ?? 60) || 60, 45), 85),
     minPayoutPct: Math.min(Math.max(Number(saved?.minPayoutPct ?? 80) || 80, 50), 95),
