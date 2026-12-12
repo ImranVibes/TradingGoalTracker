@@ -56,6 +56,7 @@ import { BinaryNewsPanel } from "@/components/binary/BinaryNewsPanel";
 import { BinaryTradeCalendar } from "@/components/binary/BinaryTradeCalendar";
 import { BinaryAccountMenu } from "@/components/binary/BinaryAccountMenu";
 import { NumericInput } from "@/components/binary/NumericInput";
+import { PocketOptionAutoScanPanel } from "@/components/binary/PocketOptionAutoScanPanel";
 import type { DerivCandle, DerivMarketSymbol } from "@/lib/derivClient";
 import {
   ALL_TIMEFRAMES,
@@ -310,7 +311,7 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
 
   // Tabs & modals
   const [activeTab, setActiveTab] = useState<
-    "radar" | "matrix" | "analytics" | "news" | "calendar" | "backtest" | "settings" | "history"
+    "radar" | "autoscan" | "matrix" | "analytics" | "news" | "calendar" | "backtest" | "settings" | "history"
   >("radar");
   const [settingsSubTab, setSettingsSubTab] = useState<"accounts" | "risk" | "notifications">("accounts");
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -1160,6 +1161,7 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
           {(
             [
               { id: "radar", label: "Radar & Desk", icon: Radar },
+              { id: "autoscan", label: "Auto Scan (1m–10m)", icon: Sparkles },
               { id: "matrix", label: "Market Matrix", icon: Cpu },
               { id: "analytics", label: "Strategy Analytics", icon: TrendingUp },
               { id: "news", label: "News Guard", icon: Newspaper },
@@ -1762,6 +1764,18 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
               </div>
             </div>
           </div>
+        )}
+
+        {/* TAB: AUTO SCAN (PAYOUT FILTER + 1m-10m + AUTO-SELECT) */}
+        {activeTab === "autoscan" && (
+          <PocketOptionAutoScanPanel
+            stakeUsd={botConfig?.stakeUsd || stakeUsd}
+            minConfidence={botConfig?.minConfidence || 68}
+            onApplied={async () => {
+              await fetchEngineStatus(false);
+            }}
+            onToast={showToast}
+          />
         )}
 
         {/* TAB 2: MARKET MATRIX */}

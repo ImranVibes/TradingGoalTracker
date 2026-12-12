@@ -32,11 +32,10 @@ interface BinaryLiveChartProps {
 }
 
 function tfToSec(tf?: string): number {
-  if (tf === "2m") return 120;
-  if (tf === "3m") return 180;
-  if (tf === "5m") return 300;
-  if (tf === "15m") return 900;
+  if (!tf) return 60;
   if (tf === "1h") return 3600;
+  const m = /^(\d+)m$/.exec(tf);
+  if (m) return Math.max(60, parseInt(m[1], 10) * 60);
   return 60;
 }
 

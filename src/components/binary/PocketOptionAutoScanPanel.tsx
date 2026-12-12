@@ -1,0 +1,633 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Filter,
+  Loader2,
+  Play,
+  Radar,
+  RefreshCw,
+  Sparkles,
+  TrendingUp,
+} from "lucide-react";
+import type { BinaryStrategyId, BinaryTimeframe } from "@/lib/binaryStrategy";
+import type { PoAutoScanCell, PoAutoScanReport } from "@/lib/pocketOptionAutoScan";
+import type { PoPayoutItem } from "@/lib/binaryPocketOption";
+import { NumericInput } from "./NumericInput";
+
+const SCAN_TIMEFRAMES: BinaryTimeframe[] = [
+  "1m",
+  "2m",
+  "3m",
+  "4m",
+  "5m",
+  "6m",
+  "7m",
+  "8m",
+  "9m",
+  "10m",
+  "15m",
+];
+
+const LOOKBACK_OPTIONS = [
+  { label: "1 Week", days: 7 },
+  { label: "1 Month", days: 30 },
+  { label: "2 Months", days: 60 },
+  { label: "3 Months", days: 90 },
+  { label: "6 Months", days: 180 },
+  { label: "1 Year", days: 365 },
+];
+
+interface PocketOptionAutoScanPanelProps {
+  stakeUsd: number;
+  minConfidence: number;
+  onApplied: () => Promise<void>;
+  onToast: (type: "ok" | "err", msg: string) => void;
+}
+
+export function PocketOptionAutoScanPanel({
+  stakeUsd,
+  minConfidence,
+  onApplied,
+  onToast,
+}: PocketOptionAutoScanPanelProps) {
+  const [minPayoutPct, setMinPayoutPct] = useState(80);
+  const [includeOtc, setIncludeOtc] = useState(false);
+  const [selectedTfs, setSelectedTfs] = useState<BinaryTimeframe[]>([
+    "1m",
+    "2m",
+    "3m",
+    "4m",
+    "5m",
+    "6m",
+    "7m",
+    "8m",
+    "9m",
+    "10m",
+  ]);
+  const [lookbackDays, setLookbackDays] = useState(30);
+  const [minWinRatePct, setMinWinRatePct] = useState(55);
+  const [minTrades, setMinTrades] = useState(5);
+
+  const [payoutsLoading, setPayoutsLoading] = useState(false);
+  const [livePayouts, setLivePayouts] = useState<PoPayoutItem[]>([]);
+  const [isWeekend, setIsWeekend] = useState(false);
+
+  const [scanning, setScanning] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [report, setReport] = useState<PoAutoScanReport | null>(null);
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
+  const [filterPair, setFilterPair] = useState("ALL");
+  const [onlyProfitable, setOnlyProfitable] = useState(true);
+
+  const cellKey = (c: PoAutoScanCell) => `${c.symbol}:${c.timeframe}:${c.strategyId}`;
+
+  const fetchPayouts = useCallback(async () => {
+    setPayoutsLoading(true);
+    try {
+      const res = await fetch(
+        `/api/pocket-option/payouts?desk=pocket_option&minPayout=${minPayoutPct}&includeOtc=${includeOtc ? "1" : "0"}`,
+        { cache: "no-store" }
+      );
+      const data = await res.json();
+      if (data?.success) {
+        setLivePayouts(Array.isArray(data.payouts) ? data.payouts : []);
+        setIsWeekend(Boolean(data.isWeekend));
+      }
+    } catch {
+      onToast("err", "Failed to fetch live Pocket Option payouts");
+    } finally {
+      setPayoutsLoading(false);
+    }
+  }, [includeOtc, minPayoutPct, onToast]);
+
+  const loadLastReport = useCallback(async () => {
+    try {
+      const res = await fetch("/api/pocket-option/auto-scan?desk=pocket_option", { cache: "no-store" });
+      const data = await res.json();
+      if (data?.success && data.report) {
+        const rep = data.report as PoAutoScanReport;
+        setReport(rep);
+        setSelectedKeys(new Set(rep.cells.filter((c) => c.profitable).map(cellKey)));
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchPayouts();
+    void loadLastReport();
+  }, [fetchPayouts, loadLastReport]);
+
+  const handleRunScan = async () => {
+    if (selectedTfs.length === 0) {
+      onToast("err", "Select at least one timeframe.");
+      return;
+    }
+    setScanning(true);
+    try {
+      const res = await fetch("/api/pocket-option/auto-scan?desk=pocket_option", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "scan",
+          minPayoutPct,
+          includeOtc,
+          timeframes: selectedTfs,
+          lookbackDays,
+          stakeUsd: Math.max(1, stakeUsd),
+          minConfidence,
+          minWinRatePct,
+          minTrades,
+          maxPairs: 12,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data?.error || "Auto-Scan failed");
+      }
+      const rep = data.report as PoAutoScanReport;
+      setReport(rep);
+      setSelectedKeys(new Set(rep.cells.filter((c) => c.profitable).map(cellKey)));
+      if (rep.weekendBlocked) {
+        onToast("err", "Forex market is closed on Saturday/Sunday (OTC is OFF).");
+      } else {
+        onToast(
+          "ok",
+          `Scanned ${rep.totalPairs} pairs × ${rep.timeframes.length} TFs (${rep.totalRuns} runs, ${rep.profitableCombosCount} profitable)`
+        );
+      }
+    } catch (err: any) {
+      onToast("err", err?.message || "Auto-Scan failed");
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const handleApply = async (autoSelectAll: boolean) => {
+    if (!report) return;
+    setApplying(true);
+    try {
+      const selections = autoSelectAll
+        ? report.cells
+            .filter((c) => c.profitable)
+            .map((c) => ({
+              symbol: c.symbol,
+              timeframe: c.timeframe,
+              strategyId: c.strategyId as BinaryStrategyId,
+            }))
+        : report.cells
+            .filter((c) => selectedKeys.has(cellKey(c)))
+            .map((c) => ({
+              symbol: c.symbol,
+              timeframe: c.timeframe,
+              strategyId: c.strategyId as BinaryStrategyId,
+            }));
+
+      if (selections.length === 0) {
+        onToast("err", "No profitable combinations selected to apply.");
+        return;
+      }
+
+      const res = await fetch("/api/pocket-option/auto-scan?desk=pocket_option", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "apply",
+          includeOtc,
+          autoSelectAll,
+          selections,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data?.error || "Failed to apply Auto-Scan selection");
+      }
+      await onApplied();
+      onToast(
+        "ok",
+        `Applied ${data.appliedCombos} profitable strategy×TF rules across ${data.appliedPairs} pairs to Pocket Option AI Bot`
+      );
+    } catch (err: any) {
+      onToast("err", err?.message || "Apply failed");
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const filteredCells = useMemo(() => {
+    if (!report) return [];
+    return report.cells
+      .filter((c) => {
+        if (filterPair !== "ALL" && c.symbol !== filterPair) return false;
+        if (onlyProfitable && !c.profitable) return false;
+        return true;
+      })
+      .sort((a, b) => b.netPnlUsd - a.netPnlUsd);
+  }, [filterPair, onlyProfitable, report]);
+
+  return (
+    <div className="space-y-5">
+      {/* WEEKEND GUARD BANNER */}
+      {isWeekend && !includeOtc && (
+        <div className="p-4 rounded-2xl bg-amber-950/40 border border-amber-500/40 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-xs text-amber-200">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>
+              <b>Weekend Forex Market Closed (Sat/Sun UTC):</b> Real Forex pairs are paused. Enable OTC temporarily only if you want to scan/trade OTC markets.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setIncludeOtc(true)}
+            className="px-3 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400/40 text-amber-200 text-xs font-semibold"
+          >
+            Allow OTC Temporarily
+          </button>
+        </div>
+      )}
+
+      {/* STEP 1 & STEP 2 CONFIGURATION */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+        {/* STEP 1: PAYOUT & MARKET FILTER */}
+        <div className="xl:col-span-5 bg-[#0D111A]/95 border border-amber-500/25 rounded-2xl p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-white flex items-center gap-2">
+              <Filter className="w-4 h-4 text-amber-400" />
+              1. Broker Payout &amp; Forex Filter
+            </h3>
+            <button
+              type="button"
+              onClick={fetchPayouts}
+              disabled={payoutsLoading}
+              className="px-2.5 py-1 rounded-lg bg-[#07090E] border border-white/10 text-[11px] text-cyan-300 flex items-center gap-1"
+            >
+              <RefreshCw className={`w-3 h-3 ${payoutsLoading ? "animate-spin" : ""}`} />
+              Check Payouts
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-[11px] text-slate-400 block mb-1">Min Payout Ratio (%)</label>
+              <div className="flex flex-wrap gap-1.5 mb-2">
+                {[70, 75, 80, 85, 90].map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => setMinPayoutPct(p)}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-mono font-bold border ${
+                      minPayoutPct === p
+                        ? "bg-amber-500/20 border-amber-400/50 text-amber-300"
+                        : "bg-[#07090E] border-white/10 text-slate-400"
+                    }`}
+                  >
+                    {p}%+
+                  </button>
+                ))}
+              </div>
+              <NumericInput
+                value={minPayoutPct}
+                min={50}
+                max={98}
+                allowDecimal={false}
+                onChangeValue={(v) => setMinPayoutPct(Math.round(v))}
+                className="w-full px-3 py-1.5 rounded-lg bg-[#07090E] border border-white/10 text-xs font-mono text-white"
+              />
+            </div>
+
+            <div className="space-y-2">
+              <label className="text-[11px] text-slate-400 block">Market Scope</label>
+              <button
+                type="button"
+                onClick={() => setIncludeOtc(false)}
+                className={`w-full px-3 py-2 rounded-xl text-xs font-semibold border text-left ${
+                  !includeOtc
+                    ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                    : "bg-[#07090E] border-white/10 text-slate-400"
+                }`}
+              >
+                Real Forex Only (No OTC)
+              </button>
+              <button
+                type="button"
+                onClick={() => setIncludeOtc(true)}
+                className={`w-full px-3 py-2 rounded-xl text-xs font-semibold border text-left ${
+                  includeOtc
+                    ? "bg-purple-500/15 border-purple-500/40 text-purple-300"
+                    : "bg-[#07090E] border-white/10 text-slate-400"
+                }`}
+              >
+                Include OTC Markets
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <div className="text-[11px] text-slate-400 mb-1.5">
+              Qualifying Pairs ({livePayouts.length})
+            </div>
+            <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+              {livePayouts.length === 0 ? (
+                <span className="text-xs text-slate-500">
+                  {isWeekend && !includeOtc
+                    ? "Weekend: Real Forex pairs closed."
+                    : "Connect Pocket Option SSID to load live payout %."}
+                </span>
+              ) : (
+                livePayouts.slice(0, 24).map((p) => (
+                  <span
+                    key={p.symbol}
+                    className="px-2 py-1 rounded-lg bg-[#07090E] border border-white/10 text-[11px] font-mono text-white"
+                  >
+                    {p.symbol}{" "}
+                    <span className="text-emerald-400 font-bold">
+                      {p.livePayoutKnown && p.payoutPct > 0 ? `${p.payoutPct}%` : "Forex"}
+                    </span>
+                  </span>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* STEP 2: TIMEFRAMES & HISTORY DEPTH */}
+        <div className="xl:col-span-7 bg-[#0D111A]/95 border border-white/10 rounded-2xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-white flex items-center gap-2">
+              <Radar className="w-4 h-4 text-cyan-400" />
+              2. Timeframes (1m–10m, 15m) &amp; Backtest Depth
+            </h3>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  setSelectedTfs(["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m", "10m"])
+                }
+                className="px-2.5 py-1 rounded-lg bg-[#07090E] border border-white/10 text-[11px] text-amber-300"
+              >
+                All 1m–10m
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedTfs(["1m", "5m"])}
+                className="px-2.5 py-1 rounded-lg bg-[#07090E] border border-white/10 text-[11px] text-slate-300"
+              >
+                1m &amp; 5m
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedTfs(["15m"])}
+                className="px-2.5 py-1 rounded-lg bg-[#07090E] border border-white/10 text-[11px] text-cyan-300"
+              >
+                15m Forex
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {SCAN_TIMEFRAMES.map((tf) => {
+              const active = selectedTfs.includes(tf);
+              return (
+                <button
+                  key={tf}
+                  type="button"
+                  onClick={() =>
+                    setSelectedTfs((prev) =>
+                      active
+                        ? prev.length > 1
+                          ? prev.filter((x) => x !== tf)
+                          : prev
+                        : [...prev, tf]
+                    )
+                  }
+                  className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold border transition-all ${
+                    active
+                      ? "bg-amber-500/20 border-amber-400/50 text-amber-300"
+                      : "bg-[#07090E] border-white/10 text-slate-400 hover:text-white"
+                  }`}
+                >
+                  {tf}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="text-[11px] text-slate-400 block mb-1">History Lookback</label>
+              <select
+                value={lookbackDays}
+                onChange={(e) => setLookbackDays(Number(e.target.value))}
+                className="w-full px-3 py-2 rounded-xl bg-[#07090E] border border-white/10 text-xs text-white"
+              >
+                {LOOKBACK_OPTIONS.map((o) => (
+                  <option key={o.days} value={o.days}>
+                    {o.label} ({o.days}d)
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="text-[11px] text-slate-400 block mb-1">Min Profitable Win Rate (%)</label>
+              <NumericInput
+                value={minWinRatePct}
+                min={45}
+                max={95}
+                allowDecimal={false}
+                onChangeValue={(v) => setMinWinRatePct(Math.round(v))}
+                className="w-full px-3 py-2 rounded-xl bg-[#07090E] border border-white/10 text-xs font-mono text-white"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-slate-400 block mb-1">Min Trades Required</label>
+              <NumericInput
+                value={minTrades}
+                min={1}
+                max={500}
+                allowDecimal={false}
+                onChangeValue={(v) => setMinTrades(Math.round(v))}
+                className="w-full px-3 py-2 rounded-xl bg-[#07090E] border border-white/10 text-xs font-mono text-white"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <span className="text-[11px] text-slate-400">
+              Downloads 1m candles once per qualifying pair and resamples all {selectedTfs.length} selected timeframes locally across all 14+ strategies.
+            </span>
+            <button
+              type="button"
+              onClick={handleRunScan}
+              disabled={scanning}
+              className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold text-xs flex items-center gap-2 shadow-[0_0_25px_rgba(245,158,11,0.25)]"
+            >
+              {scanning ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
+              {scanning ? "Scanning & Backtesting..." : "Start Full Auto-Scan"}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* STEP 3: MATRIX RESULTS & AUTO-SELECT */}
+      {report && (
+        <div className="bg-[#0D111A]/95 border border-white/10 rounded-2xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <TrendingUp className="w-4 h-4 text-emerald-400" />
+                3. Auto-Scan Matrix Results
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                {report.totalPairs} pairs • {report.totalCharts} charts • {report.totalRuns} strategy tests •{" "}
+                <span className="text-emerald-400 font-bold">{report.profitableCombosCount} profitable</span>
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleApply(true)}
+                disabled={applying || report.profitableCombosCount === 0}
+                className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-bold text-xs flex items-center gap-1.5"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                Auto-Select All Profitable ({report.profitableCombosCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => handleApply(false)}
+                disabled={applying || selectedKeys.size === 0}
+                className="px-4 py-2 rounded-xl bg-cyan-500/20 border border-cyan-400/40 text-cyan-200 font-bold text-xs flex items-center gap-1.5 disabled:opacity-40"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Apply Selected ({selectedKeys.size})
+              </button>
+            </div>
+          </div>
+
+          {/* Pair Summary Strip */}
+          {report.pairsScanned.length > 0 && (
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+              {report.pairsScanned.map((ps) => (
+                <button
+                  key={ps.symbol}
+                  type="button"
+                  onClick={() => setFilterPair(filterPair === ps.symbol ? "ALL" : ps.symbol)}
+                  className={`p-2.5 rounded-xl border text-left transition-all ${
+                    filterPair === ps.symbol
+                      ? "bg-amber-500/15 border-amber-400/50"
+                      : "bg-[#07090E] border-white/10 hover:border-white/25"
+                  }`}
+                >
+                  <div className="flex items-center justify-between text-xs font-mono font-bold">
+                    <span className="text-white">{ps.symbol}</span>
+                    <span className="text-emerald-400">{ps.payoutPct}%</span>
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-1">
+                    {ps.candles1mCount} 1m bars ({ps.source})
+                  </div>
+                  <div className="text-[10px] font-mono text-amber-300 mt-0.5">
+                    {ps.profitableCombos} profitable • Best {ps.bestTimeframe || "—"} ({ps.bestWinRatePct}%)
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Filters */}
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            <select
+              value={filterPair}
+              onChange={(e) => setFilterPair(e.target.value)}
+              className="px-3 py-1.5 rounded-lg bg-[#07090E] border border-white/10 text-xs text-white font-mono"
+            >
+              <option value="ALL">All Scanned Pairs</option>
+              {report.pairsScanned.map((p) => (
+                <option key={p.symbol} value={p.symbol}>
+                  {p.symbol}
+                </option>
+              ))}
+            </select>
+            <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={onlyProfitable}
+                onChange={(e) => setOnlyProfitable(e.target.checked)}
+              />
+              Show Profitable Only
+            </label>
+          </div>
+
+          {/* Results Table */}
+          <div className="overflow-x-auto max-h-[420px] overflow-y-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="text-[11px] uppercase text-slate-400 border-b border-white/10 sticky top-0 bg-[#0D111A]">
+                <tr>
+                  <th className="py-2 pr-2 w-8">Use</th>
+                  <th className="py-2 pr-3">Pair</th>
+                  <th className="py-2 pr-3">Payout</th>
+                  <th className="py-2 pr-3">TF</th>
+                  <th className="py-2 pr-3">Strategy</th>
+                  <th className="py-2 pr-3">Trades</th>
+                  <th className="py-2 pr-3">Win Rate</th>
+                  <th className="py-2 pr-3">Net P&amp;L</th>
+                  <th className="py-2">Grade</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/5 font-mono">
+                {filteredCells.length === 0 ? (
+                  <tr>
+                    <td colSpan={9} className="py-8 text-center text-slate-500">
+                      No matching combinations. Uncheck &quot;Show Profitable Only&quot; or adjust thresholds.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredCells.slice(0, 150).map((c) => {
+                    const key = cellKey(c);
+                    const checked = selectedKeys.has(key);
+                    return (
+                      <tr key={key} className={`hover:bg-white/[0.02] ${checked ? "bg-emerald-500/[0.04]" : ""}`}>
+                        <td className="py-2 pr-2">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              setSelectedKeys((prev) => {
+                                const next = new Set(prev);
+                                if (e.target.checked) next.add(key);
+                                else next.delete(key);
+                                return next;
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="py-2 pr-3 text-white font-bold">{c.symbol}</td>
+                        <td className="py-2 pr-3 text-slate-300">{c.payoutPct}%</td>
+                        <td className="py-2 pr-3 text-amber-300 font-bold">{c.timeframe}</td>
+                        <td className="py-2 pr-3 text-slate-200">{c.strategyName}</td>
+                        <td className="py-2 pr-3 text-slate-300">
+                          {c.trades} ({c.wins}W/{c.losses}L)
+                        </td>
+                        <td className={`py-2 pr-3 font-bold ${c.winRatePct >= 55 ? "text-emerald-400" : "text-rose-400"}`}>
+                          {c.winRatePct}%
+                        </td>
+                        <td className={`py-2 pr-3 font-bold ${c.netPnlUsd >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                          {c.netPnlUsd >= 0 ? "+" : ""}${c.netPnlUsd.toFixed(2)}
+                        </td>
+                        <td className="py-2 font-bold text-cyan-300">{c.grade}</td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

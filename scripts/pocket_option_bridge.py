@@ -184,7 +184,41 @@ class BridgeState:
         self.uid: int = 0
         self.orders: List[Dict[str, Any]] = []
         self.logs: List[Dict[str, Any]] = []
+        self.payouts: Dict[str, Dict[str, Any]] = {}
         self._lock = asyncio.Lock()
+
+    def _on_payout_update(self, info: Dict[str, Any]) -> None:
+        try:
+            sym = str(info.get("symbol") or "").strip()
+            if not sym:
+                return
+            payout = float(info.get("payout") or 0)
+            asset_type = str(info.get("type") or "").lower()
+            is_otc = "_otc" in sym.lower()
+            if sym.startswith("#"):
+                cat = "STOCK"
+            elif is_otc:
+                cat = "OTC"
+            elif asset_type in ("cryptocurrency", "crypto") or any(k in sym for k in ("BTC", "ETH", "DASH", "BCH", "DOT", "LNK")):
+                cat = "CRYPTO"
+            elif asset_type in ("commodity", "commodities") or any(k in sym for k in ("XAU", "XAG", "Brent", "Crude", "XNG", "XPT", "XPD")):
+                cat = "COMMODITY"
+            elif asset_type in ("currency", "forex"):
+                cat = "FOREX"
+            else:
+                cat = asset_type.upper() or "FOREX"
+            self.payouts[sym] = {
+                "symbol": sym,
+                "name": str(info.get("name") or sym),
+                "type": asset_type,
+                "category": cat,
+                "isOtc": is_otc,
+                "payoutPct": payout,
+                "isOpen": payout > 0,
+                "updatedAt": time.time(),
+            }
+        except Exception:
+            pass
 
     def add_log(self, level: str, message: str) -> None:
         entry = {
@@ -247,6 +281,10 @@ class BridgeState:
                     auto_reconnect=True,
                     enable_logging=True,
                 )
+                try:
+                    client.add_event_callback("payout_update", self._on_payout_update)
+                except Exception:
+                    pass
                 ok = await asyncio.wait_for(client.connect(), timeout=16.0)
                 if not ok:
                     detail = region_errors[-1] if region_errors else "All Pocket Option regions rejected the connection"
@@ -535,6 +573,103 @@ async def handle_orders(_request: web.Request) -> web.Response:
     return web.json_response({"orders": STATE.orders[:100]})
 
 
+async def handle_payouts(_request: web.Request) -> web.Response:
+    now_utc = datetime.now(timezone.utc)
+    # Forex market is closed Sat/Sun (and Friday >= 21:00 UTC until Sunday < 21:00 UTC)
+    wd = now_utc.weekday()  # Mon=0 .. Sun=6
+    is_weekend = wd == 5 or (wd == 4 and now_utc.hour >= 21) or (wd == 6 and now_utc.hour < 21)
+    items = list(STATE.payouts.values())
+    if not items:
+        for sym, aid in ASSETS.items():
+            is_otc = "_otc" in sym.lower()
+            if sym.startswith("#"):
+                cat = "STOCK"
+            elif is_otc:
+                cat = "OTC"
+            elif any(k in sym for k in ("BTC", "ETH", "DASH", "BCH", "DOT", "LNK")):
+                cat = "CRYPTO"
+            elif any(k in sym for k in ("XAU", "XAG", "Brent", "Crude", "XNG", "XPT", "XPD")):
+                cat = "COMMODITY"
+            elif any(k in sym for k in ("SP500", "NAS", "DJI", "JPN", "EUR", "GBP", "AUS", "CAC", "AEX", "SMI", "H33")) and len(sym) <= 6 and not sym.endswith("USD") and not sym.endswith("JPY"):
+                cat = "INDEX"
+            else:
+                cat = "FOREX"
+            items.append({
+                "symbol": sym,
+                "id": aid,
+                "name": sym,
+                "category": cat,
+                "isOtc": is_otc,
+                "payoutPct": 0.0,
+                "isOpen": False if (cat == "FOREX" and not is_otc and is_weekend) else True,
+                "livePayoutKnown": False,
+            })
+    else:
+        for it in items:
+            it["livePayoutKnown"] = True
+            if it.get("category") == "FOREX" and not it.get("isOtc") and is_weekend:
+                it["isOpen"] = False
+    return web.json_response({
+        "connected": bool(STATE.client and STATE.connected),
+        "isWeekend": is_weekend,
+        "payouts": items,
+    })
+
+
+async def handle_history(request: web.Request) -> web.Response:
+    if not STATE.client or not STATE.connected:
+        return web.json_response({"error": "Not connected to Pocket Option", "candles": []}, status=400)
+
+    asset = request.query.get("asset", "EURUSD")
+    lookback_days = min(365, max(1, int(request.query.get("lookbackDays", "30"))))
+    max_pages = min(120, max(1, int(request.query.get("maxPages", "45"))))
+
+    target_start = time.time() - (lookback_days * 86400)
+    cursor_dt: Optional[datetime] = None
+    seen: Dict[int, Dict[str, Any]] = {}
+
+    for _ in range(max_pages):
+        try:
+            batch = await asyncio.wait_for(
+                STATE.client.get_candles(asset, 60, 300, end_time=cursor_dt),
+                timeout=12.0,
+            )
+        except Exception:
+            break
+        if not batch:
+            break
+
+        oldest_ts: Optional[int] = None
+        added = 0
+        for c in batch:
+            ts = int(c.timestamp.timestamp()) if hasattr(c.timestamp, "timestamp") else int(c.timestamp)
+            if oldest_ts is None or ts < oldest_ts:
+                oldest_ts = ts
+            if ts not in seen:
+                seen[ts] = {
+                    "time": ts,
+                    "open": float(c.open),
+                    "high": float(c.high),
+                    "low": float(c.low),
+                    "close": float(c.close),
+                    "volume": float(getattr(c, "volume", 0) or 0),
+                }
+                added += 1
+
+        if oldest_ts is None or oldest_ts <= target_start or added == 0:
+            break
+        cursor_dt = datetime.fromtimestamp(oldest_ts - 60, tz=timezone.utc)
+        await asyncio.sleep(0.12)
+
+    sorted_candles = [seen[k] for k in sorted(seen.keys()) if k >= target_start]
+    return web.json_response({
+        "asset": asset,
+        "lookbackDays": lookback_days,
+        "count": len(sorted_candles),
+        "candles": sorted_candles,
+    })
+
+
 def create_app() -> web.Application:
     app = web.Application()
     app.router.add_get("/health", handle_health)
@@ -545,6 +680,8 @@ def create_app() -> web.Application:
     app.router.add_get("/candles", handle_candles)
     app.router.add_post("/trade", handle_trade)
     app.router.add_get("/orders", handle_orders)
+    app.router.add_get("/payouts", handle_payouts)
+    app.router.add_get("/history", handle_history)
     return app
 
 

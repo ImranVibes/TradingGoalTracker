@@ -16,7 +16,19 @@ export type BinaryStrategyId =
   | "EMA_RIBBON_SNIPER"
   | "DOUBLE_WICK_REVERSAL";
 
-export type BinaryTimeframe = "1m" | "2m" | "3m" | "5m" | "15m" | "1h";
+export type BinaryTimeframe =
+  | "1m"
+  | "2m"
+  | "3m"
+  | "4m"
+  | "5m"
+  | "6m"
+  | "7m"
+  | "8m"
+  | "9m"
+  | "10m"
+  | "15m"
+  | "1h";
 export type BinaryDirection = "CALL" | "PUT" | "NEUTRAL";
 export type MarketRegime = "TRENDING_UP" | "TRENDING_DOWN" | "RANGING" | "SQUEEZE";
 export type BinaryExecutionMode = "OR_MODE" | "CONFLUENCE_MODE";
@@ -30,7 +42,13 @@ export const ALL_TIMEFRAMES: Array<{
   { id: "1m", label: "1m", granularitySec: 60, minutes: 1 },
   { id: "2m", label: "2m", granularitySec: 120, minutes: 2 },
   { id: "3m", label: "3m", granularitySec: 180, minutes: 3 },
+  { id: "4m", label: "4m", granularitySec: 240, minutes: 4 },
   { id: "5m", label: "5m", granularitySec: 300, minutes: 5 },
+  { id: "6m", label: "6m", granularitySec: 360, minutes: 6 },
+  { id: "7m", label: "7m", granularitySec: 420, minutes: 7 },
+  { id: "8m", label: "8m", granularitySec: 480, minutes: 8 },
+  { id: "9m", label: "9m", granularitySec: 540, minutes: 9 },
+  { id: "10m", label: "10m", granularitySec: 600, minutes: 10 },
   { id: "15m", label: "15m", granularitySec: 900, minutes: 15 },
   { id: "1h", label: "1h", granularitySec: 3600, minutes: 60 },
 ];

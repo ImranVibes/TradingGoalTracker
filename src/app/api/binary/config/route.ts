@@ -15,10 +15,14 @@ import { withBinaryTenant } from "@/lib/binaryAuth";
 
 export const dynamic = "force-dynamic";
 
+const TimeframeEnum = z.enum([
+  "1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m", "10m", "15m", "1h",
+]);
+
 const SymbolConfigSchema = z.object({
   symbol: z.string().min(2).max(32),
   label: z.string().optional(),
-  timeframes: z.array(z.enum(["1m", "2m", "3m", "5m", "15m", "1h"])),
+  timeframes: z.array(TimeframeEnum),
   expiryCandlesOverride: z.number().int().min(0).max(15).optional(),
   enabledStrategies: z.array(z.string()),
   strategiesByTimeframe: z.record(z.string(), z.array(z.string())).optional(),
@@ -37,7 +41,7 @@ const ConfigUpdateSchema = z.object({
   autoTradeEnabled: z.boolean().optional(),
   executionMode: z.enum(["OR_MODE", "CONFLUENCE_MODE"]).optional(),
   activeSymbol: z.string().min(2).max(32).optional(),
-  activeTimeframe: z.enum(["1m", "2m", "3m", "5m", "15m", "1h"]).optional(),
+  activeTimeframe: TimeframeEnum.optional(),
   symbolConfigs: z.array(SymbolConfigSchema).max(150).optional(),
   disabledStrategies: z.array(z.string()).optional(),
 
@@ -72,7 +76,7 @@ const ConfigUpdateSchema = z.object({
 
   calibrationMinWinRate: z.number().min(45).max(85).optional(),
   minPayoutPct: z.number().min(50).max(95).optional(),
-  allowedTimeframes: z.array(z.enum(["1m", "2m", "3m", "5m", "15m", "1h"])).min(1).optional(),
+  allowedTimeframes: z.array(TimeframeEnum).min(1).optional(),
   tradeMarketScope: z.enum(["ALL", "FOREX", "OTC", "CRYPTO", "COMMODITIES"]).optional(),
   autoSessionScope: z.boolean().optional(),
   tradingSessions: z.array(z.enum(["ASIA", "LONDON", "NEW_YORK"])).min(1).max(3).optional(),

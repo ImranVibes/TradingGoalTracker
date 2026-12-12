@@ -1,0 +1,351 @@
+import { fetchDerivCandles, type DerivCandle } from "./derivClient";
+import {
+  fetchPocketOption1mHistory,
+  getPocketOptionPayouts,
+  type PoPayoutItem,
+} from "./binaryPocketOption";
+import { runBinaryBacktest } from "./binaryBacktester";
+import {
+  ALL_BINARY_STRATEGIES,
+  gradeStrategy,
+  timeframeToMinutes,
+  type BinaryStrategyId,
+  type BinaryTimeframe,
+  type StrategyGrade,
+} from "./binaryStrategy";
+import { getBinaryBotConfig, saveBinaryBotConfig, type SymbolBinaryConfig } from "./binaryEngineRunner";
+import { getSettingValue, setSettingValue } from "./db";
+import { tenantKey } from "./tenant";
+
+export interface PoAutoScanCell {
+  symbol: string;
+  payoutPct: number;
+  timeframe: BinaryTimeframe;
+  strategyId: BinaryStrategyId;
+  strategyName: string;
+  trades: number;
+  wins: number;
+  losses: number;
+  winRatePct: number;
+  netPnlUsd: number;
+  expectancyUsd: number;
+  maxDrawdownUsd: number;
+  grade: StrategyGrade;
+  profitable: boolean;
+}
+
+export interface PoAutoScanPairSummary {
+  symbol: string;
+  payoutPct: number;
+  candles1mCount: number;
+  source: "PO" | "DERIV_FOREX" | "PO+DERIV";
+  bestTimeframe: BinaryTimeframe | null;
+  bestStrategyId: BinaryStrategyId | null;
+  bestWinRatePct: number;
+  bestNetPnlUsd: number;
+  profitableCombos: number;
+  totalCombos: number;
+}
+
+export interface PoAutoScanReport {
+  scannedAt: number;
+  isWeekend: boolean;
+  weekendBlocked: boolean;
+  minPayoutPct: number;
+  includeOtc: boolean;
+  lookbackDays: number;
+  timeframes: BinaryTimeframe[];
+  minWinRatePct: number;
+  minTrades: number;
+  totalPairs: number;
+  totalCharts: number;
+  totalRuns: number;
+  profitableCombosCount: number;
+  pairsScanned: PoAutoScanPairSummary[];
+  cells: PoAutoScanCell[];
+}
+
+export function isForexWeekendUtc(now = new Date()): boolean {
+  const wd = now.getUTCDay(); // 0 = Sun, 5 = Fri, 6 = Sat
+  const hr = now.getUTCHours();
+  return wd === 6 || (wd === 5 && hr >= 21) || (wd === 0 && hr < 21);
+}
+
+/** Deterministically resample 1m candles into any N-minute timeframe (2m..15m). */
+export function resampleCandlesFrom1m(candles1m: DerivCandle[], targetMinutes: number): DerivCandle[] {
+  if (targetMinutes <= 1) return candles1m;
+  const bucketSec = targetMinutes * 60;
+  const sorted = [...candles1m].sort((a, b) => a.time - b.time);
+  const out: DerivCandle[] = [];
+  let currentBucket = -1;
+  let bar: DerivCandle | null = null;
+
+  for (const c of sorted) {
+    const b = Math.floor(c.time / bucketSec) * bucketSec;
+    if (b !== currentBucket) {
+      if (bar) out.push(bar);
+      currentBucket = b;
+      bar = {
+        time: b,
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+      };
+    } else if (bar) {
+      if (c.high > bar.high) bar.high = c.high;
+      if (c.low < bar.low) bar.low = c.low;
+      bar.close = c.close;
+    }
+  }
+  if (bar) out.push(bar);
+  return out;
+}
+
+function toDerivForexSymbol(poSymbol: string): string | null {
+  const clean = poSymbol.replace(/_otc$/i, "").toUpperCase();
+  if (/^[A-Z]{6}$/.test(clean)) return `frx${clean}`;
+  return null;
+}
+
+export async function runPocketOptionAutoScan(params: {
+  minPayoutPct: number;
+  includeOtc: boolean;
+  timeframes: BinaryTimeframe[];
+  lookbackDays: number;
+  stakeUsd: number;
+  minConfidence: number;
+  minWinRatePct: number;
+  minTrades: number;
+  maxPairs?: number;
+}): Promise<PoAutoScanReport> {
+  const poData = await getPocketOptionPayouts();
+  const weekend = poData.isWeekend || isForexWeekendUtc();
+
+  if (weekend && !params.includeOtc) {
+    const empty: PoAutoScanReport = {
+      scannedAt: Date.now(),
+      isWeekend: true,
+      weekendBlocked: true,
+      minPayoutPct: params.minPayoutPct,
+      includeOtc: false,
+      lookbackDays: params.lookbackDays,
+      timeframes: params.timeframes,
+      minWinRatePct: params.minWinRatePct,
+      minTrades: params.minTrades,
+      totalPairs: 0,
+      totalCharts: 0,
+      totalRuns: 0,
+      profitableCombosCount: 0,
+      pairsScanned: [],
+      cells: [],
+    };
+    await setSettingValue(tenantKey("po_auto_scan_report"), empty);
+    return empty;
+  }
+
+  // Filter qualifying Forex pairs (excluding OTC unless explicitly enabled)
+  const qualifying: PoPayoutItem[] = poData.payouts
+    .filter((p) => {
+      if (!params.includeOtc && p.isOtc) return false;
+      if (p.category !== "FOREX" && !(params.includeOtc && p.category === "OTC")) return false;
+      if (!p.isOpen) return false;
+      if (p.livePayoutKnown && p.payoutPct < params.minPayoutPct) return false;
+      return true;
+    })
+    .sort((a, b) => b.payoutPct - a.payoutPct)
+    .slice(0, params.maxPairs ?? 15);
+
+  const botConfig = await getBinaryBotConfig();
+  const allStratIds = ALL_BINARY_STRATEGIES.map((s) => s.id);
+  const cells: PoAutoScanCell[] = [];
+  const pairsScanned: PoAutoScanPairSummary[] = [];
+
+  for (const item of qualifying) {
+    const effectivePayout = item.payoutPct > 0 ? item.payoutPct : params.minPayoutPct;
+    let candles1m = await fetchPocketOption1mHistory(item.symbol, params.lookbackDays, 40).catch(() => []);
+    let source: PoAutoScanPairSummary["source"] = "PO";
+
+    // For real Forex pairs, supplement deeper history if PO socket returned fewer than 600 bars
+    if (!item.isOtc && candles1m.length < 600) {
+      const derivSym = toDerivForexSymbol(item.symbol);
+      if (derivSym) {
+        const derivCandles = await fetchDerivCandles(botConfig.derivAppId, derivSym, 60, 5000).catch(() => []);
+        if (derivCandles.length > candles1m.length) {
+          candles1m = derivCandles;
+          source = candles1m.length > 0 ? "DERIV_FOREX" : "PO";
+        }
+      }
+    }
+
+    if (candles1m.length < 60) {
+      pairsScanned.push({
+        symbol: item.symbol,
+        payoutPct: effectivePayout,
+        candles1mCount: candles1m.length,
+        source,
+        bestTimeframe: null,
+        bestStrategyId: null,
+        bestWinRatePct: 0,
+        bestNetPnlUsd: 0,
+        profitableCombos: 0,
+        totalCombos: 0,
+      });
+      continue;
+    }
+
+    let pairBestTf: BinaryTimeframe | null = null;
+    let pairBestStrat: BinaryStrategyId | null = null;
+    let pairBestWr = 0;
+    let pairBestPnl = -Infinity;
+    let pairProfitable = 0;
+    let pairTotal = 0;
+
+    for (const tf of params.timeframes) {
+      const mins = timeframeToMinutes(tf);
+      const tfCandles = resampleCandlesFrom1m(candles1m, mins);
+      if (tfCandles.length < 45) continue;
+
+      const bt = runBinaryBacktest({
+        candles: tfCandles,
+        symbol: item.symbol,
+        timeframe: tf,
+        expiryCandles: 1,
+        payoutPct: effectivePayout,
+        startingBalance: 1000,
+        stakeMode: "FIXED",
+        fixedStakeUsd: params.stakeUsd,
+        riskPct: 2,
+        martingaleEnabled: false,
+        martingaleMultiplier: 2.1,
+        martingaleMaxSteps: 3,
+        maxSingleStakeUsd: 25,
+        executionMode: "OR_MODE",
+        minConfidence: params.minConfidence,
+        enabledStrategies: allStratIds,
+      });
+
+      for (const st of bt.strategyStats) {
+        if (st.trades === 0) continue;
+        const profitable =
+          st.trades >= params.minTrades &&
+          st.netPnlUsd > 0 &&
+          st.winRatePct >= params.minWinRatePct;
+
+        const stratMeta = ALL_BINARY_STRATEGIES.find((s) => s.id === st.strategyId);
+        cells.push({
+          symbol: item.symbol,
+          payoutPct: effectivePayout,
+          timeframe: tf,
+          strategyId: st.strategyId,
+          strategyName: stratMeta?.name || st.strategyId,
+          trades: st.trades,
+          wins: st.wins,
+          losses: st.losses,
+          winRatePct: Number(st.winRatePct.toFixed(1)),
+          netPnlUsd: Number(st.netPnlUsd.toFixed(2)),
+          expectancyUsd: Number((st.netPnlUsd / st.trades).toFixed(3)),
+          maxDrawdownUsd: Number(bt.maxDrawdownPct.toFixed(2)),
+          grade: gradeStrategy(st.winRatePct, st.trades),
+          profitable,
+        });
+
+        pairTotal += 1;
+        if (profitable) pairProfitable += 1;
+        if (st.netPnlUsd > pairBestPnl) {
+          pairBestPnl = st.netPnlUsd;
+          pairBestTf = tf;
+          pairBestStrat = st.strategyId;
+          pairBestWr = st.winRatePct;
+        }
+      }
+    }
+
+    pairsScanned.push({
+      symbol: item.symbol,
+      payoutPct: effectivePayout,
+      candles1mCount: candles1m.length,
+      source,
+      bestTimeframe: pairBestTf,
+      bestStrategyId: pairBestStrat,
+      bestWinRatePct: Number(pairBestWr.toFixed(1)),
+      bestNetPnlUsd: Number((pairBestPnl === -Infinity ? 0 : pairBestPnl).toFixed(2)),
+      profitableCombos: pairProfitable,
+      totalCombos: pairTotal,
+    });
+  }
+
+  const report: PoAutoScanReport = {
+    scannedAt: Date.now(),
+    isWeekend: weekend,
+    weekendBlocked: false,
+    minPayoutPct: params.minPayoutPct,
+    includeOtc: params.includeOtc,
+    lookbackDays: params.lookbackDays,
+    timeframes: params.timeframes,
+    minWinRatePct: params.minWinRatePct,
+    minTrades: params.minTrades,
+    totalPairs: pairsScanned.length,
+    totalCharts: pairsScanned.filter((p) => p.candles1mCount >= 60).length * params.timeframes.length,
+    totalRuns: cells.length,
+    profitableCombosCount: cells.filter((c) => c.profitable).length,
+    pairsScanned,
+    cells,
+  };
+
+  await setSettingValue(tenantKey("po_auto_scan_report"), report);
+  return report;
+}
+
+export async function getLastPoAutoScanReport(): Promise<PoAutoScanReport | null> {
+  return getSettingValue<PoAutoScanReport>(tenantKey("po_auto_scan_report"));
+}
+
+export async function applyAutoScanSelections(
+  selections: Array<{ symbol: string; timeframe: BinaryTimeframe; strategyId: BinaryStrategyId }>,
+  includeOtc: boolean
+) {
+  const bySymbol = new Map<string, Map<BinaryTimeframe, Set<BinaryStrategyId>>>();
+  const allTfs = new Set<BinaryTimeframe>();
+
+  for (const s of selections) {
+    allTfs.add(s.timeframe);
+    if (!bySymbol.has(s.symbol)) bySymbol.set(s.symbol, new Map());
+    const tfMap = bySymbol.get(s.symbol)!;
+    if (!tfMap.has(s.timeframe)) tfMap.set(s.timeframe, new Set());
+    tfMap.get(s.timeframe)!.add(s.strategyId);
+  }
+
+  const symbolConfigs: SymbolBinaryConfig[] = [];
+  bySymbol.forEach((tfMap, symbol) => {
+    const timeframes = Array.from(tfMap.keys());
+    const enabledSet = new Set<BinaryStrategyId>();
+    const strategiesByTimeframe: Partial<Record<BinaryTimeframe, BinaryStrategyId[]>> = {};
+    tfMap.forEach((strats, tf) => {
+      const arr = Array.from(strats);
+      strategiesByTimeframe[tf] = arr;
+      arr.forEach((id) => enabledSet.add(id));
+    });
+    symbolConfigs.push({
+      symbol,
+      label: symbol.endsWith("_otc") ? `${symbol.replace(/_otc$/i, "")} (OTC)` : symbol,
+      timeframes,
+      enabledStrategies: Array.from(enabledSet),
+      strategiesByTimeframe,
+    });
+  });
+
+  if (symbolConfigs.length === 0) {
+    throw new Error("No profitable (pair, timeframe, strategy) combinations selected.");
+  }
+
+  const first = symbolConfigs[0];
+  return saveBinaryBotConfig({
+    accountMode: "POCKET_OPTION",
+    symbolConfigs,
+    activeSymbol: first.symbol,
+    activeTimeframe: first.timeframes[0] || "1m",
+    allowedTimeframes: Array.from(allTfs),
+    tradeMarketScope: includeOtc ? "ALL" : "FOREX",
+  });
+}

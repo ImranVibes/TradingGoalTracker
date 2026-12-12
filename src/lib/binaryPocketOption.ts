@@ -91,6 +91,47 @@ export async function getPocketOptionOrders(): Promise<PoBridgeOrder[]> {
   return Array.isArray(res.data?.orders) ? res.data.orders : [];
 }
 
+export interface PoPayoutItem {
+  symbol: string;
+  name?: string;
+  category: string;
+  isOtc: boolean;
+  payoutPct: number;
+  isOpen: boolean;
+  livePayoutKnown?: boolean;
+}
+
+export async function getPocketOptionPayouts(): Promise<{
+  connected: boolean;
+  isWeekend: boolean;
+  payouts: PoPayoutItem[];
+}> {
+  const res = await callPocketOptionBridge<{
+    connected?: boolean;
+    isWeekend?: boolean;
+    payouts?: PoPayoutItem[];
+  }>("/payouts", { method: "GET" });
+  return {
+    connected: Boolean(res.data?.connected),
+    isWeekend: Boolean(res.data?.isWeekend),
+    payouts: Array.isArray(res.data?.payouts) ? res.data.payouts : [],
+  };
+}
+
+export async function fetchPocketOption1mHistory(
+  asset: string,
+  lookbackDays: number,
+  maxPages = 45
+): Promise<DerivCandle[]> {
+  const res = await callPocketOptionBridge<{ candles?: DerivCandle[]; error?: string }>(
+    `/history?asset=${encodeURIComponent(asset)}&lookbackDays=${Math.round(lookbackDays)}&maxPages=${Math.round(maxPages)}`,
+    { method: "GET", signal: AbortSignal.timeout(45000) }
+  );
+  if (!res.ok) return [];
+  const candles = Array.isArray(res.data?.candles) ? res.data.candles : [];
+  return candles.filter((c) => c && Number.isFinite(c.close) && c.close > 0);
+}
+
 export async function getPocketOptionBalance(): Promise<PoBalance | null> {
   const res = await callPocketOptionBridge<PoBalance>("/health", { method: "GET" });
   if (!res.ok) return null;
