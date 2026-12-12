@@ -39,6 +39,7 @@ function detectModeFromSsid(rawSsid: string): "DEMO" | "REAL" | "TOURNAMENT" | n
 
 export async function POST(req: NextRequest) {
   return withBinaryTenant(req, async () => {
+    try {
     let body: unknown;
     try {
       body = await req.json();
@@ -128,5 +129,11 @@ export async function POST(req: NextRequest) {
       },
       { status: bridge.ok ? 200 : bridge.status }
     );
+    } catch (err: any) {
+      return NextResponse.json(
+        { ok: false, error: err?.message || "Unexpected error connecting to Pocket Option" },
+        { status: 500 }
+      );
+    }
   });
 }

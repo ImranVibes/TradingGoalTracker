@@ -6,5 +6,7 @@ export async function register() {
     startBinaryBackgroundWorker();
     const { startBackupScheduler } = await import("./lib/backup");
     startBackupScheduler();
+    const { ensurePocketOptionBridge } = await import("./lib/pocketOptionBridge");
+    void ensurePocketOptionBridge().catch(() => {});
   }
 }

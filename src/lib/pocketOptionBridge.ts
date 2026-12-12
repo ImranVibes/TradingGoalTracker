@@ -27,8 +27,16 @@ const BRIDGE_URL = process.env.PO_BRIDGE_URL || "http://127.0.0.1:8765";
 
 function getConfigPath(): string {
   const dataDir = path.join(process.cwd(), "data");
-  if (!fs.existsSync(dataDir)) {
-    fs.mkdirSync(dataDir, { recursive: true });
+  try {
+    if (!fs.existsSync(dataDir)) {
+      fs.mkdirSync(dataDir, { recursive: true });
+    }
+  } catch {
+    // Fallback to /tmp if /app/data is read-only
+    const tmpDir = path.join("/tmp", "tgt-data");
+    if (!fs.existsSync(tmpDir)) fs.mkdirSync(tmpDir, { recursive: true });
+    const baseTenant = currentBinaryTenant().replace(/__po$/, "");
+    return path.join(tmpDir, `${tenantKey("pocket_option", baseTenant)}.json`);
   }
   const baseTenant = currentBinaryTenant().replace(/__po$/, "");
   const filename = `${tenantKey("pocket_option", baseTenant)}.json`;
@@ -60,7 +68,11 @@ export function savePocketOptionConfig(
     ...current,
     ...patch,
   };
-  fs.writeFileSync(getConfigPath(), JSON.stringify(next, null, 2), "utf-8");
+  try {
+    fs.writeFileSync(getConfigPath(), JSON.stringify(next, null, 2), "utf-8");
+  } catch (err: any) {
+    console.error("[PO Bridge] Failed to write config:", err?.message || err);
+  }
   return next;
 }
 
@@ -106,22 +118,34 @@ export async function ensurePocketOptionBridge(): Promise<boolean> {
         process.env.PO_PYTHON_PATH ||
         (process.platform === "win32" ? "python" : "python3");
       let spawnFailure: string | null = null;
+      let exitCode: number | null = null;
+      let stderrBuf = "";
       const child = spawn(pythonBin, [scriptPath], {
         cwd: process.cwd(),
         detached: true,
-        stdio: "ignore",
+        stdio: ["ignore", "ignore", "pipe"],
         windowsHide: true,
+      });
+      child.stderr?.on("data", (chunk) => {
+        stderrBuf = (stderrBuf + chunk.toString()).slice(-800);
       });
       child.on("error", (err) => {
         spawnFailure = err.message;
       });
+      child.on("exit", (code) => {
+        exitCode = code ?? 1;
+      });
       child.unref();
 
-      // Cold-starting Python + pocketoptionapi_async can take 6-10s on first boot.
-      for (let i = 0; i < 24; i++) {
-        await new Promise((r) => setTimeout(r, 500));
+      // Cold-starting Python + pocketoptionapi_async can take 4-8s on first boot.
+      for (let i = 0; i < 20; i++) {
+        await new Promise((r) => setTimeout(r, 400));
         if (spawnFailure) {
           lastSpawnError = `Failed to launch Python (${pythonBin}): ${spawnFailure}`;
+          return false;
+        }
+        if (exitCode !== null) {
+          lastSpawnError = `Python bridge exited (${exitCode}): ${stderrBuf.trim() || "no output"}`;
           return false;
         }
         if (await pingBridge()) {
@@ -129,7 +153,7 @@ export async function ensurePocketOptionBridge(): Promise<boolean> {
           return true;
         }
       }
-      lastSpawnError = `Pocket Option Python bridge (${pythonBin}) did not respond on ${BRIDGE_URL} within 12s.`;
+      lastSpawnError = `Pocket Option Python bridge (${pythonBin}) did not respond on ${BRIDGE_URL} within 8s.`;
       return false;
     } finally {
       spawnInFlight = null;
@@ -164,7 +188,7 @@ export async function callPocketOptionBridge<T = unknown>(
         "Content-Type": "application/json",
         ...(options?.headers || {}),
       },
-      signal: options?.signal ?? AbortSignal.timeout(30000),
+      signal: options?.signal ?? AbortSignal.timeout(20000),
       cache: "no-store",
     });
 
