@@ -27,7 +27,7 @@ ENV NEXT_TELEMETRY_DISABLED=1
 # (or PO_PYTHON_PATH) on first connect, so the runtime image needs Python + the library stack.
 RUN apk add --no-cache python3 py3-pip \
     && python3 -m venv /opt/po-venv \
-    && /opt/po-venv/bin/pip install --no-cache-dir pocketoptionapi_async aiohttp loguru
+    && /opt/po-venv/bin/pip install --no-cache-dir "pocketoptionapi_async" "websockets<14" aiohttp loguru
 ENV PO_PYTHON_PATH=/opt/po-venv/bin/python
 
 RUN addgroup --system --gid 1001 nodejs

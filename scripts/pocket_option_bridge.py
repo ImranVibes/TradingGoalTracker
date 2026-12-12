@@ -42,6 +42,26 @@ for _name in (
         except Exception:  # noqa: BLE001 - only the modules that exist will register
             pass
 
+# Second packaging bug: websocket_client.py calls websockets.connect(..., extra_headers=...),
+# but websockets >= 14 removed that kwarg (renamed to additional_headers). Every regular
+# connect() therefore throws TypeError instantly and the client falls back to the keep-alive
+# manager, whose socket never feeds events back to the client handlers (deaf connection:
+# no balance, no candles, no order acks). Translate the kwarg so the regular path works.
+import websockets as _websockets
+import inspect as _inspect
+
+_orig_ws_connect = _websockets.connect
+
+if "extra_headers" not in _inspect.signature(_orig_ws_connect).parameters:
+    # websockets >= 14 removed extra_headers; translate so the legacy-style call works.
+    def _compat_ws_connect(url, **kwargs):  # type: (object, **object) -> object
+        headers = kwargs.pop("extra_headers", None)
+        if headers is not None:
+            kwargs.setdefault("additional_headers", headers)
+        return _orig_ws_connect(url, **kwargs)
+
+    _websockets.connect = _compat_ws_connect
+
 from pocketoptionapi_async import AsyncPocketOptionClient
 from pocketoptionapi_async.constants import ASSETS
 from pocketoptionapi_async.models import Order, OrderDirection
@@ -203,7 +223,7 @@ class BridgeState:
                     ssid=clean_ssid,
                     account_mode=mode,
                     tournament_id=tournament_id,
-                    persistent_connection=True,
+                    persistent_connection=False,
                     auto_reconnect=True,
                     enable_logging=True,
                 )
