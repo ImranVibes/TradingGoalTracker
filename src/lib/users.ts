@@ -595,19 +595,24 @@ export async function findUserByReferralCode(code: string): Promise<AppUser | nu
 
 /** The owner of a binary workspace, whose limits every config save is clamped to. */
 export async function getRiskLimitsForTenant(tenantId: string): Promise<UserRiskLimits> {
+  const baseTenant = tenantId.replace(/__po$/, "");
   const users = await readUsers();
-  const owner = users.find((u) => u.tenantId === tenantId);
+  const owner = users.find((u) => u.tenantId === baseTenant);
   return owner ? normalizeRiskLimits(owner.limits) : { ...DEFAULT_USER_LIMITS };
 }
 
-/** Tenants that should be scanned by the background bot worker. */
+/** Tenants that should be scanned by the background bot worker (Deriv + Pocket Option workspaces). */
 export async function listActiveBotTenants(): Promise<string[]> {
   const users = await listUsers();
   const tenants = new Set<string>();
   for (const u of users) {
-    if (u.status === "ACTIVE" && u.botAccess) tenants.add(u.tenantId);
+    if (u.status === "ACTIVE" && u.botAccess) {
+      tenants.add(u.tenantId);
+      tenants.add(`${u.tenantId}__po`);
+    }
   }
   tenants.add(DEFAULT_TENANT);
+  tenants.add(`${DEFAULT_TENANT}__po`);
   return Array.from(tenants);
 }
 

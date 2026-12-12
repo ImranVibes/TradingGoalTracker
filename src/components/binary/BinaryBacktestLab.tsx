@@ -25,6 +25,7 @@ interface MultiTfBacktestItem {
 interface BinaryBacktestLabProps {
   symbols: DerivMarketSymbol[];
   defaultSymbol: string;
+  desk?: "deriv" | "pocket_option";
 }
 
 const GRADE_BADGE: Record<string, string> = {
@@ -35,7 +36,8 @@ const GRADE_BADGE: Record<string, string> = {
   F: "bg-rose-500/15 text-[#EF4444] border-rose-500/30",
 };
 
-export function BinaryBacktestLab({ symbols, defaultSymbol }: BinaryBacktestLabProps) {
+export function BinaryBacktestLab({ symbols, defaultSymbol, desk = "deriv" }: BinaryBacktestLabProps) {
+  const deskQuery = desk === "pocket_option" ? "?desk=pocket_option" : "";
   const [symbol, setSymbol] = useState(defaultSymbol || "R_100");
   const [timeframe, setTimeframe] = useState<"ALL" | BinaryTimeframe>("ALL");
   const [candleCount, setCandleCount] = useState(2000);
@@ -58,7 +60,7 @@ export function BinaryBacktestLab({ symbols, defaultSymbol }: BinaryBacktestLabP
     setError(null);
     setAppliedMsg(null);
     try {
-      const res = await fetch("/api/binary/backtest", {
+      const res = await fetch(`/api/binary/backtest${deskQuery}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -116,7 +118,9 @@ export function BinaryBacktestLab({ symbols, defaultSymbol }: BinaryBacktestLabP
     }
 
     try {
-      const cfgRes = await fetch("/api/binary/status?light=1");
+      const cfgRes = await fetch(
+        desk === "pocket_option" ? "/api/binary/status?light=1&desk=pocket_option" : "/api/binary/status?light=1"
+      );
       const cfgData = await cfgRes.json();
       if (!cfgData.success) return;
       const existing: any[] = cfgData.config.symbolConfigs || [];
@@ -131,7 +135,7 @@ export function BinaryBacktestLab({ symbols, defaultSymbol }: BinaryBacktestLabP
           : sc
       );
 
-      await fetch("/api/binary/config", {
+      await fetch(`/api/binary/config${deskQuery}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ symbolConfigs: updatedConfigs }),

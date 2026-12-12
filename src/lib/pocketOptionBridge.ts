@@ -30,7 +30,8 @@ function getConfigPath(): string {
   if (!fs.existsSync(dataDir)) {
     fs.mkdirSync(dataDir, { recursive: true });
   }
-  const filename = `${tenantKey("pocket_option", currentBinaryTenant())}.json`;
+  const baseTenant = currentBinaryTenant().replace(/__po$/, "");
+  const filename = `${tenantKey("pocket_option", baseTenant)}.json`;
   return path.join(dataDir, filename);
 }
 

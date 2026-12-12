@@ -451,10 +451,39 @@ export function maskApiToken(token: string): string {
   return `••••${t.slice(-4)}`;
 }
 
+const DEFAULT_PO_FOREX_SYMBOLS: SymbolBinaryConfig[] = [
+  "EURUSD",
+  "GBPUSD",
+  "USDJPY",
+  "EURJPY",
+  "AUDUSD",
+  "USDCAD",
+  "EURUSD_otc",
+  "GBPUSD_otc",
+  "XAUUSD",
+].map((sym) => ({
+  symbol: sym,
+  label: sym.endsWith("_otc") ? `${sym.replace(/_otc$/i, "")} (OTC)` : sym,
+  timeframes: ["1m", "5m", "15m"] as BinaryTimeframe[],
+  enabledStrategies: [...ALL_STRAT_IDS],
+}));
+
 export async function getBinaryBotConfig(): Promise<BinaryBotConfig> {
+  const isPoWorkspace = currentBinaryTenant().endsWith("__po");
   const saved = await getSettingValue<Partial<BinaryBotConfig>>(tenantKey(BINARY_CONFIG_KEY));
+  const defaults: BinaryBotConfig = isPoWorkspace
+    ? {
+        ...DEFAULT_BINARY_CONFIG,
+        accountMode: "POCKET_OPTION",
+        activeSymbol: "EURUSD",
+        activeTimeframe: "15m",
+        allowedTimeframes: ["1m", "2m", "3m", "5m", "15m"],
+        tradeMarketScope: "FOREX",
+        symbolConfigs: DEFAULT_PO_FOREX_SYMBOLS,
+      }
+    : DEFAULT_BINARY_CONFIG;
   const merged: BinaryBotConfig = {
-    ...DEFAULT_BINARY_CONFIG,
+    ...defaults,
     ...(saved || {}),
     derivAppId: (saved?.derivAppId || DEFAULT_DERIV_APP_ID).trim() || DEFAULT_DERIV_APP_ID,
     derivDemoToken: saved?.derivDemoToken || "",
@@ -462,15 +491,15 @@ export async function getBinaryBotConfig(): Promise<BinaryBotConfig> {
     symbolConfigs:
       Array.isArray(saved?.symbolConfigs) && saved!.symbolConfigs.length > 0
         ? saved!.symbolConfigs.slice(0, 150)
-        : DEFAULT_BINARY_CONFIG.symbolConfigs,
+        : defaults.symbolConfigs,
     disabledStrategies: Array.isArray(saved?.disabledStrategies) ? saved!.disabledStrategies : [],
     calibrationMinWinRate: Math.min(Math.max(Number(saved?.calibrationMinWinRate ?? 60) || 60, 45), 85),
     minPayoutPct: Math.min(Math.max(Number(saved?.minPayoutPct ?? 80) || 80, 50), 95),
     allowedTimeframes:
       Array.isArray(saved?.allowedTimeframes) && saved!.allowedTimeframes.length > 0
         ? saved!.allowedTimeframes
-        : DEFAULT_BINARY_CONFIG.allowedTimeframes,
-    tradeMarketScope: saved?.tradeMarketScope || "ALL",
+        : defaults.allowedTimeframes,
+    tradeMarketScope: saved?.tradeMarketScope || defaults.tradeMarketScope,
     autoSessionScope: Boolean(saved?.autoSessionScope),
     tradingSessions: normalizeTradingSessions(saved?.tradingSessions),
     martingaleMinConfidence: Math.min(

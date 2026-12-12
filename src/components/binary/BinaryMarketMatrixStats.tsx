@@ -9,6 +9,7 @@ import { NumericInput } from "./NumericInput";
 interface BinaryMarketMatrixStatsProps {
   symbolConfigs: SymbolBinaryConfig[];
   onApplied: () => Promise<void>;
+  desk?: "deriv" | "pocket_option";
 }
 
 const GRADE_STYLE: Record<string, string> = {
@@ -22,7 +23,9 @@ const GRADE_STYLE: Record<string, string> = {
 export function BinaryMarketMatrixStats({
   symbolConfigs,
   onApplied,
+  desk = "deriv",
 }: BinaryMarketMatrixStatsProps) {
+  const deskQuery = desk === "pocket_option" ? "?desk=pocket_option" : "";
   const [matrix, setMatrix] = useState<BinaryMarketMatrixStore | null>(null);
   const [selectedSymbol, setSelectedSymbol] = useState<string>(
     symbolConfigs[0]?.symbol || "R_100"
@@ -33,11 +36,11 @@ export function BinaryMarketMatrixStats({
 
   const loadMatrix = useCallback(async () => {
     try {
-      const res = await fetch("/api/binary/matrix");
+      const res = await fetch(`/api/binary/matrix${deskQuery}`);
       const data = await res.json();
       if (data.success) setMatrix(data.matrix);
     } catch {}
-  }, []);
+  }, [deskQuery]);
 
   useEffect(() => {
     loadMatrix();
@@ -51,7 +54,7 @@ export function BinaryMarketMatrixStats({
         : `Calibrating all ${symbolConfigs.length} active markets on 5,000 candles...`
     );
     try {
-      const res = await fetch("/api/binary/matrix", {
+      const res = await fetch(`/api/binary/matrix${deskQuery}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

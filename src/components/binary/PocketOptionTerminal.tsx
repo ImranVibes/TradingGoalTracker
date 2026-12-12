@@ -369,6 +369,7 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
     async (light = false) => {
       try {
         const qs = new URLSearchParams({
+          desk: "pocket_option",
           symbol: activeAsset,
           timeframe: activeTimeframe,
           ...(light ? { light: "1" } : {}),
@@ -416,7 +417,7 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
   const fetchSymbols = useCallback(async (refresh = false) => {
     try {
       const res = await fetch(
-        `/api/binary/symbols?provider=pocket_option${refresh ? "&refresh=1" : ""}`,
+        `/api/binary/symbols?desk=pocket_option&provider=pocket_option${refresh ? "&refresh=1" : ""}`,
         { cache: "no-store" }
       );
       const data = await res.json();
@@ -430,7 +431,7 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
 
   const fetchPresets = useCallback(async () => {
     try {
-      const res = await fetch("/api/binary/presets", { cache: "no-store" });
+      const res = await fetch("/api/binary/presets?desk=pocket_option", { cache: "no-store" });
       const data = await res.json();
       if (data?.success && Array.isArray(data.presets)) setPresets(data.presets);
     } catch {
@@ -502,7 +503,7 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
   const updateBotConfig = useCallback(
     async (patch: Record<string, unknown>, successMsg?: string) => {
       try {
-        const res = await fetch("/api/binary/config", {
+        const res = await fetch("/api/binary/config?desk=pocket_option", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(patch),
@@ -716,7 +717,7 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
   const handleScanNow = async () => {
     setScanningNow(true);
     try {
-      await fetch("/api/binary/trade", {
+      await fetch("/api/binary/trade?desk=pocket_option", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "run_cycle", symbol: activeAsset, timeframe: activeTimeframe }),
@@ -1398,7 +1399,7 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
                       <button
                         type="button"
                         onClick={async () => {
-                          await fetch("/api/binary/trade", {
+                          await fetch("/api/binary/trade?desk=pocket_option", {
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({ action: "clear_logs" }),
@@ -1682,6 +1683,7 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
         {activeTab === "matrix" && (
           botConfig ? (
             <BinaryMarketMatrixStats
+              desk="pocket_option"
               symbolConfigs={botConfig.symbolConfigs}
               onApplied={async () => {
                 await fetchEngineStatus(false);
@@ -1781,6 +1783,7 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
         {/* TAB 6: BACKTEST LAB */}
         {activeTab === "backtest" && (
           <BinaryBacktestLab
+            desk="pocket_option"
             symbols={
               symbols.length > 0
                 ? symbols
@@ -2132,7 +2135,7 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
                       <button
                         onClick={async () => {
                           if (!newPresetName.trim()) return;
-                          await fetch("/api/binary/presets", {
+                          await fetch("/api/binary/presets?desk=pocket_option", {
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({ action: "save", name: newPresetName.trim() }),
@@ -2152,7 +2155,7 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
                       <button
                         key={p.id}
                         onClick={async () => {
-                          await fetch("/api/binary/presets", {
+                          await fetch("/api/binary/presets?desk=pocket_option", {
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({ action: "apply", presetId: p.id }),
@@ -2381,7 +2384,7 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
                         onClick={async () => {
                           setDeletingTrades(true);
                           try {
-                            const res = await fetch("/api/binary/trade", {
+                            const res = await fetch("/api/binary/trade?desk=pocket_option", {
                               method: "POST",
                               headers: { "Content-Type": "application/json" },
                               body: JSON.stringify({ action: "delete_trades", tradeIds: selectedTradeIds }),
@@ -2406,7 +2409,7 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
                       onClick={async () => {
                         setDeletingTrades(true);
                         try {
-                          await fetch("/api/binary/trade", {
+                          await fetch("/api/binary/trade?desk=pocket_option", {
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({ action: "delete_trades", deleteAll: true }),
