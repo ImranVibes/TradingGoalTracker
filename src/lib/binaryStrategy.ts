@@ -1,4 +1,11 @@
 import type { DerivCandle } from "./derivClient";
+import {
+  EXTRA_BINARY_STRATEGIES,
+  EXTRA_BINARY_STRATEGY_IDS,
+  evaluateExtraBinaryStrategies,
+} from "./binaryStrategiesExtra";
+
+export type ExtraBinaryStrategyId = (typeof EXTRA_BINARY_STRATEGY_IDS)[number];
 
 export type BinaryStrategyId =
   | "LIQUIDITY_SWEEP"
@@ -14,7 +21,8 @@ export type BinaryStrategyId =
   | "ORDER_BLOCK_SWEEP"
   | "BB_EXTREME_SNAPBACK"
   | "EMA_RIBBON_SNIPER"
-  | "DOUBLE_WICK_REVERSAL";
+  | "DOUBLE_WICK_REVERSAL"
+  | ExtraBinaryStrategyId;
 
 export type BinaryTimeframe =
   | "1m"
@@ -208,6 +216,7 @@ export const ALL_BINARY_STRATEGIES: BinaryStrategyMeta[] = [
     regimeFit: "Support / Resistance",
     summary: "Two consecutive rejection wicks (>=48%) at Bollinger extreme with RSI(7) hook.",
   },
+  ...EXTRA_BINARY_STRATEGIES,
 ];
 
 // Backward-compatible alias
@@ -1140,6 +1149,37 @@ export function analyzeBinarySignal(
     }
   }
 
+  // Evaluate 26 additional 1m-5m short-expiry binary strategies (total 40 strategies)
+  const hasAnyExtra = EXTRA_BINARY_STRATEGY_IDS.some((id) => enabledSet.has(id));
+  if (hasAnyExtra) {
+    const ema12Arr = calcEMAArray(closes, 12);
+    const ema26Arr = calcEMAArray(closes, 26);
+    const macdLineArr = ema12Arr.map((v, i) => v - ema26Arr[i]);
+    const macdSigArr = calcEMAArray(macdLineArr, 9);
+    const mh = macdLineArr[idx] - macdSigArr[idx];
+    const pmh = macdLineArr[idx - 1] - macdSigArr[idx - 1];
+    const rsi14Arr = calcRSIArray(closes, 14);
+    const extraVotes = evaluateExtraBinaryStrategies({
+      candles,
+      rsi7,
+      rsi14: rsi14Arr[idx] ?? rsi7,
+      bbUpper: bb20.upper,
+      bbMiddle: bb20.middle,
+      bbLower: bb20.lower,
+      bbWidthPct: bb20.widthPct,
+      atr20,
+      ema9,
+      ema21,
+      macdHist: mh,
+      prevMacdHist: pmh,
+    });
+    for (const ev of extraVotes) {
+      if (enabledSet.has(ev.strategyId)) {
+        votes.push(ev);
+      }
+    }
+  }
+
   // Higher-Timeframe (5m/15m) Trend Filter: prevent 1m-3m mean-reversion from fading strong breakouts
   const htfBias = options?.htfBias ?? "NEUTRAL";
   const filteredVotes =
@@ -1244,8 +1284,11 @@ export function analyzeBinarySignal(
   );
 
   if (execMode === "CONFLUENCE_MODE") {
-    const ultraExtremeThreshold = Math.max(minConfidence + 6, 82);
-    const passesConfluence = sideVotes.length >= 2 || combinedConfidence >= ultraExtremeThreshold;
+    const requiredAgree = enabledSet.size >= 20 ? 3 : 2;
+    const ultraExtremeThreshold = Math.max(minConfidence + 10, 86);
+    const passesConfluence =
+      (sideVotes.length >= requiredAgree && sideVotes.length > opposingVotes.length) ||
+      (sideVotes.length >= 2 && combinedConfidence >= ultraExtremeThreshold);
     if (!passesConfluence) {
       return {
         direction: "NEUTRAL",
@@ -1255,7 +1298,9 @@ export function analyzeBinarySignal(
         strategyUsed: lead.strategyId,
         agreeingStrategies: sideVotes.map((v) => v.strategyId),
         votes,
-        reasons: [`Confluence filter: ${sideVotes.length}/2 strategies (${combinedConfidence}% < ${ultraExtremeThreshold}%)`],
+        reasons: [
+          `Confluence filter: ${sideVotes.length}/${requiredAgree} strategies (${combinedConfidence}% < ${ultraExtremeThreshold}%)`,
+        ],
         regime,
         indicators,
         timestamp: Date.now(),
