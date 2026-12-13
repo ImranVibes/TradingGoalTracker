@@ -3,12 +3,15 @@ import { z } from "zod";
 import { getBinaryBotConfig } from "@/lib/binaryEngineRunner";
 import { fetchDerivCandles } from "@/lib/derivClient";
 import { fetchPocketOptionCandles } from "@/lib/binaryPocketOption";
+import { fetchHistData1mCandles } from "@/lib/histDataClient";
+import { resampleCandlesFrom1m } from "@/lib/pocketOptionAutoScan";
 import {
   ALL_BINARY_STRATEGIES,
   gradeStrategy,
   type BinaryStrategyId,
   type BinaryTimeframe,
   timeframeToGranularitySec,
+  timeframeToMinutes,
 } from "@/lib/binaryStrategy";
 import { runBinaryBacktest, runBinaryWalkForward } from "@/lib/binaryBacktester";
 import { withBinaryTenant } from "@/lib/binaryAuth";
@@ -61,12 +64,30 @@ export async function POST(req: NextRequest) {
     const multiTimeframeResults = await Promise.all(
       timeframesToTest.map(async (tf) => {
         const gran = timeframeToGranularitySec(tf);
+        const mins = timeframeToMinutes(tf);
         let candles =
-          config.accountMode === "POCKET_OPTION"
+          config.accountMode === "POCKET_OPTION" && p.candleCount <= 300
             ? await fetchPocketOptionCandles(p.symbol, gran, p.candleCount).catch(() => [])
             : [];
+        if (
+          config.accountMode === "POCKET_OPTION" &&
+          candles.length < 40 &&
+          !p.symbol.endsWith("_otc") &&
+          /^[A-Z]{6}$/i.test(p.symbol)
+        ) {
+          const neededDays = Math.min(365, Math.max(14, Math.ceil((p.candleCount * mins) / 900) + 7));
+          const hist1m = await fetchHistData1mCandles(p.symbol.toUpperCase(), neededDays).catch(() => []);
+          if (hist1m.length >= 60) {
+            const resampled = resampleCandlesFrom1m(hist1m, mins);
+            candles = resampled.slice(-p.candleCount);
+          }
+        }
         if (candles.length < 40) {
-          candles = await fetchDerivCandles(config.derivAppId, p.symbol, gran, p.candleCount).catch(() => []);
+          const derivSym =
+            config.accountMode === "POCKET_OPTION" && !p.symbol.endsWith("_otc") && /^[A-Z]{6}$/i.test(p.symbol)
+              ? `frx${p.symbol.toUpperCase()}`
+              : p.symbol;
+          candles = await fetchDerivCandles(config.derivAppId, derivSym, gran, p.candleCount).catch(() => []);
         }
         if (candles.length < 40) {
           return { timeframe: tf, error: `Insufficient candles (${candles.length})`, result: null };

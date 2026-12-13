@@ -1873,24 +1873,11 @@ export async function runBinaryEngineCycle(
     // scan so each chart is put on a timeframe Deriv will actually book.
     // Pocket Option mode skips the Deriv support warm-up entirely — PO assets are validated by
     // the bridge session itself, and PO's asset list has different names (EURUSD_otc etc.).
-    const scanConfigs = isPoMode
-      ? (() => {
-          const po = config.symbolConfigs.filter((sc) => PO_DEFAULT_ASSETS.includes(sc.symbol));
-          if (po.length > 0) return po;
-          return PO_DEFAULT_ASSETS.map(
-            (symbol) =>
-              ({
-                symbol,
-                timeframes: config.allowedTimeframes || ["1m"],
-                enabledStrategies: [] as BinaryStrategyId[],
-              }) as SymbolBinaryConfig
-          );
-        })()
-      : config.symbolConfigs;
+    const scanConfigs = config.symbolConfigs;
     if (!isPoMode) {
       await Promise.allSettled(config.symbolConfigs.map((sc) => getDerivRiseFallSupport(sc.symbol)));
     }
-    const tradingTimes = await getDerivTradingTimes().catch(() => null);
+    const tradingTimes = !isPoMode ? await getDerivTradingTimes().catch(() => null) : null;
     // Charts hidden because Deriv does not offer a contract that short for that market.
     let durationBlockedCharts = 0;
     let sessionBlockedCharts = 0;
@@ -1901,12 +1888,12 @@ export async function runBinaryEngineCycle(
     for (const sc of scanConfigs) {
       // Boom/Crash and crypto have no intraday Rise/Fall. Range Break (RB*) DOES, so it
       // must be scanned rather than skipped like the old BOOM|CRASH|RB\d filter did.
-      if (isStructurallyNonBinarySymbol(sc.symbol)) continue;
+      if (!isPoMode && isStructurallyNonBinarySymbol(sc.symbol)) continue;
       const isViewedSym = sc.symbol === activeSym;
-      const cachedSupport = getCachedDerivRiseFallSupport(sc.symbol);
+      const cachedSupport = !isPoMode ? getCachedDerivRiseFallSupport(sc.symbol) : null;
       // Skip only when Deriv CONFIRMED there is no intraday Rise/Fall. A failed lookup
       // (cachedSupport.error) must NOT hide the market from the scanner.
-      if (cachedSupport && !cachedSupport.supported && !cachedSupport.error && !isViewedSym) continue;
+      if (!isPoMode && cachedSupport && !cachedSupport.supported && !cachedSupport.error && !isViewedSym) continue;
       if (!matchesTradeMarketScope(sc.symbol, effectiveScope) && !isViewedSym) continue;
       // Forex/metals only scan inside the member's chosen liquidity sessions; OTC indices
       // and synthetics are available around the clock and are unaffected.
@@ -1925,24 +1912,26 @@ export async function runBinaryEngineCycle(
       const chartTfs: BinaryTimeframe[] =
         sc.timeframes.length > 0 ? sc.timeframes : (config.allowedTimeframes || ["1m"]);
       // Deriv's minimum contract duration decides which of these charts are actually tradable
-      // (forex/OTC indices start at 15m, metals at 5m, synthetics at 15s). Scanning a 5m OTC
-      // chart produced signals that could only be filled as a 15m contract, so the chart was
-      // dropped. The live contract list always wins over the old learned value.
-      const minExpiryMinutes = cachedSupport?.supported
+      // (forex/OTC indices start at 15m, metals at 5m, synthetics at 15s). Pocket Option supports
+      // 1m..15m directly on all pairs, so PO mode does not enforce Deriv's minimum expiry.
+      const minExpiryMinutes = isPoMode
+        ? 0
+        : cachedSupport?.supported
         ? cachedSupport.minMinutes
         : state.minExpiryBySymbol?.[sc.symbol] || 0;
-      const maxExpiryMinutes = cachedSupport?.supported ? cachedSupport.maxMinutes : 0;
-      if (cachedSupport?.supported && minExpiryMinutes > 0) {
+      const maxExpiryMinutes = !isPoMode && cachedSupport?.supported ? cachedSupport.maxMinutes : 0;
+      if (!isPoMode && cachedSupport?.supported && minExpiryMinutes > 0) {
         state.minExpiryBySymbol = state.minExpiryBySymbol || {};
         state.minExpiryBySymbol[sc.symbol] = minExpiryMinutes;
       }
-      // Deriv is closed (OTC indices shut at 20:00 GMT, forex at the weekend). Scanning a
-      // closed market only produces orders Deriv rejects with "trading is not offered".
-      const windowCheck = isWithinDerivTradingWindow(
-        tradingTimes?.get(sc.symbol),
-        new Date(nowMs),
-        Math.max(1, minExpiryMinutes)
-      );
+      // Deriv is closed (OTC indices shut at 20:00 GMT, forex at the weekend).
+      const windowCheck = isPoMode
+        ? { ok: true }
+        : isWithinDerivTradingWindow(
+            tradingTimes?.get(sc.symbol),
+            new Date(nowMs),
+            Math.max(1, minExpiryMinutes)
+          );
       if (!windowCheck.ok && !isViewedSym) {
         hoursBlockedCharts += 1;
         if (!hoursBlockedSymbols.includes(sc.symbol)) hoursBlockedSymbols.push(sc.symbol);
@@ -2342,25 +2331,24 @@ export async function runBinaryEngineCycle(
     if (state.poOpenContracts.length > 0) {
       try {
         const orders = await getPocketOptionOrders();
-        if (orders.length > 0) {
-          const byOrderId = new Map(orders.map((o) => [String(o.orderId), o]));
-          const stillOpen: BinaryOpenContract[] = [];
-          for (const oc of state.poOpenContracts) {
-            const bridgeId = oc.id.replace(/^po_/, "");
-            const order = byOrderId.get(bridgeId);
-            const settled = order && order.status !== "ACTIVE" && order.status !== "EXPIRED_OFFLINE";
-            if (!settled) {
-              stillOpen.push(oc);
-              continue;
-            }
-            const profit = Number(order.profit || 0);
-            const result: BinaryClosedTrade["result"] =
-              order.status === "DRAW" || (order.status !== "WON" && order.status !== "LOST" && profit === 0)
-                ? "TIE"
-                : profit > 0
-                ? "WIN"
-                : "LOSS";
-            const netPnlUsd = result === "WIN" ? profit : result === "LOSS" ? -Math.abs(oc.stakeUsd) : 0;
+        const byOrderId = new Map(orders.map((o) => [String(o.orderId), o]));
+        const stillOpen: BinaryOpenContract[] = [];
+        const settleNow = Date.now();
+        for (const oc of state.poOpenContracts) {
+          const bridgeId = oc.id.replace(/^po_/, "");
+          const order = byOrderId.get(bridgeId);
+          const isOrphanedStale = !order && settleNow > oc.expiryTime + 120_000;
+          const isUnsettledOffline =
+            order && (order.status === "EXPIRED_OFFLINE" || order.status === "SETTLE_UNKNOWN");
+          const isFinalOrder =
+            order && (order.status === "WON" || order.status === "LOST" || order.status === "DRAW");
+
+          if (!isFinalOrder && !isUnsettledOffline && !isOrphanedStale) {
+            stillOpen.push(oc);
+            continue;
+          }
+
+          if (isUnsettledOffline || isOrphanedStale) {
             state.poClosedTrades.unshift({
               id: oc.id,
               accountMode: "POCKET_OPTION",
@@ -2374,33 +2362,69 @@ export async function runBinaryEngineCycle(
               durationMinutes: oc.durationMinutes,
               openTime: oc.openTime,
               expiryTime: oc.expiryTime,
-              settledTime: order.closedAt ? Date.parse(order.closedAt) || Date.now() : Date.now(),
-              result,
-              netPnlUsd,
+              settledTime: settleNow,
+              result: "TIE",
+              netPnlUsd: 0,
               strategy: oc.strategy,
               confidence: oc.confidence,
               reasons: oc.reasons,
-              reconciled: order.status === "WON" || order.status === "LOST" || order.status === "DRAW",
+              reconciled: false,
             });
-            recordOutcomeStreaks(state, oc.symbol, result, config.martingaleMaxSteps);
             appendLog(
               state,
-              "TRADE",
-              `[POCKET_OPTION] Settled #${bridgeId} ${oc.direction} ${oc.symbol}: ${result} (${netPnlUsd >= 0 ? "+" : ""}$${netPnlUsd.toFixed(2)})`
+              "WARN",
+              `[POCKET_OPTION] Cleared unverified expired contract #${bridgeId} (${order?.status || "BRIDGE_MISSING"})`
             );
-            void notifyUserTradeEvent(
-              config.telegramBotToken,
-              config.telegramChatId,
-              config.telegramEnabled,
-              result === "WIN" ? "✅ <b>Pocket Option win</b>" : result === "LOSS" ? "❌ <b>Pocket Option loss</b>" : "➖ <b>Pocket Option tie</b>",
-              [
-                `${oc.direction} ${oc.symbol} · stake $${oc.stakeUsd.toFixed(2)}`,
-                `Result: ${result} (${netPnlUsd >= 0 ? "+" : ""}$${netPnlUsd.toFixed(2)}) · ${oc.strategy}`,
-              ]
-            );
+            continue;
           }
-          state.poOpenContracts = stillOpen;
+
+          const profit = Number(order!.profit || 0);
+          const result: BinaryClosedTrade["result"] =
+            order!.status === "DRAW" || (order!.status !== "WON" && order!.status !== "LOST" && profit === 0)
+              ? "TIE"
+              : profit > 0
+              ? "WIN"
+              : "LOSS";
+          const netPnlUsd = result === "WIN" ? profit : result === "LOSS" ? -Math.abs(oc.stakeUsd) : 0;
+          state.poClosedTrades.unshift({
+            id: oc.id,
+            accountMode: "POCKET_OPTION",
+            symbol: oc.symbol,
+            timeframe: oc.timeframe,
+            direction: oc.direction,
+            stakeUsd: oc.stakeUsd,
+            payoutPct: oc.payoutPct,
+            entrySpot: oc.entrySpot,
+            exitSpot: oc.currentSpot || oc.entrySpot,
+            durationMinutes: oc.durationMinutes,
+            openTime: oc.openTime,
+            expiryTime: oc.expiryTime,
+            settledTime: order!.closedAt ? Date.parse(order!.closedAt) || settleNow : settleNow,
+            result,
+            netPnlUsd,
+            strategy: oc.strategy,
+            confidence: oc.confidence,
+            reasons: oc.reasons,
+            reconciled: true,
+          });
+          recordOutcomeStreaks(state, oc.symbol, result, config.martingaleMaxSteps);
+          appendLog(
+            state,
+            "TRADE",
+            `[POCKET_OPTION] Settled #${bridgeId} ${oc.direction} ${oc.symbol}: ${result} (${netPnlUsd >= 0 ? "+" : ""}$${netPnlUsd.toFixed(2)})`
+          );
+          void notifyUserTradeEvent(
+            config.telegramBotToken,
+            config.telegramChatId,
+            config.telegramEnabled,
+            result === "WIN" ? "✅ <b>Pocket Option win</b>" : result === "LOSS" ? "❌ <b>Pocket Option loss</b>" : "➖ <b>Pocket Option tie</b>",
+            [
+              `${oc.direction} ${oc.symbol} · stake $${oc.stakeUsd.toFixed(2)}`,
+              `Result: ${result} (${netPnlUsd >= 0 ? "+" : ""}$${netPnlUsd.toFixed(2)}) · ${oc.strategy}`,
+            ]
+          );
         }
+        state.poOpenContracts = stillOpen;
       } catch (err) {
         logBinaryFailure("Pocket Option settlement poll", err);
       }

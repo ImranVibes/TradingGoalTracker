@@ -1089,7 +1089,7 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
           {botConfig && botConfig.symbolConfigs.length > 0 && (
             <div className="mt-3 pt-3 border-t border-white/10 flex flex-wrap items-center gap-1.5">
               <span className="text-[10px] font-mono uppercase text-slate-400 mr-1">AI Watchlist:</span>
-              {botConfig.symbolConfigs.slice(0, 12).map((sc) => {
+              {botConfig.symbolConfigs.map((sc) => {
                 const isFocused = sc.symbol === activeAsset;
                 return (
                   <button
