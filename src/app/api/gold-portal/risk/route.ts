@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireAdmin } from "@/lib/session";
 import { DEFAULT_GOLD_RISK, getGoldAudit, getGoldRiskSettings, saveGoldRiskSettings, type GoldRiskSettings } from "@/lib/goldRisk";
 
 export const dynamic = "force-dynamic";
@@ -44,13 +45,21 @@ function sanitize(body: Record<string, unknown>): Partial<GoldRiskSettings> {
   return out as Partial<GoldRiskSettings>;
 }
 
-export async function GET() {
-  const [settings, audit] = await Promise.all([getGoldRiskSettings(), getGoldAudit(40)]);
-  return NextResponse.json({ success: true, settings, defaults: DEFAULT_GOLD_RISK, audit });
+export async function GET(req: NextRequest) {
+  try {
+    const auth = await requireAdmin(req);
+    if (!auth.ok) return auth.response;
+    const [settings, audit] = await Promise.all([getGoldRiskSettings(), getGoldAudit(40)]);
+    return NextResponse.json({ success: true, settings, defaults: DEFAULT_GOLD_RISK, audit });
+  } catch (err: any) {
+    return NextResponse.json({ success: false, error: err?.message || "Failed to load risk settings" }, { status: 500 });
+  }
 }
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = await requireAdmin(req);
+    if (!auth.ok) return auth.response;
     const body = await req.json();
     const settings = await saveGoldRiskSettings(sanitize(body || {}));
     return NextResponse.json({ success: true, settings });

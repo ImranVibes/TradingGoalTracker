@@ -1,12 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireAdmin } from "@/lib/session";
 import { getAutoScanJobState, startAutoScanJob, stopAutoScanJob } from "@/lib/goldAutoScanJob";
 import type { GoldTimeframe } from "@/lib/goldConstants";
 import type { SignalFrequencyMode } from "@/lib/goldEngine";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
+    const auth = await requireAdmin(req);
+    if (!auth.ok) return auth.response;
     const job = await getAutoScanJobState();
     return NextResponse.json({ success: true, job });
   } catch (err: any) {
@@ -19,6 +22,8 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = await requireAdmin(req);
+    if (!auth.ok) return auth.response;
     const body = await req.json();
     const action = String(body?.action || "start");
 

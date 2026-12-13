@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireAdmin } from "@/lib/session";
 import { fetchFallbackGoldCandles } from "@/lib/ctrader";
 import {
   buildEntryForensicEnv,
@@ -21,8 +22,10 @@ async function getLatestGoldPrice(): Promise<number> {
   return candles[candles.length - 1]?.close || 2650;
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
+    const auth = await requireAdmin(req);
+    if (!auth.ok) return auth.response;
     const state = await getLocalDemoAccount();
     const midPrice = await getLatestGoldPrice();
     const metrics = computeDemoAccountMetrics(state, midPrice);
@@ -48,6 +51,8 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = await requireAdmin(req);
+    if (!auth.ok) return auth.response;
     const body = await req.json();
     const state = await getLocalDemoAccount();
     const midPrice = await getLatestGoldPrice();

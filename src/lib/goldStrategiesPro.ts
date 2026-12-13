@@ -120,10 +120,24 @@ export function evaluateProStrategies(
       const ob = candles[i];
       const disp = candles[i + 1];
       if (!bullOb && ob.close < ob.open && disp.close - disp.open >= atr * 1.35) {
-        bullOb = ob;
+        let invalidated = false;
+        for (let k = i + 2; k <= n - 2; k++) {
+          if (candles[k].close < ob.low) {
+            invalidated = true;
+            break;
+          }
+        }
+        if (!invalidated) bullOb = ob;
       }
       if (!bearOb && ob.close > ob.open && disp.open - disp.close >= atr * 1.35) {
-        bearOb = ob;
+        let invalidated = false;
+        for (let k = i + 2; k <= n - 2; k++) {
+          if (candles[k].close > ob.high) {
+            invalidated = true;
+            break;
+          }
+        }
+        if (!invalidated) bearOb = ob;
       }
       if (bullOb && bearOb) break;
     }

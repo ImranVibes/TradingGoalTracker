@@ -108,19 +108,35 @@ async function signedRequest(
   const signature = crypto.createHmac("sha256", secret).update(query).digest("hex");
   const url = `${getBaseUrl(cfg.isDemo)}${path}?${query}&signature=${signature}`;
 
-  const res = await fetch(url, {
-    method,
-    headers: {
-      "X-MBX-APIKEY": cfg.apiKey,
-      "Content-Type": "application/x-www-form-urlencoded",
-    },
-    cache: "no-store",
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data?.msg ? `Binance (${data.code}): ${data.msg}` : `Binance HTTP ${res.status}`);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const res = await fetch(url, {
+      method,
+      headers: {
+        "X-MBX-APIKEY": cfg.apiKey,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    const text = await res.text();
+    let data: any = null;
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      if (!res.ok) {
+        throw new Error(`Binance HTTP ${res.status}: ${text.slice(0, 120)}`);
+      }
+      throw new Error(`Binance returned non-JSON response (HTTP ${res.status})`);
+    }
+    if (!res.ok) {
+      throw new Error(data?.msg ? `Binance (${data.code}): ${data.msg}` : `Binance HTTP ${res.status}`);
+    }
+    return data;
+  } finally {
+    clearTimeout(timer);
   }
-  return data;
 }
 
 const symbolMetaCache: Record<string, { stepSize: number; minQty: number; tickSize: number; minNotional: number; fetchedAt: number }> = {};
@@ -154,10 +170,29 @@ async function getSymbolPrecision(isDemo: boolean, symbol: string) {
   return { stepSize: 0.001, minQty: 0.001, tickSize: 0.01, minNotional: 5, fetchedAt: Date.now() };
 }
 
+function stepDecimals(step: number): number {
+  const s = step.toString();
+  if (s.includes("e-")) {
+    const exp = Number(s.split("e-")[1]);
+    return Number.isFinite(exp) ? exp : 4;
+  }
+  const dot = s.indexOf(".");
+  return dot >= 0 ? s.length - dot - 1 : 0;
+}
+
 function roundToStep(val: number, step: number): number {
+  if (!Number.isFinite(val)) return 0;
   if (step <= 0) return Number(val.toFixed(4));
-  const decimals = Math.max(0, Math.round(-Math.log10(step)));
-  const stepped = Math.floor(val / step) * step;
+  const decimals = stepDecimals(step);
+  const stepped = Math.floor(val / step + 1e-9) * step;
+  return Number(stepped.toFixed(decimals));
+}
+
+function roundUpToStep(val: number, step: number): number {
+  if (!Number.isFinite(val)) return 0;
+  if (step <= 0) return Number(val.toFixed(4));
+  const decimals = stepDecimals(step);
+  const stepped = Math.ceil(val / step - 1e-9) * step;
   return Number(stepped.toFixed(decimals));
 }
 
@@ -408,7 +443,7 @@ export async function getBinanceGoldSnapshot(cfg: StoredGoldBinanceConfig): Prom
       const tpForPos =
         matchingTps.length > 0 ? matchingTps[Math.floor(matchingTps.length / 2)] : undefined;
       return {
-        positionId: idx + 1,
+        positionId: side === "BUY" ? 101 : 102,
         symbol: p.symbol,
         side,
         qty,
@@ -447,22 +482,45 @@ export async function getBinanceDailyRiskStats(
   const now = new Date();
   const utcDayStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0);
   try {
-    const income = await signedRequest(cfg, "GET", "/fapi/v1/income", {
-      symbol,
-      incomeType: "REALIZED_PNL",
-      startTime: utcDayStart,
-      limit: 100,
-    });
-    if (!Array.isArray(income) || income.length === 0) {
-      return { dailyRealizedPnl: 0, consecutiveLosses: 0 };
-    }
+    const [pnlRows, commRows] = await Promise.all([
+      signedRequest(cfg, "GET", "/fapi/v1/income", {
+        symbol,
+        incomeType: "REALIZED_PNL",
+        startTime: utcDayStart,
+        limit: 1000,
+      }),
+      signedRequest(cfg, "GET", "/fapi/v1/income", {
+        symbol,
+        incomeType: "COMMISSION",
+        startTime: utcDayStart,
+        limit: 1000,
+      }).catch(() => []),
+    ]);
+
+    const pnlList = Array.isArray(pnlRows) ? pnlRows : [];
+    const commList = Array.isArray(commRows) ? commRows : [];
+
     let dailyRealizedPnl = 0;
-    for (const row of income) {
-      dailyRealizedPnl += Number(row.income || 0);
+    for (const row of pnlList) dailyRealizedPnl += Number(row.income || 0);
+    for (const row of commList) dailyRealizedPnl += Number(row.income || 0);
+
+    // Group partial fills of the same close (within 2s) so one losing close counts as 1 loss, not N.
+    const groupedTrades: number[] = [];
+    let curBucketTime = -1;
+    for (const row of pnlList) {
+      const val = Number(row.income || 0);
+      const t = Number(row.time || 0);
+      if (groupedTrades.length > 0 && Math.abs(t - curBucketTime) <= 2000) {
+        groupedTrades[groupedTrades.length - 1] += val;
+      } else {
+        groupedTrades.push(val);
+        curBucketTime = t;
+      }
     }
+
     let consecutiveLosses = 0;
-    for (let i = income.length - 1; i >= 0; i--) {
-      const val = Number(income[i]?.income || 0);
+    for (let i = groupedTrades.length - 1; i >= 0; i--) {
+      const val = groupedTrades[i];
       if (val < 0) consecutiveLosses++;
       else if (val > 0) break;
     }
@@ -470,7 +528,8 @@ export async function getBinanceDailyRiskStats(
       dailyRealizedPnl: Number(dailyRealizedPnl.toFixed(2)),
       consecutiveLosses,
     };
-  } catch {
+  } catch (err: any) {
+    console.error("[Binance] Daily risk stats fetch failed:", err?.message || err);
     return { dailyRealizedPnl: 0, consecutiveLosses: 0 };
   }
 }
@@ -565,7 +624,10 @@ export async function placeBinanceGoldMarketOrder(
           : !saw5022 && spreadTicks >= 2
           ? bestBid + meta.tickSize
           : bestAsk;
-      lastMakerPrice = roundToStep(rawMaker, meta.tickSize);
+      lastMakerPrice =
+        params.side === "BUY"
+          ? roundToStep(rawMaker, meta.tickSize)
+          : roundUpToStep(rawMaker, meta.tickSize);
 
       let limitOrder: any = null;
       try {
@@ -588,6 +650,7 @@ export async function placeBinanceGoldMarketOrder(
         throw gtxErr;
       }
 
+      let latestOrderState: any = limitOrder;
       filled = String(limitOrder?.status || "").toUpperCase() === "FILLED";
       execQty = Number(limitOrder?.executedQty || 0);
       for (let attempt = 0; attempt < 3 && !filled; attempt++) {
@@ -597,6 +660,7 @@ export async function placeBinanceGoldMarketOrder(
           orderId: limitOrder.orderId,
         }).catch(() => null);
         if (check) {
+          latestOrderState = check;
           execQty = Number(check.executedQty || execQty);
           if (String(check.status || "").toUpperCase() === "FILLED") {
             filled = true;
@@ -607,13 +671,18 @@ export async function placeBinanceGoldMarketOrder(
       }
 
       if (!filled && limitOrder?.orderId) {
-        await signedRequest(cfg, "DELETE", "/fapi/v1/order", {
+        const cancelRes = await signedRequest(cfg, "DELETE", "/fapi/v1/order", {
           symbol,
           orderId: limitOrder.orderId,
-        }).catch(() => {});
-        if (execQty >= meta.minQty) {
-          quantity = Number(execQty.toFixed(3));
-          order = limitOrder;
+        }).catch(() => null);
+        if (cancelRes) {
+          latestOrderState = cancelRes;
+          execQty = Math.max(execQty, Number(cancelRes.executedQty || 0));
+        }
+        if (execQty > 0) {
+          // Even partial dust (< minQty) is an open position and MUST get SL/TP protection.
+          quantity = Number(execQty.toFixed(stepDecimals(meta.stepSize)));
+          order = latestOrderState;
           filled = true;
         }
       }
@@ -716,11 +785,27 @@ export async function amendBinanceGoldSLTP(
   const symbol = cfg.symbol || "XAUUSDT";
   const meta = await getSymbolPrecision(cfg.isDemo, symbol);
   const hedgeMode = await isBinanceHedgeMode(cfg);
-  const posSideParam: Record<string, string> = hedgeMode ? { positionSide: posSide === "BUY" ? "LONG" : "SHORT" } : {};
+  const targetPosSide = posSide === "BUY" ? "LONG" : "SHORT";
+  const posSideParam: Record<string, string> = hedgeMode ? { positionSide: targetPosSide } : {};
   const reduceOnlyParam: Record<string, string> = hedgeMode ? {} : { reduceOnly: "true" };
-  await cancelSideBinanceGoldOrders(cfg, posSide).catch(() => {});
-
   const closeSide = posSide === "BUY" ? "SELL" : "BUY";
+
+  // Snapshot existing orders first so we only cancel old SL/TP *after* new ones succeed (zero naked window)
+  const [openOrders, algoOrders, snap] = await Promise.all([
+    signedRequest(cfg, "GET", "/fapi/v1/openOrders", { symbol }).catch(() => []),
+    signedRequest(cfg, "GET", "/fapi/v1/openAlgoOrders", { symbol }).catch(() => []),
+    getBinanceGoldSnapshot(cfg).catch(() => null),
+  ]);
+
+  const matchesPos = (o: any) =>
+    hedgeMode ? String(o.positionSide || "").toUpperCase() === targetPosSide : true;
+  const stdList = (Array.isArray(openOrders) ? openOrders : []).filter(matchesPos);
+  const algoList = (Array.isArray(algoOrders) ? algoOrders : (algoOrders as any)?.orders || []).filter(matchesPos);
+
+  const isSlType = (t: string) => t === "STOP_MARKET" || t === "STOP";
+  const isTpType = (t: string) =>
+    t === "TAKE_PROFIT_MARKET" || t === "TAKE_PROFIT" || t === "LIMIT";
+
   if (stopLossPrice && stopLossPrice > 0) {
     await placeConditionalOrder(cfg, {
       symbol,
@@ -730,9 +815,19 @@ export async function amendBinanceGoldSLTP(
       closePosition: true,
       posSideParam,
     });
+    for (const o of stdList) {
+      if (isSlType(String(o.type || "").toUpperCase()) && o.orderId) {
+        await signedRequest(cfg, "DELETE", "/fapi/v1/order", { symbol, orderId: o.orderId }).catch(() => {});
+      }
+    }
+    for (const o of algoList) {
+      if (isSlType(String(o.orderType || o.type || "").toUpperCase()) && o.algoId) {
+        await signedRequest(cfg, "DELETE", "/fapi/v1/algoOrder", { symbol, algoId: o.algoId }).catch(() => {});
+      }
+    }
   }
+
   if (takeProfitPrice && takeProfitPrice > 0) {
-    const snap = await getBinanceGoldSnapshot(cfg).catch(() => null);
     const posQty = snap?.positions.find((p) => p.side === posSide)?.qty;
     if (posQty && posQty > 0) {
       await placeMakerTakeProfitOrder(cfg, {
@@ -752,6 +847,16 @@ export async function amendBinanceGoldSLTP(
         closePosition: true,
         posSideParam,
       });
+    }
+    for (const o of stdList) {
+      if (isTpType(String(o.type || "").toUpperCase()) && o.orderId) {
+        await signedRequest(cfg, "DELETE", "/fapi/v1/order", { symbol, orderId: o.orderId }).catch(() => {});
+      }
+    }
+    for (const o of algoList) {
+      if (isTpType(String(o.orderType || o.type || "").toUpperCase()) && o.algoId) {
+        await signedRequest(cfg, "DELETE", "/fapi/v1/algoOrder", { symbol, algoId: o.algoId }).catch(() => {});
+      }
     }
   }
 }
@@ -781,7 +886,7 @@ export async function closeBinanceGoldPosition(
   });
 
   if (closePct >= 99) {
-    await signedRequest(cfg, "DELETE", "/fapi/v1/allOpenOrders", { symbol }).catch(() => {});
+    await cancelSideBinanceGoldOrders(cfg, posSide).catch(() => {});
   }
   return order;
 }

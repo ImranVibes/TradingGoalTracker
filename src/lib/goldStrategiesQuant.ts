@@ -286,9 +286,15 @@ export function evaluateQuantStrategies(
 
       // Bullish FVG: c2.low > c0.high
       if (c2.low > c0.high + atr * 0.15) {
+        let invalidated = false;
+        for (let k = i + 1; k <= candles.length - 2; k++) {
+          if (candles[k].close < c0.high) {
+            invalidated = true;
+            break;
+          }
+        }
         const gap = c2.low - c0.high;
-        const zoneMid = (c0.high + c2.low) / 2;
-        const inZone = cLast.low <= c2.low && cLast.close >= c0.high - atr * 0.15 && cLast.close > cLast.open;
+        const inZone = !invalidated && cLast.low <= c2.low && cLast.close >= c0.high - atr * 0.15 && cLast.close > cLast.open;
         if (inZone) {
           let score = Math.min(25, (gap / atr) * 20);
           const disp = Math.abs(c1.close - c1.open) / Math.max(0.01, c1.high - c1.low);
@@ -305,8 +311,15 @@ export function evaluateQuantStrategies(
 
       // Bearish FVG: c2.high < c0.low
       if (c2.high < c0.low - atr * 0.15) {
+        let invalidated = false;
+        for (let k = i + 1; k <= candles.length - 2; k++) {
+          if (candles[k].close > c0.low) {
+            invalidated = true;
+            break;
+          }
+        }
         const gap = c0.low - c2.high;
-        const inZone = cLast.high >= c2.high && cLast.close <= c0.low + atr * 0.15 && cLast.close < cLast.open;
+        const inZone = !invalidated && cLast.high >= c2.high && cLast.close <= c0.low + atr * 0.15 && cLast.close < cLast.open;
         if (inZone) {
           let score = Math.min(25, (gap / atr) * 20);
           const disp = Math.abs(c1.close - c1.open) / Math.max(0.01, c1.high - c1.low);

@@ -7,6 +7,7 @@ import {
   getLastPoAutoScanReport,
   runPocketOptionAutoScan,
 } from "@/lib/pocketOptionAutoScan";
+import { notifyPocketOptionError } from "@/lib/binaryTelegram";
 import type { BinaryStrategyId, BinaryTimeframe } from "@/lib/binaryStrategy";
 
 export const dynamic = "force-dynamic";
@@ -95,7 +96,9 @@ export async function POST(req: NextRequest) {
                 });
                 send({ type: "done", report });
               } catch (err: any) {
-                send({ type: "error", error: err?.message || "Auto-scan failed" });
+                const errMsg = err?.message || "Auto-scan failed";
+                void notifyPocketOptionError("Auto-Scan", errMsg);
+                send({ type: "error", error: errMsg });
               } finally {
                 try {
                   controller.close();

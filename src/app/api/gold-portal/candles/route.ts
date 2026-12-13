@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireAdmin } from "@/lib/session";
 import {
   fetchPaginatedGoldCandles,
   SUPPORTED_TIMEFRAMES,
@@ -11,6 +12,8 @@ export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
   try {
+    const auth = await requireAdmin(req);
+    if (!auth.ok) return auth.response;
     const tfParam = (req.nextUrl.searchParams.get("timeframe") || "5m") as SupportedTimeframe;
     const timeframe = SUPPORTED_TIMEFRAMES.includes(tfParam) ? tfParam : "5m";
 

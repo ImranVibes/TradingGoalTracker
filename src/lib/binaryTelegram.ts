@@ -119,3 +119,32 @@ export async function notifyUserTradeEvent(
     `\n<b>Time:</b> ${new Date().toISOString()}`;
   await sendBinaryTelegramMessage(botToken, chatId, msg);
 }
+
+/**
+ * Sends Pocket Option platform error alerts to the configured Telegram bot/group
+ * (falling back to the same platform bot token & group ID used by Gold trading).
+ */
+export async function notifyPocketOptionError(
+  source: string,
+  errorMessage: string,
+  botTokenOverride?: string,
+  chatIdOverride?: string
+): Promise<void> {
+  const token = (
+    botTokenOverride ||
+    process.env.TELEGRAM_BOT_TOKEN ||
+    DEFAULT_BINARY_TELEGRAM_BOT_TOKEN
+  ).trim();
+  const chatId = (
+    chatIdOverride ||
+    process.env.TELEGRAM_CHAT_ID ||
+    DEFAULT_BINARY_TELEGRAM_CHAT_ID
+  ).trim();
+  await notifyBinaryError(
+    token,
+    chatId,
+    true,
+    `Pocket Option binary platform error detected — ${source}`,
+    errorMessage
+  );
+}

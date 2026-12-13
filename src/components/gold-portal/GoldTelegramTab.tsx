@@ -99,7 +99,7 @@ export default function GoldTelegramTab() {
   const [connStatus, setConnStatus] = useState<any>(null);
 
   const loadData = useCallback(
-    async (p = period, f = fromDate, t = toDate) => {
+    async (p = period, f = fromDate, t = toDate, isPoll = false) => {
       try {
         const qs = new URLSearchParams({ period: p });
         if (p === "custom") {
@@ -111,7 +111,7 @@ export default function GoldTelegramTab() {
         });
         const data = await res.json();
         if (data?.success) {
-          setConfig(data.config);
+          setConfig((prev: any) => (isPoll && prev ? prev : data.config));
           setActiveSignals(data.activeSignals || []);
           setCompletedSignals(data.completedSignals || []);
           setFailedDeliveries(data.failedDeliveries || []);
@@ -130,10 +130,10 @@ export default function GoldTelegramTab() {
   );
 
   useEffect(() => {
-    void loadData();
-    const id = setInterval(() => void loadData(), 15000);
+    void loadData(period, fromDate, toDate, false);
+    const id = setInterval(() => void loadData(period, fromDate, toDate, true), 15000);
     return () => clearInterval(id);
-  }, [loadData]);
+  }, [loadData, period, fromDate, toDate]);
 
   const callAction = async (action: string, payload: Record<string, any> = {}) => {
     setBusy(action);

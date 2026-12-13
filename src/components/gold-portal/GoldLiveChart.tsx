@@ -145,6 +145,8 @@ interface GoldLiveChartProps {
   onLoadMoreHistory?: () => void;
   focusTimestamp?: number | null;
   onAmendPosition?: (pos: CTraderPosition, newSl?: number, newTp?: number) => void;
+  liveMarkPrice?: number;
+  contractSize?: number;
 }
 
 const TV_TF: Record<string, string> = {
@@ -171,6 +173,8 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
   onLoadMoreHistory,
   focusTimestamp,
   onAmendPosition,
+  liveMarkPrice: liveMarkPriceProp,
+  contractSize = 100,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const subContainerRef = useRef<HTMLDivElement | null>(null);
@@ -830,6 +834,7 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
 
                 const startY = e.clientY;
                 const liveMarkPrice =
+                  (liveMarkPriceProp && Number.isFinite(liveMarkPriceProp) ? liveMarkPriceProp : undefined) ??
                   candles[candles.length - 1]?.close ??
                   pos.entryPrice;
 
@@ -913,7 +918,7 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
                 const isDragging = dragLevel?.pos.positionId === pos.positionId && dragLevel.field === field;
                 const isTp = field === "TP";
                 const diffUsd = Number(
-                  ((pos.side === "BUY" ? priceVal - pos.entryPrice : pos.entryPrice - priceVal) * pos.lots * 100).toFixed(2)
+                  ((pos.side === "BUY" ? priceVal - pos.entryPrice : pos.entryPrice - priceVal) * pos.lots * contractSize).toFixed(2)
                 );
                 return (
                   <div

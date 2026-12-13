@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireAdmin } from "@/lib/session";
 import {
   amendExnessGoldSLTP,
   closeExnessGoldPosition,
@@ -36,8 +37,10 @@ import { notifyGoldError, notifyGoldTradeOpened } from "@/lib/goldTelegram";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
+    const auth = await requireAdmin(req);
+    if (!auth.ok) return auth.response;
     const cfg = await getGoldExnessConfig();
     if (!cfg || !cfg.apiKey || !cfg.accountId) {
       return NextResponse.json({
@@ -84,6 +87,8 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = await requireAdmin(req);
+    if (!auth.ok) return auth.response;
     const body = await req.json();
 
     if (body.action === "connect") {
@@ -148,7 +153,7 @@ export async function POST(req: NextRequest) {
 
     if (body.action === "order") {
       const side = body.side === "SELL" ? "SELL" : "BUY";
-      const lots = Number(body.lots || 0.01);
+      const lots = Number(body.lots);
       const slDist = body.slDistance ? Number(body.slDistance) : 0;
       const tpDist = body.tpDistance ? Number(body.tpDistance) : 0;
       const cid = typeof body.cid === "string" && body.cid.trim() ? body.cid.trim() : undefined;
@@ -191,6 +196,8 @@ export async function POST(req: NextRequest) {
       const newsLock =
         calendar.events.length > 0
           ? evaluateNewsLockout(calendar.events, newsCfg)
+          : newsCfg.enabled && calendar.error
+          ? { isLocked: true, reason: `Economic calendar unavailable (${calendar.error}) — fail-closed` }
           : { isLocked: false, reason: null };
       const lastBarMs =
         candleInfo.candles.length > 0

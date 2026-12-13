@@ -1,4 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireAdmin } from "@/lib/session";
+import {
+  acquireGoldLock,
+  getCachedGoldOrder,
+  getGoldRiskSettings,
+  releaseGoldLock,
+  rememberGoldOrder,
+} from "@/lib/goldRisk";
+import { evaluateGoldEntry } from "@/lib/goldRisk";
 import {
   amendBinanceGoldSLTP,
   cancelAllBinanceGoldOrders,
@@ -23,8 +32,10 @@ function maskKey(k: string): string {
   return `${k.slice(0, 6)}...${k.slice(-4)}`;
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
+    const auth = await requireAdmin(req);
+    if (!auth.ok) return auth.response;
     const cfg = await getGoldBinanceConfig();
     if (!cfg || !cfg.apiKey) {
       return NextResponse.json({
@@ -71,6 +82,8 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = await requireAdmin(req);
+    if (!auth.ok) return auth.response;
     const body = await req.json();
 
     if (body.action === "connect") {
@@ -196,11 +209,23 @@ export async function POST(req: NextRequest) {
     }
 
     if (body.action === "order") {
+      const cid = typeof body.cid === "string" && body.cid.trim() ? body.cid.trim() : undefined;
+      if (cid) {
+        const cached = await getCachedGoldOrder(cid);
+        if (cached) return NextResponse.json(cached);
+      }
+
       const side = body.side === "SELL" ? "SELL" : "BUY";
       const snap = await getBinanceGoldSnapshot(cfg);
       const mid = snap.spot.mid || Number(body.entryPrice || 3600);
       const slDist = body.slDistance ? Number(body.slDistance) : undefined;
       const tpDist = body.tpDistance ? Number(body.tpDistance) : undefined;
+      if (slDist !== undefined && (!Number.isFinite(slDist) || slDist <= 0)) {
+        return NextResponse.json({ success: false, error: "Invalid slDistance" }, { status: 400 });
+      }
+      if (tpDist !== undefined && (!Number.isFinite(tpDist) || tpDist <= 0)) {
+        return NextResponse.json({ success: false, error: "Invalid tpDistance" }, { status: 400 });
+      }
       const slPrice = slDist ? (side === "BUY" ? mid - slDist : mid + slDist) : undefined;
       const tpPrice = tpDist ? (side === "BUY" ? mid + tpDist : mid - tpDist) : undefined;
 
@@ -210,15 +235,71 @@ export async function POST(req: NextRequest) {
         : !usdAmount
         ? Math.max(0.001, Number(((snap.equity * 0.02) / Math.max(1, slDist || 5)).toFixed(3)))
         : undefined;
+      const estLots = qtyOz ?? (usdAmount && mid > 0 ? usdAmount / mid : 0);
+      if (!Number.isFinite(estLots) || estLots <= 0) {
+        return NextResponse.json({ success: false, error: "Invalid Binance order size" }, { status: 400 });
+      }
 
-      const { quantity } = await placeBinanceGoldMarketOrder(cfg, {
-        side,
-        qtyOz,
-        usdAmount,
-        midPrice: mid,
-        stopLossPrice: slPrice,
-        takeProfitPrice: tpPrice,
-      });
+      const riskSettings = await getGoldRiskSettings();
+      const verdict = evaluateGoldEntry(
+        {
+          side,
+          lots: estLots,
+          entryPrice: mid,
+          stopLossPrice: slPrice ?? 0,
+          takeProfitPrice: tpPrice ?? 0,
+          equity: snap.equity,
+          balance: snap.balance,
+          freeMargin: snap.freeMargin,
+          marginUsed: snap.marginUsed,
+          leverage: cfg.leverage || 20,
+          spreadUsd: snap.spot.spread,
+          quoteAgeSec: 0,
+          candleAgeMin: 0,
+          feedSource: "BINANCE_XAUUSDT",
+          openPositions: snap.positions.map((p) => ({
+            positionId: p.positionId,
+            lots: p.lots,
+            entryPrice: p.entryPrice,
+            currentPrice: p.markPrice,
+            side: p.side,
+            stopLoss: p.stopLoss,
+            takeProfit: p.takeProfit,
+          })),
+          dailyPnl: 0,
+          consecutiveLosses: 0,
+          recentRejects: 0,
+          lastRejectMs: null,
+          newsLocked: false,
+          newsReason: null,
+        },
+        { ...riskSettings, contractSizeOz: 1, requireBrokerFeed: false }
+      );
+      if (!verdict.allowed) {
+        return NextResponse.json(
+          { success: false, error: verdict.blockers[0] || "Blocked by risk guard", blockers: verdict.blockers },
+          { status: 400 }
+        );
+      }
+
+      const lockOwner = `manual:bn:${cid || Date.now()}`;
+      if (!(await acquireGoldLock(lockOwner))) {
+        return NextResponse.json({ success: false, error: "Another gold order is in flight; please retry" }, { status: 409 });
+      }
+      let quantity = 0;
+      try {
+        const placed = await placeBinanceGoldMarketOrder(cfg, {
+          side,
+          qtyOz,
+          usdAmount,
+          midPrice: mid,
+          stopLossPrice: slPrice,
+          takeProfitPrice: tpPrice,
+        });
+        quantity = placed.quantity;
+      } finally {
+        await releaseGoldLock(lockOwner);
+      }
 
       const engineState = await getGoldEngineState();
       const now = Date.now();
@@ -253,7 +334,9 @@ export async function POST(req: NextRequest) {
         equity: snap.equity,
       });
 
-      return NextResponse.json({ success: true, quantity });
+      const resp = { success: true, quantity };
+      if (cid) await rememberGoldOrder(cid, resp).catch(() => {});
+      return NextResponse.json(resp);
     }
 
     if (body.action === "update_live_note") {

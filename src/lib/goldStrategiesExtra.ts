@@ -88,8 +88,14 @@ function directional(candles: GoldCandle[], period = 14) {
     tr.push(trueRange(candles[i], candles[i - 1]));
   }
   const wilder = (arr: number[]): number[] => {
-    const out = arr.slice();
-    for (let i = period; i < out.length; i++) out[i] = out[i - 1] - out[i - 1] / period + arr[i];
+    const out = new Array(arr.length).fill(0);
+    if (arr.length <= period) return arr.slice();
+    let sum = 0;
+    for (let i = 1; i <= period; i++) sum += arr[i];
+    out[period] = sum;
+    for (let i = period + 1; i < arr.length; i++) {
+      out[i] = out[i - 1] - out[i - 1] / period + arr[i];
+    }
     return out;
   };
   const trS = wilder(tr);
@@ -162,10 +168,11 @@ export function evaluateExtraStrategies(ctx: ExtraStrategyContext): ExtraCandida
     const mid = ema(closes, 20);
     const midNow = mid[n - 1];
     const midPrev = mid[n - 2];
+    const atrNow = atrAt(candles);
     const atrPrev = atrAt(candles.slice(0, -1));
-    const upperNow = midNow + atr * 2;
+    const upperNow = midNow + atrNow * 2;
     const upperPrev = midPrev + atrPrev * 2;
-    const lowerNow = midNow - atr * 2;
+    const lowerNow = midNow - atrNow * 2;
     const lowerPrev = midPrev - atrPrev * 2;
     if (last.close > upperNow && prev.close <= upperPrev && last.close > ctx.ema200 && ctx.volRatio >= 1.2) {
       out.push({

@@ -180,8 +180,10 @@ async function exnessSignedFetch<T = any>(params: {
   return { status: res.status, data: parsed as T };
 }
 
-// In-memory access point cache keyed by `${gatewayUrl}|${accountId}`
+// In-memory access point cache, single-flight lock, and 429 cooldown keyed by `${gatewayUrl}|${accountId}`
 const apCache = new Map<string, { accessPoint: string; fetchedAt: number }>();
+const apInFlight = new Map<string, Promise<string>>();
+const apRateLimitUntil = new Map<string, number>();
 
 export async function discoverExnessAccessPoint(
   cfg: StoredGoldExnessConfig,
@@ -189,55 +191,82 @@ export async function discoverExnessAccessPoint(
   forceRefresh = false
 ): Promise<string> {
   const cacheKey = `${cfg.gatewayUrl}|${cfg.accountId}`;
+  const cachedMem = apCache.get(cacheKey);
+  const cachedStored =
+    cfg.accessPoint && cfg.accessPointFetchedAt
+      ? { accessPoint: cfg.accessPoint, fetchedAt: cfg.accessPointFetchedAt }
+      : null;
+
   if (!forceRefresh) {
-    const mem = apCache.get(cacheKey);
-    if (mem && Date.now() - mem.fetchedAt < ACCESS_POINT_TTL_MS) {
-      return mem.accessPoint;
+    if (cachedMem && Date.now() - cachedMem.fetchedAt < ACCESS_POINT_TTL_MS) {
+      return cachedMem.accessPoint;
     }
-    if (
-      cfg.accessPoint &&
-      cfg.accessPointFetchedAt &&
-      Date.now() - cfg.accessPointFetchedAt < ACCESS_POINT_TTL_MS
-    ) {
-      apCache.set(cacheKey, { accessPoint: cfg.accessPoint, fetchedAt: cfg.accessPointFetchedAt });
-      return cfg.accessPoint;
+    if (cachedStored && Date.now() - cachedStored.fetchedAt < ACCESS_POINT_TTL_MS) {
+      apCache.set(cacheKey, cachedStored);
+      return cachedStored.accessPoint;
     }
   }
 
-  const secret = plainSecret ?? decryptSecret(cfg.encryptedSecretKey);
-  const privateKey = loadExnessSigningKey(secret);
-  const gateway = normalizeHttpsOrigin(cfg.gatewayUrl);
-  const queryPath = `/v1/trading/access-point?account_id=${cfg.accountId}`;
-  let data: { access_point?: string; account_id?: string };
+  const rlUntil = apRateLimitUntil.get(cacheKey) || 0;
+  if (Date.now() < rlUntil) {
+    if (cachedMem) return cachedMem.accessPoint;
+    if (cachedStored) return cachedStored.accessPoint;
+    const waitSec = Math.ceil((rlUntil - Date.now()) / 1000);
+    throw new Error(`Exness API error: AUTH_RATE_LIMIT cooldown (${waitSec}s remaining)`);
+  }
+
+  const existing = apInFlight.get(cacheKey);
+  if (existing) return existing;
+
+  const work = (async () => {
+    const secret = plainSecret ?? decryptSecret(cfg.encryptedSecretKey);
+    const privateKey = loadExnessSigningKey(secret);
+    const gateway = normalizeHttpsOrigin(cfg.gatewayUrl);
+    const queryPath = `/v1/trading/access-point?account_id=${cfg.accountId}`;
+    let data: { access_point?: string; account_id?: string };
+    try {
+      ({ data } = await exnessSignedFetch<{ access_point?: string; account_id?: string }>({
+        baseUrl: gateway,
+        apiKey: cfg.apiKey,
+        privateKey,
+        method: "GET",
+        pathWithQuery: queryPath,
+      }));
+    } catch (err: any) {
+      if (err?.status === 429 || String(err?.code || "").includes("RATE_LIMIT")) {
+        apRateLimitUntil.set(cacheKey, Date.now() + 60_000);
+        if (cachedMem) return cachedMem.accessPoint;
+        if (cachedStored) return cachedStored.accessPoint;
+        throw err;
+      }
+      if (err?.status !== 401) throw err;
+      ({ data } = await exnessSignedFetch<{ access_point?: string; account_id?: string }>({
+        baseUrl: gateway,
+        apiKey: cfg.apiKey,
+        privateKey,
+        method: "GET",
+        pathWithQuery: queryPath,
+      }));
+    }
+
+    if (!data?.access_point || typeof data.access_point !== "string") {
+      throw new Error("Exness Access Point discovery returned no access_point");
+    }
+    const accessPoint = normalizeHttpsOrigin(data.access_point);
+    const now = Date.now();
+    apCache.set(cacheKey, { accessPoint, fetchedAt: now });
+    cfg.accessPoint = accessPoint;
+    cfg.accessPointFetchedAt = now;
+    await saveGoldExnessConfig(cfg).catch(() => {});
+    return accessPoint;
+  })();
+
+  apInFlight.set(cacheKey, work);
   try {
-    ({ data } = await exnessSignedFetch<{ access_point?: string; account_id?: string }>({
-      baseUrl: gateway,
-      apiKey: cfg.apiKey,
-      privateKey,
-      method: "GET",
-      pathWithQuery: queryPath,
-    }));
-  } catch (err: any) {
-    if (err?.status !== 401) throw err;
-    ({ data } = await exnessSignedFetch<{ access_point?: string; account_id?: string }>({
-      baseUrl: gateway,
-      apiKey: cfg.apiKey,
-      privateKey,
-      method: "GET",
-      pathWithQuery: queryPath,
-    }));
+    return await work;
+  } finally {
+    apInFlight.delete(cacheKey);
   }
-
-  if (!data?.access_point || typeof data.access_point !== "string") {
-    throw new Error("Exness Access Point discovery returned no access_point");
-  }
-  const accessPoint = normalizeHttpsOrigin(data.access_point);
-  const now = Date.now();
-  apCache.set(cacheKey, { accessPoint, fetchedAt: now });
-  cfg.accessPoint = accessPoint;
-  cfg.accessPointFetchedAt = now;
-  await saveGoldExnessConfig(cfg).catch(() => {});
-  return accessPoint;
 }
 
 async function exnessAccountFetch<T = any>(
@@ -268,14 +297,22 @@ async function exnessAccountFetch<T = any>(
       return { ...res, accessPoint };
     } catch (err: any) {
       lastErr = err;
+      const status = err?.status;
       const retryable =
         method === "GET" &&
-        (err?.status === 401 || err?.status === 502 || err?.status === 503 || err?.status === 504);
+        (status === 401 || status === 429 || status === 502 || status === 503 || status === 504);
       if (!retryable || attempt >= maxAttempts) {
         throw err;
       }
-      await new Promise((r) => setTimeout(r, 350 * attempt));
-      accessPoint = await discoverExnessAccessPoint(cfg, secret, true);
+      if (status === 429) {
+        await new Promise((r) => setTimeout(r, 2000 * attempt));
+      } else if (status === 401) {
+        await new Promise((r) => setTimeout(r, 350 * attempt));
+        accessPoint = await discoverExnessAccessPoint(cfg, secret, true);
+      } else {
+        // 502/503/504 are transient upstream errors: back off WITHOUT re-hitting /access-point
+        await new Promise((r) => setTimeout(r, 1000 * attempt));
+      }
     }
   }
   throw lastErr;
@@ -554,7 +591,7 @@ export async function getExnessGoldCandlesFresh(
   const last = candles[candles.length - 1];
   return {
     candles,
-    serverTimeMs: last ? last.time * 1000 : null,
+    serverTimeMs: last ? Date.now() : null,
   };
 }
 
@@ -592,12 +629,18 @@ export async function placeExnessGoldMarketOrder(
     cid?: string;
   }
 ) {
+  if (!Number.isFinite(params.lots) || params.lots < 0.01) {
+    throw new Error(`Invalid Exness lot size: ${params.lots}`);
+  }
   const symbol = cfg.symbol?.trim() || "XAUUSD";
   const quote = await getExnessGoldLatestQuote(cfg, symbol).catch(() => null);
   const clampLevels = (minBufferUsd: number) => {
     let sl = params.stopLossPrice && Number.isFinite(params.stopLossPrice) ? params.stopLossPrice : undefined;
     let tp = params.takeProfitPrice && Number.isFinite(params.takeProfitPrice) ? params.takeProfitPrice : undefined;
+    let lots = Math.max(0.01, Number(params.lots.toFixed(2)));
     if (quote) {
+      const refPrice = params.side === "BUY" ? quote.ask : quote.bid;
+      const origSlDist = sl !== undefined ? Math.abs(refPrice - sl) : 0;
       const minDist = Math.max(minBufferUsd, quote.spread * 3 + 0.8);
       if (params.side === "BUY") {
         if (sl !== undefined) sl = Number(Math.min(sl, quote.bid - minDist).toFixed(2));
@@ -606,15 +649,21 @@ export async function placeExnessGoldMarketOrder(
         if (sl !== undefined) sl = Number(Math.max(sl, quote.ask + minDist).toFixed(2));
         if (tp !== undefined) tp = Number(Math.min(tp, quote.bid - minDist).toFixed(2));
       }
+      if (sl !== undefined && origSlDist > 0) {
+        const newSlDist = Math.abs(refPrice - sl);
+        if (newSlDist > origSlDist * 1.02) {
+          lots = Math.max(0.01, Math.floor(((lots * origSlDist) / newSlDist) * 100) / 100);
+        }
+      }
     }
-    return { sl, tp };
+    return { sl, tp, lots };
   };
 
-  const buildBody = (sl?: number, tp?: number) => {
+  const buildBody = (lots: number, sl?: number, tp?: number) => {
     const b: Record<string, any> = {
       instrument: symbol,
       side: params.side === "BUY" ? "buy" : "sell",
-      volume: params.lots.toFixed(2),
+      volume: lots.toFixed(2),
       comment: (params.comment || "GoldPortal").slice(0, 64),
     };
     if (sl !== undefined && Number.isFinite(sl)) b.stop_loss_price = sl.toFixed(2);
@@ -622,8 +671,8 @@ export async function placeExnessGoldMarketOrder(
     return b;
   };
 
-  const primary = clampLevels(1.5);
-  let body = buildBody(primary.sl, primary.tp);
+  let activeLevels = clampLevels(1.5);
+  let body = buildBody(activeLevels.lots, activeLevels.sl, activeLevels.tp);
 
   let ack: { operation_id?: string; client_request_id?: string; status: string } | undefined;
   try {
@@ -640,8 +689,8 @@ export async function placeExnessGoldMarketOrder(
     ));
   } catch (err: any) {
     if (String(err?.message || "").includes("5005") || String(err?.message || "").includes("INVALID_PRICE_LEVELS")) {
-      const wider = clampLevels(2.8);
-      body = buildBody(wider.sl, wider.tp);
+      activeLevels = clampLevels(2.8);
+      body = buildBody(activeLevels.lots, activeLevels.sl, activeLevels.tp);
       ({ data: ack } = await exnessAccountFetch<{
         operation_id?: string;
         client_request_id?: string;
@@ -669,16 +718,17 @@ export async function placeExnessGoldMarketOrder(
     .filter((p) => p.symbol === symbol && p.side === params.side)
     .sort((a, b) => b.openTime - a.openTime);
   const latestPos = matching[0];
+  const opNum = Number(ack?.operation_id || 0);
 
   return {
     success: true,
-    ticket: latestPos?.positionId || Number(ack?.operation_id || 0),
-    deal: Number(ack?.operation_id || 0),
-    lots: latestPos?.lots || params.lots,
+    ticket: latestPos?.positionId || (Number.isFinite(opNum) ? opNum : 0),
+    deal: Number.isFinite(opNum) ? opNum : 0,
+    lots: latestPos?.lots || activeLevels.lots,
     price: latestPos?.entryPrice || snap?.spot?.mid || 0,
     symbol,
-    sl: params.stopLossPrice,
-    tp: params.takeProfitPrice,
+    sl: activeLevels.sl,
+    tp: activeLevels.tp,
     confirmed: Boolean(latestPos) || confirmed,
   };
 }
@@ -743,8 +793,14 @@ export async function closeExnessGoldPosition(
   positionId: number,
   pct = 100
 ) {
+  if (!Number.isFinite(positionId) || positionId <= 0) {
+    throw new Error(`Invalid Exness positionId: ${positionId}`);
+  }
+  if (!Number.isFinite(pct) || pct <= 0 || pct > 100) {
+    throw new Error(`Invalid Exness close percentage: ${pct}`);
+  }
   let volumeParam = "";
-  if (pct > 0 && pct < 100) {
+  if (pct < 100) {
     const snap = await getExnessGoldSnapshot(cfg);
     const pos = snap.positions.find((p) => Number(p.positionId) === Number(positionId));
     if (pos && pos.lots > 0.01) {

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireAdmin } from "@/lib/session";
 import { fetchPaginatedGoldCandles, SUPPORTED_TIMEFRAMES } from "@/lib/goldData";
 import { ALL_GOLD_STRATEGIES, GoldStrategyId, GoldTimeframe } from "@/lib/goldConstants";
 import { runGoldBacktestAsync, runMultiStrategyScanAsync } from "@/lib/goldBacktester";
@@ -68,10 +69,10 @@ async function runSinglePassComparisons(params: {
         maxDrawdownPct: 0,
       },
       outOfSample: {
-        totalTrades: Math.max(0, Math.round(trades * 0.2)),
-        winRate,
+        totalTrades: s?.oosTrades ?? 0,
+        winRate: s?.oosWinRate ?? 0,
         netProfit: oosNetProfit,
-        profitFactor,
+        profitFactor: s?.oosProfitFactor ?? 0,
       },
       recencyScore,
       decayingRecently,
@@ -86,6 +87,8 @@ async function runSinglePassComparisons(params: {
 export async function POST(req: NextRequest) {
   const deadlineMs = Date.now() + 55000; // Always finish well before Cloudflare's 100s timeout
   try {
+    const auth = await requireAdmin(req);
+    if (!auth.ok) return auth.response;
     const body = await req.json();
     const rawTf = String(body.timeframe || "15m") as GoldTimeframe;
     const timeframe: GoldTimeframe = SUPPORTED_TIMEFRAMES.includes(rawTf) ? rawTf : "15m";

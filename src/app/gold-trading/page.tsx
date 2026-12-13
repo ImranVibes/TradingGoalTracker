@@ -925,6 +925,11 @@ export default function GoldTradingPortalPage() {
     }
   };
 
+  const exnessActive = Boolean(exnessInfo?.connected && exnessInfo?.enabled && exnessInfo?.snapshot);
+  const mt5Active = !exnessActive && Boolean(mt5Info?.connected && mt5Info?.enabled && mt5Info?.snapshot);
+  const binanceActive = !exnessActive && !mt5Active && Boolean(binanceInfo?.connected && binanceInfo?.enabled && binanceInfo?.snapshot);
+  const localDemoActive = !exnessActive && !mt5Active && !binanceActive && !connected;
+
   const executeOrder = async (
     side: "BUY" | "SELL",
     lots = orderLots,
@@ -932,38 +937,20 @@ export default function GoldTradingPortalPage() {
     tpDist = tpDistance,
     comment = "GoldPortalManual"
   ) => {
+    if (orderType !== "MARKET" && !localDemoActive) {
+      showToast("err", "Pending LIMIT/STOP orders are only supported on Local Demo. Switch to MARKET or Local Demo.");
+      return;
+    }
+    const cid = `m-${side}-${lots}-${Math.round(slDist * 10)}-${Math.round(tpDist * 10)}-${Math.floor(Date.now() / 15000)}`;
     setOrderBusy(true);
     try {
-      if (connected) {
-        const res = await fetch("/api/ctrader/order", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "market",
-            side,
-            lots,
-            slDistance: slDist,
-            tpDistance: tpDist,
-            comment,
-          }),
-        });
-        const data = await res.json();
-        if (data.success) {
-          const msg = `${side} ${lots} lots XAUUSD (cTrader) submitted!`;
-          showToast("ok", msg);
-          triggerOrderVoice("placed", side, `manual_open_${side}`);
-          triggerBrowserNotification("Trade Executed", msg);
-          refreshPortal(selectedTf);
-        } else {
-          showToast("err", data.error || "Order rejected");
-        }
-      } else if (exnessInfo?.connected && exnessInfo?.enabled) {
+      if (exnessActive) {
         const res = await fetch("/api/gold-portal/exness", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "order",
-            cid: `m-${side}-${lots}-${Math.round(slDist * 10)}-${Math.round(tpDist * 10)}-${Math.floor(Date.now() / 15000)}`,
+            cid,
             source: "manual",
             side,
             lots,
@@ -987,7 +974,7 @@ export default function GoldTradingPortalPage() {
         } else {
           showToast("err", data.error || "Exness order rejected");
         }
-      } else if (mt5Info?.connected && mt5Info?.enabled) {
+      } else if (mt5Active) {
         const res = await fetch("/api/gold-portal/mt5", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -995,7 +982,7 @@ export default function GoldTradingPortalPage() {
             action: "order",
             // Bucketed client order id: a double click or a retried request within 15s returns
             // the same fill instead of opening a second position.
-            cid: `m-${side}-${lots}-${Math.round(slDist * 10)}-${Math.round(tpDist * 10)}-${Math.floor(Date.now() / 15000)}`,
+            cid,
             source: "manual",
             side,
             lots,
@@ -1019,12 +1006,13 @@ export default function GoldTradingPortalPage() {
         } else {
           showToast("err", data.error || "MT5 order failed");
         }
-      } else if (binanceInfo?.connected && binanceInfo?.enabled) {
+      } else if (binanceActive) {
         const res = await fetch("/api/gold-portal/binance", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "order",
+            cid,
             side,
             qtyOz: bnSizeUnit === "XAU" ? lots : undefined,
             usdAmount: bnSizeUnit === "USD" ? bnUsdAmount : undefined,
@@ -1044,12 +1032,37 @@ export default function GoldTradingPortalPage() {
         } else {
           showToast("err", data.error || "Binance order failed");
         }
+      } else if (connected) {
+        const res = await fetch("/api/ctrader/order", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "market",
+            cid,
+            side,
+            lots,
+            slDistance: slDist,
+            tpDistance: tpDist,
+            comment,
+          }),
+        });
+        const data = await res.json();
+        if (data.success) {
+          const msg = `${side} ${lots} lots XAUUSD (cTrader) submitted!`;
+          showToast("ok", msg);
+          triggerOrderVoice("placed", side, `manual_open_${side}`);
+          triggerBrowserNotification("Trade Executed", msg);
+          refreshPortal(selectedTf);
+        } else {
+          showToast("err", data.error || "Order rejected");
+        }
       } else {
         // Execute on Persistent Local Demo Account
         const isPending = orderType !== "MARKET";
         const payload = isPending
           ? {
               action: "pending",
+              cid,
               orderType,
               side,
               lots,
@@ -1101,7 +1114,49 @@ export default function GoldTradingPortalPage() {
   const closePos = async (pos: CTraderPosition, closePct = 100) => {
     setOrderBusy(true);
     try {
-      if (connected) {
+      if (exnessActive) {
+        const res = await fetch("/api/gold-portal/exness", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "close", positionId: pos.positionId, closePct }),
+        });
+        const data = await res.json();
+        if (data.success) {
+          showToast("ok", `Closed ${closePct}% of Exness #${pos.positionId}`);
+          triggerOrderVoice("closed", pos.side, `closed_${pos.positionId}`);
+          refreshPortal(selectedTf);
+        } else {
+          showToast("err", data.error || "Failed to close Exness position");
+        }
+      } else if (mt5Active) {
+        const res = await fetch("/api/gold-portal/mt5", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "close", positionId: pos.positionId, closePct }),
+        });
+        const data = await res.json();
+        if (data.success) {
+          showToast("ok", `Closed ${closePct}% of MT5 #${pos.positionId}`);
+          triggerOrderVoice("closed", pos.side, `closed_${pos.positionId}`);
+          refreshPortal(selectedTf);
+        } else {
+          showToast("err", data.error || "Failed to close MT5 position");
+        }
+      } else if (binanceActive) {
+        const res = await fetch("/api/gold-portal/binance", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "close", positionId: pos.positionId, side: pos.side, closePct }),
+        });
+        const data = await res.json();
+        if (data.success) {
+          showToast("ok", `Closed ${closePct}% of Binance XAUUSDT position`);
+          triggerOrderVoice("closed", pos.side, `closed_${pos.positionId}`);
+          refreshPortal(selectedTf);
+        } else {
+          showToast("err", data.error || "Failed to close Binance position");
+        }
+      } else if (connected) {
         const res = await fetch("/api/ctrader/order", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1119,48 +1174,6 @@ export default function GoldTradingPortalPage() {
         } else {
           showToast("err", data.error || "Failed to close position");
         }
-      } else if (exnessInfo?.connected && exnessInfo?.enabled) {
-        const res = await fetch("/api/gold-portal/exness", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "close", positionId: pos.positionId, closePct }),
-        });
-        const data = await res.json();
-        if (data.success) {
-          showToast("ok", `Closed ${closePct}% of Exness #${pos.positionId}`);
-          triggerOrderVoice("closed", pos.side, `closed_${pos.positionId}`);
-          refreshPortal(selectedTf);
-        } else {
-          showToast("err", data.error || "Failed to close Exness position");
-        }
-      } else if (mt5Info?.connected && mt5Info?.enabled) {
-        const res = await fetch("/api/gold-portal/mt5", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "close", positionId: pos.positionId, closePct }),
-        });
-        const data = await res.json();
-        if (data.success) {
-          showToast("ok", `Closed ${closePct}% of MT5 #${pos.positionId}`);
-          triggerOrderVoice("closed", pos.side, `closed_${pos.positionId}`);
-          refreshPortal(selectedTf);
-        } else {
-          showToast("err", data.error || "Failed to close MT5 position");
-        }
-      } else if (binanceInfo?.connected && binanceInfo?.enabled) {
-        const res = await fetch("/api/gold-portal/binance", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "close", closePct }),
-        });
-        const data = await res.json();
-        if (data.success) {
-          showToast("ok", `Closed ${closePct}% of Binance XAUUSDT position`);
-          triggerOrderVoice("closed", pos.side, `closed_${pos.positionId}`);
-          refreshPortal(selectedTf);
-        } else {
-          showToast("err", data.error || "Failed to close Binance position");
-        }
       } else {
         const res = await fetch("/api/gold-portal/demo", {
           method: "POST",
@@ -1176,6 +1189,8 @@ export default function GoldTradingPortalPage() {
           showToast("ok", `Closed ${closePct}% of #${pos.positionId} (Local Demo)`);
           triggerOrderVoice("closed", pos.side, `closed_${pos.positionId}`);
           refreshPortal(selectedTf);
+        } else {
+          showToast("err", data.error || "Failed to close Local Demo position");
         }
       }
     } finally {
@@ -1193,25 +1208,30 @@ export default function GoldTradingPortalPage() {
       : connected
       ? "/api/ctrader/order"
       : "/api/gold-portal/demo";
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "amend",
-        positionId: pos.positionId,
-        stopLoss: newSl,
-        takeProfit: newTp,
-      }),
-    });
-    const data = await res.json();
-    if (data.success) {
-      showToast(
-        "ok",
-        `Updated #${pos.positionId}: ${newTp ? `TP $${newTp.toFixed(2)}` : ""} ${newSl ? `SL $${newSl.toFixed(2)}` : ""}`.trim()
-      );
-      refreshPortal(selectedTf);
-    } else {
-      showToast("err", data.error || "Failed to update SL/TP");
+    setOrderBusy(true);
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "amend",
+          positionId: pos.positionId,
+          stopLoss: newSl,
+          takeProfit: newTp,
+        }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        showToast(
+          "ok",
+          `Updated #${pos.positionId}: ${newTp ? `TP $${newTp.toFixed(2)}` : ""} ${newSl ? `SL $${newSl.toFixed(2)}` : ""}`.trim()
+        );
+        refreshPortal(selectedTf);
+      } else {
+        showToast("err", data.error || "Failed to update SL/TP");
+      }
+    } finally {
+      setOrderBusy(false);
     }
   };
 
@@ -1221,22 +1241,27 @@ export default function GoldTradingPortalPage() {
   };
 
   const handleKillSwitch = async () => {
-    await updateConfig({ mode: "OFF" });
-    if (connected && snapshot?.positions?.length > 0) {
-      await fetch("/api/ctrader/order", {
+    setOrderBusy(true);
+    try {
+      const res = await fetch("/api/gold-portal/kill", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "close_all" }),
+        body: JSON.stringify({ flatten: true, reason: "Manual kill switch" }),
       });
-    } else if (!connected && localDemo?.metrics?.positions?.length > 0) {
-      await fetch("/api/gold-portal/demo", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "close_all" }),
-      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.success && (data?.failed ?? 0) === 0) {
+        showToast("ok", "KILL SWITCH TRIGGERED: Bot disarmed & open positions closed.");
+      } else if (data?.halted) {
+        showToast("err", `Bot disarmed, but ${data?.failed ?? "some"} position close(s) failed — verify broker immediately!`);
+      } else {
+        showToast("err", data?.error || "Kill switch failed — verify bot mode and open positions!");
+      }
+      refreshPortal(selectedTf);
+    } catch (err: any) {
+      showToast("err", err?.message || "Kill switch request failed!");
+    } finally {
+      setOrderBusy(false);
     }
-    showToast("ok", "KILL SWITCH TRIGGERED: Bot disarmed & open positions closed.");
-    refreshPortal(selectedTf);
   };
 
   const syncAutoScanJob = useCallback(async (fromPoll = false) => {
@@ -1339,18 +1364,24 @@ export default function GoldTradingPortalPage() {
   };
 
   const applyRiskPreset = (pct: number) => {
-    const eq = connected ? snapshot?.equity || 100 : localDemo?.metrics?.equity || 10000;
+    const eq = exnessActive
+      ? exnessInfo.snapshot.equity || 100
+      : mt5Active
+      ? mt5Info.snapshot.equity || 100
+      : binanceActive
+      ? binanceInfo.snapshot.equity || 100
+      : connected
+      ? snapshot?.equity || 100
+      : localDemo?.metrics?.equity || 10000;
+    const contractOz = binanceActive ? 1 : 100;
     const riskDollars = eq * (pct / 100);
     const lots = Math.max(
       0.01,
-      Math.min(config?.maxLots || 0.5, Math.floor((riskDollars / (slDistance * 100)) * 100) / 100)
+      Math.min(config?.maxLots || 0.5, Math.floor((riskDollars / (slDistance * contractOz)) * 100) / 100)
     );
     setOrderLots(lots);
   };
 
-  const exnessActive = Boolean(exnessInfo?.connected && exnessInfo?.enabled && exnessInfo?.snapshot);
-  const mt5Active = !exnessActive && Boolean(mt5Info?.connected && mt5Info?.enabled && mt5Info?.snapshot);
-  const binanceActive = !exnessActive && !mt5Active && Boolean(binanceInfo?.connected && binanceInfo?.enabled && binanceInfo?.snapshot);
   const liveBid = exnessActive
     ? exnessInfo.snapshot.spot.bid || telemetry?.price || 0
     : mt5Active
@@ -1559,7 +1590,7 @@ export default function GoldTradingPortalPage() {
                 }
               }}
               className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition ${
-                !exnessActive && !mt5Active
+                localDemoActive
                   ? "bg-amber-500 text-slate-950"
                   : "text-slate-400 hover:text-white"
               }`}
@@ -2103,6 +2134,8 @@ export default function GoldTradingPortalPage() {
               onLoadMoreHistory={loadMoreHistory}
               focusTimestamp={focusTimestamp}
               onAmendPosition={amendPosition}
+              liveMarkPrice={liveBid || undefined}
+              contractSize={binanceActive ? 1 : 100}
             />
           </div>
 
@@ -2230,7 +2263,7 @@ export default function GoldTradingPortalPage() {
 
           {rightTab === "ticket" ? (
             <div className="p-4 space-y-4">
-              {!connected && !binanceActive && (
+              {localDemoActive && (
                 <div className="p-2.5 rounded-xl bg-sky-500/10 border border-sky-500/30 text-[11px] text-sky-200 flex items-center justify-between gap-2">
                   <span>Using <strong>Persistent Local Demo</strong> (no cTrader needed)</span>
                   <a
@@ -2285,7 +2318,7 @@ export default function GoldTradingPortalPage() {
                 </div>
               )}
 
-              {!connected && (
+              {localDemoActive && (
                 <div className="grid grid-cols-3 gap-1 bg-slate-950/70 border border-slate-800/80 rounded-lg p-0.5">
                   {(["MARKET", "LIMIT", "STOP"] as const).map((ot) => (
                     <button
@@ -2303,7 +2336,7 @@ export default function GoldTradingPortalPage() {
                 </div>
               )}
 
-              {!connected && orderType !== "MARKET" && (
+              {localDemoActive && orderType !== "MARKET" && (
                 <div>
                   <label className="block text-xs text-slate-400 mb-1">Trigger Price ($)</label>
                   <input
@@ -2505,7 +2538,13 @@ export default function GoldTradingPortalPage() {
                 <div className="flex justify-between">
                   <span className="text-slate-400">Required Margin:</span>
                   <span className="text-slate-200">
-                    ${(((orderLots * 100 * (liveBid || 2650)) / Math.max(1, leverageVal))).toFixed(2)}
+                    ${(
+                      (binanceActive
+                        ? bnSizeUnit === "USD"
+                          ? bnUsdAmount
+                          : orderLots * (liveBid || 2650)
+                        : orderLots * 100 * (liveBid || 2650)) / Math.max(1, leverageVal)
+                    ).toFixed(2)}
                   </span>
                 </div>
                 {liveBid > 0 && (

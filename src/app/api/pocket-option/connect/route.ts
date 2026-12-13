@@ -8,6 +8,7 @@ import {
   savePocketOptionConfigAsync,
   toPoConfigView,
 } from "@/lib/pocketOptionBridge";
+import { notifyPocketOptionError } from "@/lib/binaryTelegram";
 
 export const dynamic = "force-dynamic";
 
@@ -128,6 +129,10 @@ export async function POST(req: NextRequest) {
           ? "Pocket Option bridge connection failed"
           : undefined;
 
+    if (bridgeError) {
+      void notifyPocketOptionError(`SSID Connect (${saved.accountMode})`, bridgeError);
+    }
+
     return NextResponse.json(
       {
         ok: bridge.ok,
@@ -139,8 +144,10 @@ export async function POST(req: NextRequest) {
       { status: bridge.ok ? 200 : bridge.status }
     );
     } catch (err: any) {
+      const errMsg = err?.message || "Unexpected error connecting to Pocket Option";
+      void notifyPocketOptionError("SSID Connect Exception", errMsg);
       return NextResponse.json(
-        { ok: false, error: err?.message || "Unexpected error connecting to Pocket Option" },
+        { ok: false, error: errMsg },
         { status: 500 }
       );
     }

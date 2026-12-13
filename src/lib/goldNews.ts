@@ -231,7 +231,8 @@ export function evaluateNewsLockout(
   const relevant = events
     .map((e) => ({ ...e, minutesUntil: Math.round((e.timestampMs - now) / 60000) }))
     .filter((e) => {
-      if (e.impact === "LOW") return true;
+      if (!restrictions.blockUsdOnly) return true;
+      if (e.impact === "LOW") return false;
       return e.country.toUpperCase() === "USD" || e.country.toUpperCase() === "ALL" || e.impact === "VERY_HIGH";
     });
 

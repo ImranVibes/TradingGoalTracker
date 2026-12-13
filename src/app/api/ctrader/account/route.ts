@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireAdmin } from "@/lib/session";
 import { z } from "zod";
 import {
   clearStoredCTraderSession,
@@ -22,6 +23,8 @@ const AccountActionSchema = z.discriminatedUnion("action", [
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = await requireAdmin(req);
+    if (!auth.ok) return auth.response;
     const body = await req.json();
     const parsed = AccountActionSchema.safeParse(body);
     if (!parsed.success) {

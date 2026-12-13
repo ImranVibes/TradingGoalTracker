@@ -29,6 +29,9 @@ export function checkPostCloseReentry(
   nowMs: number,
   cooldownMinutes: number
 ): { blocked: boolean; reason: string } {
+  if (!Number.isFinite(currentPrice) || currentPrice <= 0 || !Number.isFinite(atr)) {
+    return { blocked: true, reason: "Invalid price/ATR for post-close reentry check" };
+  }
   if (!last || last.side !== side) return { blocked: false, reason: "" };
 
   const elapsedMs = nowMs - last.closedAt;

@@ -81,15 +81,27 @@ export function currentSessionBucket(now: Date): "ASIAN" | "LONDON" | "NEW_YORK"
 /** True when the broker is in its daily rollover window (spreads blow out). */
 export function inRolloverWindow(now: Date, bufferMins: number): boolean {
   const minutesOfDay = now.getUTCHours() * 60 + now.getUTCMinutes();
-  // Broker rollovers are quoted in server time; the server is UTC+2/+3. Treat the daily boundary
-  // generously: this is a safety window, so err on the side of not trading.
-  return minutesOfDay <= bufferMins || minutesOfDay >= 24 * 60 - bufferMins;
+  // Check both 00:00 UTC and 21:00 / 22:00 UTC (00:00 broker server time in UTC+2/+3).
+  const nearUtcMidnight = minutesOfDay <= bufferMins || minutesOfDay >= 24 * 60 - bufferMins;
+  const nearUtcPlus3Midnight = Math.abs(minutesOfDay - 21 * 60) <= bufferMins;
+  const nearUtcPlus2Midnight = Math.abs(minutesOfDay - 22 * 60) <= bufferMins;
+  return nearUtcMidnight || nearUtcPlus3Midnight || nearUtcPlus2Midnight;
 }
 
 export function evaluateGoldGuards(input: GoldGuardInput, guards: GoldExecutionGuards): GoldGuardVerdict {
   const contractSizeOz = input.contractSizeOz && input.contractSizeOz > 0 ? input.contractSizeOz : 100;
   const blockers: string[] = [];
   const warnings: string[] = [];
+
+  if (!Number.isFinite(input.newLots) || input.newLots <= 0) {
+    blockers.push("Invalid lot size (must be finite and > 0)");
+  }
+  if (!Number.isFinite(input.entryPrice) || input.entryPrice <= 0) {
+    blockers.push("Invalid entry price (must be finite and > 0)");
+  }
+  if (!Number.isFinite(input.stopLossPrice) || input.stopLossPrice <= 0) {
+    blockers.push("Invalid stop-loss price (must be finite and > 0)");
+  }
 
   if (guards.requireBrokerFeed && input.feedSource !== "EXNESS_API" && input.feedSource !== "MT5_BROKER") {
     blockers.push(
@@ -99,12 +111,20 @@ export function evaluateGoldGuards(input: GoldGuardInput, guards: GoldExecutionG
     );
   }
 
-  if (guards.maxSpreadUsd > 0 && input.spreadUsd !== null && input.spreadUsd > guards.maxSpreadUsd) {
-    blockers.push(`Spread $${input.spreadUsd.toFixed(2)} exceeds the $${guards.maxSpreadUsd.toFixed(2)} cap`);
+  if (guards.maxSpreadUsd > 0) {
+    if (input.spreadUsd === null && guards.requireBrokerFeed) {
+      blockers.push("Broker spread unavailable (fail-closed)");
+    } else if (input.spreadUsd !== null && (!Number.isFinite(input.spreadUsd) || input.spreadUsd > guards.maxSpreadUsd)) {
+      blockers.push(`Spread $${Number(input.spreadUsd).toFixed(2)} exceeds the $${guards.maxSpreadUsd.toFixed(2)} cap`);
+    }
   }
 
-  if (guards.maxQuoteAgeSec > 0 && input.quoteAgeSec !== null && input.quoteAgeSec > guards.maxQuoteAgeSec) {
-    blockers.push(`Quote is ${Math.round(input.quoteAgeSec)}s old (max ${guards.maxQuoteAgeSec}s)`);
+  if (guards.maxQuoteAgeSec > 0) {
+    if (input.quoteAgeSec === null && guards.requireBrokerFeed) {
+      blockers.push("Broker quote age unavailable (fail-closed)");
+    } else if (input.quoteAgeSec !== null && (!Number.isFinite(input.quoteAgeSec) || input.quoteAgeSec > guards.maxQuoteAgeSec)) {
+      blockers.push(`Quote is ${Math.round(Number(input.quoteAgeSec))}s old (max ${guards.maxQuoteAgeSec}s)`);
+    }
   }
 
   if (inRolloverWindow(input.now, guards.session.rolloverBufferMins)) {

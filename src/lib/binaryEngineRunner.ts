@@ -44,6 +44,7 @@ import {
   DEFAULT_BINARY_TELEGRAM_BOT_TOKEN,
   DEFAULT_BINARY_TELEGRAM_CHAT_ID,
   notifyBinaryError,
+  notifyPocketOptionError,
   notifyUserTradeEvent,
 } from "./binaryTelegram";
 import {
@@ -928,8 +929,15 @@ export async function executeBinaryTradeNow(params: {
         durationSec,
       });
       if (!res.ok || !res.orderId) {
+        const errMsg = res.error || "Pocket Option order rejected";
+        void notifyPocketOptionError(
+          `Order (${params.symbol})`,
+          errMsg,
+          config.telegramBotToken,
+          config.telegramChatId
+        );
         await saveBinaryEngineState(state);
-        return { ok: false, error: res.error || "Pocket Option order rejected" };
+        return { ok: false, error: errMsg };
       }
 
       const key = `${params.symbol}:${params.timeframe || "1m"}`;
@@ -976,6 +984,12 @@ export async function executeBinaryTradeNow(params: {
     } catch (err: any) {
       const errMsg = err?.message || "Unknown Pocket Option bridge error";
       appendLog(state, "WARN", `Pocket Option order failed: ${errMsg}`);
+      void notifyPocketOptionError(
+        `Order Exception (${params.symbol})`,
+        errMsg,
+        config.telegramBotToken,
+        config.telegramChatId
+      );
       await saveBinaryEngineState(state);
       return { ok: false, error: errMsg };
     }
@@ -1850,10 +1864,27 @@ export async function runBinaryEngineCycle(
           state.poBalance = poBal.balance;
           state.poBalanceCurrency = poBal.currency;
         } else {
-          logBinaryFailure("Pocket Option bridge session", { message: poBal ? "bridge online but not connected" : "bridge unreachable" });
+          const bridgeMsg = poBal ? "bridge online but not connected" : "bridge unreachable";
+          logBinaryFailure("Pocket Option bridge session", { message: bridgeMsg });
+          if (config.autoTradeEnabled) {
+            void notifyPocketOptionError(
+              "Bridge Session",
+              bridgeMsg,
+              config.telegramBotToken,
+              config.telegramChatId
+            );
+          }
         }
-      } catch (err) {
+      } catch (err: any) {
         logBinaryFailure("Pocket Option bridge balance sync", err);
+        if (config.autoTradeEnabled) {
+          void notifyPocketOptionError(
+            "Bridge Balance Sync",
+            err?.message || "Pocket Option balance sync failed",
+            config.telegramBotToken,
+            config.telegramChatId
+          );
+        }
       }
     }
 
@@ -2430,8 +2461,14 @@ export async function runBinaryEngineCycle(
           );
         }
         state.poOpenContracts = stillOpen;
-      } catch (err) {
+      } catch (err: any) {
         logBinaryFailure("Pocket Option settlement poll", err);
+        void notifyPocketOptionError(
+          "Settlement Poll",
+          err?.message || "Pocket Option settlement poll failed",
+          config.telegramBotToken,
+          config.telegramChatId
+        );
       }
     }
 

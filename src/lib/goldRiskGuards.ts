@@ -34,7 +34,7 @@ export function evaluateLiveCircuitBreaker(input: CircuitBreakerInput): {
   }
 
   const maxDdPct = input.maxDrawdownPct ?? 15;
-  if (input.maxDailyLossPct < 100 && maxDdPct > 0 && input.balance > 0 && input.equity < input.balance) {
+  if (maxDdPct > 0 && input.balance > 0 && input.equity < input.balance) {
     const floatingDdPct = ((input.balance - input.equity) / input.balance) * 100;
     if (floatingDdPct >= maxDdPct) {
       return {
@@ -89,6 +89,12 @@ export function evaluateDirectionalExposure(params: {
     };
   }
 
+  if (!Number.isFinite(params.newPrice) || params.newPrice <= 0) {
+    return { blocked: true, reason: "Invalid entry price for exposure check" };
+  }
+  if (!Number.isFinite(params.atr) || params.atr < 0) {
+    return { blocked: true, reason: "Invalid ATR for exposure check" };
+  }
   const minClusterDist = Math.max(1.0, params.atr * 1.2);
   const tooClose = sameSide.find((p) => Math.abs(p.entryPrice - params.newPrice) < minClusterDist);
   if (tooClose) {
@@ -172,7 +178,13 @@ export function consolidateBinanceGoldPositions(rawRows: any[]): ConsolidatedBin
     const rPnl = Number(t.realizedPnl || 0);
     const ts = Number(t.time || 0);
     const rawPosSide = String(t.positionSide || "BOTH").toUpperCase();
-    const isClose = Math.abs(rPnl) > 0;
+    const oppositeOneWay: "BUY" | "SELL" = t.side === "SELL" ? "BUY" : "SELL";
+    const isClose =
+      rawPosSide === "LONG"
+        ? t.side === "SELL"
+        : rawPosSide === "SHORT"
+        ? t.side === "BUY"
+        : Math.abs(rPnl) > 0 || (active[oppositeOneWay]?.openQty ?? 0) > 1e-8;
     const inferredPosSide: "BUY" | "SELL" = isClose
       ? t.side === "SELL"
         ? "BUY"
@@ -254,7 +266,7 @@ export function clampSlDistanceInsideLiquidation(params: {
   const isIsolated = (params.marginType || "ISOLATED").toUpperCase() === "ISOLATED";
   // Isolated liquidation occurs around ~0.55-0.65 / leverage; keep SL <= 0.40 / leverage
   const factor = isIsolated ? 0.40 : 0.75;
-  const maxSafeSlDist = Math.max(1.5, Number((params.entryPrice * (factor / lev)).toFixed(2)));
+  const maxSafeSlDist = Math.max(0.1, Number((params.entryPrice * (factor / lev)).toFixed(2)));
   if (params.slDistance > maxSafeSlDist) {
     return { slDistance: maxSafeSlDist, clamped: true, maxSafeSlDist };
   }

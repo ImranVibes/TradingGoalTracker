@@ -1,11 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireAdmin } from "@/lib/session";
 import { deleteGoldPreset, listGoldPresets, saveGoldPreset } from "@/lib/goldPresets";
 import { getGoldPortalConfig, saveGoldPortalConfig } from "@/lib/goldEngine";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
+    const auth = await requireAdmin(req);
+    if (!auth.ok) return auth.response;
     const presets = await listGoldPresets();
     return NextResponse.json({ success: true, presets });
   } catch (err: any) {
@@ -18,6 +21,8 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = await requireAdmin(req);
+    if (!auth.ok) return auth.response;
     const body = await req.json();
 
     if (body.action === "save") {

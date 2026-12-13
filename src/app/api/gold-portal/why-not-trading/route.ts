@@ -1,4 +1,5 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+import { requireAdmin } from "@/lib/session";
 import { getGoldPortalConfig, getGoldEngineState } from "@/lib/goldEngine";
 import { getGoldMt5Config, getMt5GoldSnapshot } from "@/lib/goldMt5";
 import { getLastGoldFeedMeta } from "@/lib/goldFeed";
@@ -15,8 +16,10 @@ export const dynamic = "force-dynamic";
  * "Why did it not trade?" - every gate the bot has to pass, with its live value and verdict.
  * Previously this knowledge only existed as strings buried in the audit log.
  */
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
+    const auth = await requireAdmin(req);
+    if (!auth.ok) return auth.response;
     const config = await getGoldPortalConfig();
     const state = await getGoldEngineState();
     const mt5Cfg = await getGoldMt5Config().catch(() => null);

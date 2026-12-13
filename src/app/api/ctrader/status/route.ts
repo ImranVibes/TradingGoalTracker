@@ -1,4 +1,5 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+import { requireAdmin } from "@/lib/session";
 import {
   fetchAccountSnapshot,
   fetchAllLinkedAccounts,
@@ -10,8 +11,10 @@ import {
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
+    const auth = await requireAdmin(req);
+    if (!auth.ok) return auth.response;
     const accessToken = await getValidAccessToken();
     if (!accessToken) {
       return NextResponse.json({

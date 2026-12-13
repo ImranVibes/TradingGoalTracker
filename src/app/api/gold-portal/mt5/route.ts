@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireAdmin } from "@/lib/session";
 import {
   amendMt5GoldSLTP,
   closeMt5GoldPosition,
@@ -33,8 +34,10 @@ import { notifyGoldError, notifyGoldTradeOpened } from "@/lib/goldTelegram";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
+    const auth = await requireAdmin(req);
+    if (!auth.ok) return auth.response;
     const cfg = await getGoldMt5Config();
     if (!cfg || !cfg.login || !cfg.server) {
       return NextResponse.json({
@@ -80,6 +83,8 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = await requireAdmin(req);
+    if (!auth.ok) return auth.response;
     const body = await req.json();
 
     if (body.action === "connect") {
@@ -213,7 +218,10 @@ export async function POST(req: NextRequest) {
           : tpDist > 0
             ? side === "BUY" ? mid + tpDist : mid - tpDist
             : 0;
-        const lots = Math.max(0.01, Number(body.lots || 0.01));
+        const lots = Number(body.lots);
+        if (!Number.isFinite(lots) || lots < 0.01 || lots > 50) {
+          return NextResponse.json({ success: false, error: "Invalid lot size (0.01 - 50)" }, { status: 400 });
+        }
 
         // Feed freshness, measured on the terminal clock that produced the last candle.
         let candleAge: number | null = null;
@@ -242,6 +250,9 @@ export async function POST(req: NextRequest) {
             const lock = evaluateNewsLockout(calendar.events, restrictions);
             newsLocked = lock.isLocked;
             newsReason = lock.reason;
+          } else if (restrictions.enabled && calendar.error) {
+            newsLocked = true;
+            newsReason = `Economic calendar unavailable (${calendar.error}) — fail-closed`;
           }
         } catch {
           newsLocked = false;

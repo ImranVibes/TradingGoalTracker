@@ -1,4 +1,4 @@
-import { getSettingValue, setSettingValue } from "./db";
+import { acquireDistributedLock, getSettingValue, releaseDistributedLock, setSettingValue } from "./db";
 import { DEFAULT_BINARY_TELEGRAM_BOT_TOKEN } from "./binaryTelegram";
 import type { analyzeGoldSignals, GoldSignal, MarketCondition } from "./goldEngine";
 import {
@@ -719,6 +719,8 @@ export async function processTelegramSignalTick(params: {
   newsLocked: boolean;
   botAutoBreakeven?: boolean;
   botAutoTrailingStop?: boolean;
+  preferredSignal?: GoldSignal | null;
+  botTradingStyle?: "INTRADAY" | "SCALPING" | "BOTH";
   now?: number;
 }): Promise<void> {
   const {
@@ -730,11 +732,18 @@ export async function processTelegramSignalTick(params: {
     newsLocked,
     botAutoBreakeven,
     botAutoTrailingStop,
+    preferredSignal,
+    botTradingStyle,
   } = params;
   const now = params.now ?? Date.now();
   if (!Number.isFinite(livePrice) || livePrice <= 0) return;
 
-  const cfg = await getGoldTelegramSignalConfig();
+  const lockOwner = `tg_tick_${now}_${Math.random().toString(36).slice(2, 7)}`;
+  if (!(await acquireDistributedLock("gold_tg_signal_tick_lock_v1", lockOwner, 20000))) {
+    return;
+  }
+  try {
+    const cfg = await getGoldTelegramSignalConfig();
   const state = await getGoldTelegramSignalState();
   let dirty = false;
 
@@ -1071,7 +1080,15 @@ export async function processTelegramSignalTick(params: {
           if (s.side === "SELL" && !cfg.allowSell) return false;
           return true;
         });
-      const tgStyle = cfg.tradingStyle || "INTRADAY";
+      const tgStyle = botTradingStyle || cfg.tradingStyle || "INTRADAY";
+      const preferredOk =
+        preferredSignal &&
+        !preferredSignal.id.startsWith("MONITOR_") &&
+        preferredSignal.status === "ACTIVE" &&
+        ((preferredSignal.side === "BUY" && cfg.allowBuy) ||
+          (preferredSignal.side === "SELL" && cfg.allowSell))
+          ? preferredSignal
+          : undefined;
       const intradayCandidate =
         tgStyle === "SCALPING"
           ? undefined
@@ -1079,11 +1096,12 @@ export async function processTelegramSignalTick(params: {
             (cfg.multiTimeframeScan ? pickFromList(secondaryAnalysis?.signals) : undefined);
       const scalpCandidate = tgStyle === "INTRADAY" ? undefined : pickFromList(scalpSignals);
       const candidate =
-        tgStyle === "SCALPING"
+        preferredOk ||
+        (tgStyle === "SCALPING"
           ? scalpCandidate
           : tgStyle === "BOTH"
             ? scalpCandidate || intradayCandidate
-            : intradayCandidate;
+            : intradayCandidate);
 
       if (candidate) {
         // Prevent duplicate signals for same side while one is already active/pending
@@ -1095,7 +1113,10 @@ export async function processTelegramSignalTick(params: {
           const entryHigh = Number((entryMid + halfZone).toFixed(2));
 
           const atr = Math.max(0.5, analysis.overview.atr || 2.5);
-          const useSignalLevels = cfg.slMethod === "ATR_STRUCTURE" && candidate.stopLoss > 0;
+          const validCandidateSl =
+            candidate.stopLoss > 0 &&
+            (candidate.side === "BUY" ? candidate.stopLoss < entryMid - 0.5 : candidate.stopLoss > entryMid + 0.5);
+          const useSignalLevels = cfg.slMethod === "ATR_STRUCTURE" && validCandidateSl;
           const slDist =
             cfg.slMethod === "FIXED_PIPS"
               ? Math.max(cfg.pipSize * 5, pipsToPriceDelta(cfg.fixedSlPips, cfg.pipSize))
@@ -1268,5 +1289,8 @@ export async function processTelegramSignalTick(params: {
 
   if (dirty) {
     await saveGoldTelegramSignalState(state);
+  }
+  } finally {
+    await releaseDistributedLock("gold_tg_signal_tick_lock_v1", lockOwner).catch(() => {});
   }
 }

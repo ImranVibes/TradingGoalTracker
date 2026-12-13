@@ -8,7 +8,7 @@
  * so the UI can explain why nothing happened.
  */
 
-import { getSettingValue, setSettingValue } from "./db";
+import { acquireDistributedLock, getSettingValue, releaseDistributedLock, setSettingValue } from "./db";
 import { evaluateGoldGuards, DEFAULT_GOLD_GUARDS, type GoldExecutionGuards, type GoldGuardInput, type GoldSessionWindow } from "./goldGuards";
 import { evaluateLiveCircuitBreaker } from "./goldRiskGuards";
 import {
@@ -192,7 +192,7 @@ export function evaluateGoldEntry(req: GoldEntryRequest, settings: GoldRiskSetti
   if (settings.requireStopLoss && !(req.stopLossPrice > 0)) {
     blockers.push("A stop loss is required on every entry");
   }
-  if (settings.requireTakeProfit && !(req.takeProfitPrice > 0)) {
+  if (settings.requireTakeProfit && (!Number.isFinite(req.takeProfitPrice) || !(req.takeProfitPrice > 0))) {
     blockers.push("A take profit is required on every entry");
   }
   if (slDist <= 0) {
@@ -246,8 +246,12 @@ export function evaluateGoldEntry(req: GoldEntryRequest, settings: GoldRiskSetti
     }
   }
 
-  if (settings.maxCandleAgeMin > 0 && req.candleAgeMin !== null && req.candleAgeMin > settings.maxCandleAgeMin) {
-    blockers.push(`Last candle is ${req.candleAgeMin}m old (max ${settings.maxCandleAgeMin}m): feed looks frozen`);
+  if (settings.maxCandleAgeMin > 0) {
+    if (req.candleAgeMin === null && settings.requireBrokerFeed) {
+      blockers.push("Broker candle timestamp unavailable (fail-closed)");
+    } else if (req.candleAgeMin !== null && (!Number.isFinite(req.candleAgeMin) || req.candleAgeMin > settings.maxCandleAgeMin)) {
+      blockers.push(`Last candle is ${req.candleAgeMin}m old (max ${settings.maxCandleAgeMin}m): feed looks frozen`);
+    }
   }
 
   if (settings.newsBlackoutEnabled && req.newsLocked) {
@@ -321,18 +325,11 @@ interface GoldLock {
 
 /** One order at a time per account: two tabs (or the runner plus the page) must not both fire. */
 export async function acquireGoldLock(owner: string, ttlMs = 25000): Promise<boolean> {
-  const now = Date.now();
-  const cur = await getSettingValue<GoldLock>(GOLD_EXEC_LOCK_KEY);
-  if (cur && cur.expires > now && cur.owner !== owner) return false;
-  await setSettingValue(GOLD_EXEC_LOCK_KEY, { owner, expires: now + ttlMs });
-  return true;
+  return acquireDistributedLock(GOLD_EXEC_LOCK_KEY, owner, ttlMs);
 }
 
 export async function releaseGoldLock(owner: string): Promise<void> {
-  const cur = await getSettingValue<GoldLock>(GOLD_EXEC_LOCK_KEY);
-  if (cur && cur.owner === owner) {
-    await setSettingValue(GOLD_EXEC_LOCK_KEY, null);
-  }
+  await releaseDistributedLock(GOLD_EXEC_LOCK_KEY, owner);
 }
 
 export interface GoldOrderResult {

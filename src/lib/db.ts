@@ -2129,6 +2129,94 @@ export async function setSettingValue(key: string, value: any): Promise<void> {
   }
 }
 
+export async function acquireDistributedLock(key: string, owner: string, ttlMs = 25000): Promise<boolean> {
+  const now = Date.now();
+  const payload = { owner, expires: now + ttlMs };
+  const { isPostgres } = await checkConnection();
+  if (isPostgres) {
+    const p = getPool();
+    const res = await p.query(
+      `INSERT INTO tracker_settings (key, value, updated_at)
+       VALUES ($1, $2::jsonb, NOW())
+       ON CONFLICT (key) DO UPDATE
+       SET value = EXCLUDED.value, updated_at = NOW()
+       WHERE tracker_settings.value IS NULL
+          OR tracker_settings.value = 'null'::jsonb
+          OR COALESCE((tracker_settings.value->>'expires')::bigint, 0) <= $3
+          OR tracker_settings.value->>'owner' = $4
+       RETURNING key`,
+      [key, JSON.stringify(payload), now, owner]
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+  const store = loadLocalStore();
+  if (!store.settings) store.settings = {};
+  const cur = store.settings[key] as { owner?: string; expires?: number } | null | undefined;
+  if (cur && Number(cur.expires || 0) > now && cur.owner !== owner) {
+    return false;
+  }
+  store.settings[key] = payload;
+  saveLocalStore(store);
+  return true;
+}
+
+export async function releaseDistributedLock(key: string, owner: string): Promise<void> {
+  const { isPostgres } = await checkConnection();
+  if (isPostgres) {
+    const p = getPool();
+    await p.query(
+      `UPDATE tracker_settings
+       SET value = 'null'::jsonb, updated_at = NOW()
+       WHERE key = $1 AND value->>'owner' = $2`,
+      [key, owner]
+    );
+    return;
+  }
+  const store = loadLocalStore();
+  const cur = store.settings?.[key] as { owner?: string } | null | undefined;
+  if (cur && cur.owner === owner && store.settings) {
+    store.settings[key] = null;
+    saveLocalStore(store);
+  }
+}
+
+export async function updateSettingValue<T = any>(
+  key: string,
+  updater: (current: T | null) => T
+): Promise<T> {
+  const { isPostgres } = await checkConnection();
+  if (isPostgres) {
+    const p = getPool();
+    const client = await p.connect();
+    try {
+      await client.query("BEGIN");
+      const res = await client.query("SELECT value FROM tracker_settings WHERE key = $1 FOR UPDATE", [key]);
+      const current = res.rows.length > 0 && res.rows[0].value !== undefined ? (res.rows[0].value as T) : null;
+      const next = updater(current);
+      await client.query(
+        `INSERT INTO tracker_settings (key, value, updated_at)
+         VALUES ($1, $2, NOW())
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+        [key, JSON.stringify(next)]
+      );
+      await client.query("COMMIT");
+      return next;
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+  const store = loadLocalStore();
+  if (!store.settings) store.settings = {};
+  const current = (store.settings[key] as T) ?? null;
+  const next = updater(current);
+  store.settings[key] = next;
+  saveLocalStore(store);
+  return next;
+}
+
 export async function updateUserSettings(updates: Partial<UserSettings>): Promise<UserSettings> {
   const current = await getUserSettings();
   const updated: UserSettings = { ...current, ...updates };

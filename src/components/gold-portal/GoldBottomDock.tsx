@@ -439,7 +439,8 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                       </span>
                       <button
                         onClick={() => onMoveBreakeven(pos)}
-                        className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 transition"
+                        disabled={orderBusy}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-xs font-medium text-slate-200 transition"
                         title="Move Stop Loss to Entry Price + $0.20"
                       >
                         Breakeven

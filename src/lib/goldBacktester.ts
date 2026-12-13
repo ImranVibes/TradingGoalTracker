@@ -661,11 +661,14 @@ function createGoldBacktestRunner(candles: GoldCandle[], params: BacktestParams)
           const sl = Number(
             (sig.side === "BUY" ? fillPrice - sig.slDistance : fillPrice + sig.slDistance).toFixed(2)
           );
+          const rr = Math.max(0.5, cfg.defaultRrRatio || 2.0);
+          const tp2Dist = sig.tpDistance > 0 ? sig.tpDistance : sig.slDistance * rr;
+          const tp1Dist = Math.min(tp2Dist * 0.5, sig.slDistance * Math.max(0.5, rr * 0.5));
           const tp1 = Number(
-            (sig.side === "BUY" ? fillPrice + sig.slDistance * 0.75 : fillPrice - sig.slDistance * 0.75).toFixed(2)
+            (sig.side === "BUY" ? fillPrice + tp1Dist : fillPrice - tp1Dist).toFixed(2)
           );
           const tp2 = Number(
-            (sig.side === "BUY" ? fillPrice + sig.slDistance * 1.5 : fillPrice - sig.slDistance * 1.5).toFixed(2)
+            (sig.side === "BUY" ? fillPrice + tp2Dist : fillPrice - tp2Dist).toFixed(2)
           );
 
           const vols = windowSlice.slice(-22, -2).map((c) => c.volume || 1);
@@ -808,7 +811,10 @@ export interface MultiStrategyScanSummary {
   trades: number;
   winRate: number;
   netProfit: number;
+  oosTrades: number;
+  oosWinRate: number;
   oosNetProfit: number;
+  oosProfitFactor: number;
   profitFactor: number;
   recencyScore: number;
   decayingRecently: boolean;
@@ -965,7 +971,7 @@ export async function runMultiStrategyScanAsync(
             : (pos.entryPrice - fullExitPrice) * pos.remainingLots * 100;
         const comm = params.commissionPerLot * pos.remainingLots;
         const swap = swapCostFor(pos.lots, pos.entryTime, bar.time);
-        const netPnl = Number((pos.realizedPartialPnl + gross - comm - swap).toFixed(2));
+        const netPnl = Number((pos.realizedPartialPnl + gross - comm + swap).toFixed(2));
         tr.trades.push({ netPnl, isOos: pos.isOos });
         tr.lastClosed = {
           side: pos.side,
@@ -1047,6 +1053,9 @@ export async function runMultiStrategyScanAsync(
               : nextBar.open - halfSpread - params.slippageUsd
             ).toFixed(2)
           );
+          const rr = Math.max(0.5, baseCfg.defaultRrRatio || 2.0);
+          const tp2Dist = sig.tpDistance > 0 ? sig.tpDistance : sig.slDistance * rr;
+          const tp1Dist = Math.min(tp2Dist * 0.5, sig.slDistance * Math.max(0.5, rr * 0.5));
           tr.openPos = {
             side: sig.side,
             entryTime: nextBar.time,
@@ -1056,10 +1065,10 @@ export async function runMultiStrategyScanAsync(
             ),
             origRiskDist: sig.slDistance,
             tp1: Number(
-              (sig.side === "BUY" ? fillPrice + sig.slDistance * 0.75 : fillPrice - sig.slDistance * 0.75).toFixed(2)
+              (sig.side === "BUY" ? fillPrice + tp1Dist : fillPrice - tp1Dist).toFixed(2)
             ),
             tp2: Number(
-              (sig.side === "BUY" ? fillPrice + sig.slDistance * 1.5 : fillPrice - sig.slDistance * 1.5).toFixed(2)
+              (sig.side === "BUY" ? fillPrice + tp2Dist : fillPrice - tp2Dist).toFixed(2)
             ),
             tp1Hit: false,
             lots: sig.suggestedLots,
@@ -1094,12 +1103,16 @@ export async function runMultiStrategyScanAsync(
     const winRate = totalTrades > 0 ? Number(((wins.length / totalTrades) * 100).toFixed(1)) : 0;
     const profitFactor =
       grossLoss > 0 ? Number((grossWin / grossLoss).toFixed(2)) : grossWin > 0 ? 99 : 0;
-    const oosNetProfit = Number(
-      tr.trades
-        .filter((t) => t.isOos)
-        .reduce((s, t) => s + t.netPnl, 0)
-        .toFixed(2)
-    );
+    const oosRows = tr.trades.filter((t) => t.isOos);
+    const oosTrades = oosRows.length;
+    const oosWins = oosRows.filter((t) => t.netPnl > 0);
+    const oosLosses = oosRows.filter((t) => t.netPnl <= 0);
+    const oosGrossWin = oosWins.reduce((s, t) => s + t.netPnl, 0);
+    const oosGrossLoss = Math.abs(oosLosses.reduce((s, t) => s + t.netPnl, 0));
+    const oosNetProfit = Number((oosGrossWin - oosGrossLoss).toFixed(2));
+    const oosWinRate = oosTrades > 0 ? Number(((oosWins.length / oosTrades) * 100).toFixed(1)) : 0;
+    const oosProfitFactor =
+      oosGrossLoss > 0 ? Number((oosGrossWin / oosGrossLoss).toFixed(2)) : oosGrossWin > 0 ? 99 : 0;
     const recent = tr.trades.slice(-15);
     const recentWins = recent.filter((t) => t.netPnl > 0).length;
     const recencyScore = recent.length > 0 ? Math.round((recentWins / recent.length) * 100) : 0;
@@ -1109,7 +1122,10 @@ export async function runMultiStrategyScanAsync(
       trades: totalTrades,
       winRate,
       netProfit,
+      oosTrades,
+      oosWinRate,
       oosNetProfit,
+      oosProfitFactor,
       profitFactor,
       recencyScore,
       decayingRecently: totalTrades >= 10 && recencyScore < 35 && oosNetProfit < 0,

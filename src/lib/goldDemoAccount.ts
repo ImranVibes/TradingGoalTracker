@@ -248,6 +248,12 @@ export function openLocalDemoMarketOrder(
     entryEnv?: TradeForensicEntryEnv;
   }
 ): { state: LocalDemoAccountState; position: LocalDemoPosition } {
+  if (!Number.isFinite(params.lots) || params.lots < 0.01) {
+    throw new Error(`Invalid Local Demo lot size: ${params.lots}`);
+  }
+  if (!Number.isFinite(params.midPrice) || params.midPrice <= 0) {
+    throw new Error(`Invalid Local Demo price: ${params.midPrice}`);
+  }
   const halfSpread = state.settings.spreadUsd / 2;
   const slip = state.settings.slippageUsd;
   const fillPrice = Number(
@@ -321,8 +327,9 @@ export function closeLocalDemoPosition(
   );
   const exitComm = Number(((state.settings.commissionPerLot * actualCloseLots) / 2).toFixed(2));
   const entryCommPortion = Number((pos.commission * (actualCloseLots / pos.lots)).toFixed(2));
+  const swapPortion = Number((pos.swap * (actualCloseLots / pos.lots)).toFixed(2));
   const totalComm = Number((entryCommPortion + exitComm).toFixed(2));
-  const netPnl = Number((grossPnl - totalComm + pos.swap).toFixed(2));
+  const netPnl = Number((grossPnl - totalComm + swapPortion).toFixed(2));
 
   state.balance = Number((state.balance + netPnl).toFixed(2));
   state.peakEquity = Math.max(state.peakEquity, state.balance);
@@ -359,7 +366,7 @@ export function closeLocalDemoPosition(
     origTp: pos.takeProfit,
     grossPnl,
     commission: totalComm,
-    swap: pos.swap,
+    swap: swapPortion,
     netPnl,
     strategy: pos.strategy,
     marketCondition: pos.marketCondition,
@@ -384,6 +391,7 @@ export function closeLocalDemoPosition(
   } else {
     pos.lots = remainingLots;
     pos.commission = Number((pos.commission - entryCommPortion).toFixed(2));
+    pos.swap = Number((pos.swap - swapPortion).toFixed(2));
   }
 
   return { state, closedTrade: trade };
@@ -744,7 +752,7 @@ export function diagnoseFallbackLiveTrade(params: {
 }): { exitReason: string; forensicDiagnosis: string; lossCauses: string[] } {
   const { side, lots, entryPrice, exitPrice, commission, netPnl, entryTime, exitTime } = params;
   const priceMove = side === "BUY" ? exitPrice - entryPrice : entryPrice - exitPrice;
-  const grossUsd = priceMove * lots;
+  const grossUsd = priceMove * lots * 100;
   const holdMins = Math.max(0, Math.round((exitTime - entryTime) / 60_000));
   const holdLabel = holdMins < 60 ? `${holdMins}m` : `${(holdMins / 60).toFixed(1)}h`;
   const lossCauses: string[] = [];

@@ -1,4 +1,4 @@
-import { getSettingValue, setSettingValue } from "./db";
+import { getSettingValue, setSettingValue, updateSettingValue } from "./db";
 import {
   DEFAULT_SCALP_SETTINGS,
   type ScalpSettingsConfig,
@@ -350,6 +350,24 @@ export async function saveGoldEngineState(state: GoldEngineState): Promise<void>
     ...state,
     signals: state.signals.slice(0, 40),
     auditLog: state.auditLog.slice(0, 60),
+  });
+}
+
+export async function updateGoldEngineState(
+  updater: (cur: GoldEngineState) => GoldEngineState
+): Promise<GoldEngineState> {
+  return updateSettingValue<GoldEngineState>(GOLD_STATE_KEY, (cur) => {
+    const base: GoldEngineState = cur || {
+      lastAutoOrderAt: 0,
+      signals: [],
+      auditLog: [],
+    };
+    const next = updater(base);
+    return {
+      ...next,
+      signals: (next.signals || []).slice(0, 40),
+      auditLog: (next.auditLog || []).slice(0, 60),
+    };
   });
 }
 

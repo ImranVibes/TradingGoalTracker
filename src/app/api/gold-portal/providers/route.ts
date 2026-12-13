@@ -1,4 +1,5 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+import { requireAdmin } from "@/lib/session";
 import { getActiveSelection, getValidAccessToken } from "@/lib/ctrader";
 
 export const dynamic = "force-dynamic";
@@ -13,7 +14,9 @@ export interface GoldProviderInfo {
   note: string;
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const auth = await requireAdmin(req);
+  if (!auth.ok) return auth.response;
   const providers: GoldProviderInfo[] = [];
 
   // 1. Binance Futures XAUUSDT
