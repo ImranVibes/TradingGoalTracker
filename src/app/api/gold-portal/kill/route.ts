@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdmin } from "@/lib/session";
+import { requireGoldUser } from "@/lib/goldSession";
+import { isGoldAdminId } from "@/lib/goldTenant";
 import { getGoldMt5Config, getMt5GoldSnapshot, closeMt5GoldPosition } from "@/lib/goldMt5";
 import { getGoldExnessConfig, getExnessGoldSnapshot, closeExnessGoldPosition } from "@/lib/goldExness";
 import {
@@ -8,7 +9,6 @@ import {
   closeBinanceGoldPosition,
   cancelAllBinanceGoldOrders,
 } from "@/lib/goldBinance";
-import { closeCTraderPosition, fetchAccountSnapshot, getActiveSelection, getValidAccessToken } from "@/lib/ctrader";
 import { closeLocalDemoPosition, getLocalDemoAccount, saveLocalDemoAccount } from "@/lib/goldDemoAccount";
 import { fetchFallbackGoldCandles } from "@/lib/ctrader";
 import { getGoldPortalConfig, saveGoldPortalConfig, getGoldEngineState, saveGoldEngineState } from "@/lib/goldEngine";
@@ -22,21 +22,22 @@ export const dynamic = "force-dynamic";
  */
 export async function POST(req: NextRequest) {
   try {
-    const auth = await requireAdmin(req);
+    const auth = await requireGoldUser(req);
     if (!auth.ok) return auth.response;
+    const userId = auth.user.id;
     const body = await req.json().catch(() => ({}));
     const flatten = body?.flatten !== false;
     const reason = String(body?.reason || "Manual kill switch");
 
-    const config = await getGoldPortalConfig();
+    const config = await getGoldPortalConfig(userId);
     // OFF halts every signal path: no auto order and no semi-auto prompt.
-    const updated = await saveGoldPortalConfig({ mode: "OFF" });
+    const updated = await saveGoldPortalConfig({ mode: "OFF" }, userId);
 
-    const state = await getGoldEngineState();
+    const state = await getGoldEngineState(userId);
     const closed: Array<{ ticket: string; ok: boolean; error?: string }> = [];
 
     if (flatten) {
-      const exnessCfg = await getGoldExnessConfig().catch(() => null);
+      const exnessCfg = await getGoldExnessConfig(userId).catch(() => null);
       if (exnessCfg?.enabled && exnessCfg.apiKey && exnessCfg.accountId) {
         try {
           const snap = await getExnessGoldSnapshot(exnessCfg);
@@ -53,7 +54,7 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      const mt5Cfg = await getGoldMt5Config().catch(() => null);
+      const mt5Cfg = await getGoldMt5Config(userId).catch(() => null);
       if (mt5Cfg?.enabled && mt5Cfg.login && mt5Cfg.server) {
         try {
           const snap = await getMt5GoldSnapshot(mt5Cfg);
@@ -70,49 +71,28 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      const binanceCfg = await getGoldBinanceConfig().catch(() => null);
-      if (binanceCfg?.enabled && binanceCfg.apiKey && binanceCfg.encryptedSecret) {
-        try {
-          await cancelAllBinanceGoldOrders(binanceCfg).catch(() => {});
-          const snap = await getBinanceGoldSnapshot(binanceCfg);
-          for (const p of snap.positions || []) {
-            try {
-              await closeBinanceGoldPosition(binanceCfg, p.side, p.qty, 100);
-              closed.push({ ticket: `bn_${p.symbol}_${p.side}`, ok: true });
-            } catch (err: any) {
-              closed.push({ ticket: `bn_${p.symbol}_${p.side}`, ok: false, error: err?.message || "close failed" });
+      if (isGoldAdminId(userId)) {
+        const binanceCfg = await getGoldBinanceConfig().catch(() => null);
+        if (binanceCfg?.enabled && binanceCfg.apiKey && binanceCfg.encryptedSecret) {
+          try {
+            await cancelAllBinanceGoldOrders(binanceCfg).catch(() => {});
+            const snap = await getBinanceGoldSnapshot(binanceCfg);
+            for (const p of snap.positions || []) {
+              try {
+                await closeBinanceGoldPosition(binanceCfg, p.side, p.qty, 100);
+                closed.push({ ticket: `bn_${p.symbol}_${p.side}`, ok: true });
+              } catch (err: any) {
+                closed.push({ ticket: `bn_${p.symbol}_${p.side}`, ok: false, error: err?.message || "close failed" });
+              }
             }
+          } catch (err: any) {
+            closed.push({ ticket: "binance_snapshot", ok: false, error: err?.message || "snapshot failed" });
           }
-        } catch (err: any) {
-          closed.push({ ticket: "binance_snapshot", ok: false, error: err?.message || "snapshot failed" });
         }
       }
 
       try {
-        const [accessToken, active] = await Promise.all([getValidAccessToken(), getActiveSelection()]);
-        if (accessToken && active) {
-          const snap = await fetchAccountSnapshot(active.ctidTraderAccountId, active.isLive, accessToken);
-          for (const p of snap.positions || []) {
-            try {
-              await closeCTraderPosition({
-                ctidTraderAccountId: active.ctidTraderAccountId,
-                isLive: active.isLive,
-                accessToken,
-                positionId: p.positionId,
-                volumeRaw: p.volumeRaw,
-              });
-              closed.push({ ticket: `ct_${p.positionId}`, ok: true });
-            } catch (err: any) {
-              closed.push({ ticket: `ct_${p.positionId}`, ok: false, error: err?.message || "close failed" });
-            }
-          }
-        }
-      } catch (err: any) {
-        closed.push({ ticket: "ctrader_snapshot", ok: false, error: err?.message || "snapshot failed" });
-      }
-
-      try {
-        const demoState = await getLocalDemoAccount();
+        const demoState = await getLocalDemoAccount(userId);
         if (demoState.positions.length > 0 || demoState.pendingOrders.length > 0) {
           const candles = await fetchFallbackGoldCandles("1m", 3).catch(() => []);
           const midPrice = candles[candles.length - 1]?.close || demoState.positions[0]?.entryPrice || 2650;
@@ -121,7 +101,7 @@ export async function POST(req: NextRequest) {
             closed.push({ ticket: `demo_${p.positionId}`, ok: true });
           }
           demoState.pendingOrders = [];
-          await saveLocalDemoAccount(demoState);
+          await saveLocalDemoAccount(demoState, userId);
         }
       } catch (err: any) {
         closed.push({ ticket: "local_demo", ok: false, error: err?.message || "demo close failed" });
@@ -134,13 +114,15 @@ export async function POST(req: NextRequest) {
       type: "RISK_GUARD",
       message: `KILL SWITCH engaged (${reason})${flatten ? ` - closed ${closed.filter((c) => c.ok).length} position(s)` : ""}`,
     });
-    await saveGoldEngineState(state);
+    await saveGoldEngineState(state, userId);
 
     const failed = closed.filter((c) => !c.ok).length;
 
-    void sendGoldTelegramMessage(
-      `🛑 <b>Gold Kill Switch Engaged</b>\n${reason}\nEngine halted${flatten ? `, ${closed.filter((c) => c.ok).length} position(s) closed${failed > 0 ? `, ${failed} failed` : ""}` : ""}`
-    ).catch(() => {});
+    if (isGoldAdminId(userId)) {
+      void sendGoldTelegramMessage(
+        `🛑 <b>Gold Kill Switch Engaged</b>\n${reason}\nEngine halted${flatten ? `, ${closed.filter((c) => c.ok).length} position(s) closed${failed > 0 ? `, ${failed} failed` : ""}` : ""}`
+      ).catch(() => {});
+    }
 
     return NextResponse.json(
       {

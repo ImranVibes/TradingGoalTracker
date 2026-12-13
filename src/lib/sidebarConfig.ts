@@ -141,7 +141,7 @@ export const ALL_SIDEBAR_ITEMS: SidebarItemDef[] = [
   {
     id: "gold-trading",
     name: "Gold Trading",
-    href: "/gold-trading",
+    href: "/api/gold-auth/sso-handoff",
     icon: Crown,
     badge: "Portal",
     category: "Tools",

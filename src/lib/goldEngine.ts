@@ -1,4 +1,5 @@
 import { getSettingValue, setSettingValue, updateSettingValue } from "./db";
+import { goldScopedKey } from "./goldTenant";
 import {
   DEFAULT_SCALP_SETTINGS,
   type ScalpSettingsConfig,
@@ -277,8 +278,9 @@ export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
 // survived the three-timeframe walk-forward (see RECOMMENDED_SWING_STRATEGIES) and drops the
 // retired, consistently losing ones from saved custom lists. Everything else a user picked by
 // hand is left alone.
-export async function getGoldPortalConfig(): Promise<GoldPortalConfig> {
-  const saved = await getSettingValue<Partial<GoldPortalConfig>>(GOLD_CONFIG_KEY);
+export async function getGoldPortalConfig(userId?: string): Promise<GoldPortalConfig> {
+  const key = goldScopedKey(GOLD_CONFIG_KEY, userId);
+  const saved = await getSettingValue<Partial<GoldPortalConfig>>(key);
   const merged: GoldPortalConfig = {
     ...DEFAULT_GOLD_CONFIG,
     ...(saved || {}),
@@ -321,21 +323,21 @@ export async function getGoldPortalConfig(): Promise<GoldPortalConfig> {
       if (nextList.length > 0) merged.enabledStrategies = nextList;
     }
     merged.strategySetVersion = STRATEGY_SET_VERSION;
-    await setSettingValue(GOLD_CONFIG_KEY, merged);
+    await setSettingValue(key, merged);
   }
 
   return merged;
 }
 
-export async function saveGoldPortalConfig(cfg: Partial<GoldPortalConfig>): Promise<GoldPortalConfig> {
-  const current = await getGoldPortalConfig();
+export async function saveGoldPortalConfig(cfg: Partial<GoldPortalConfig>, userId?: string): Promise<GoldPortalConfig> {
+  const current = await getGoldPortalConfig(userId);
   const merged = { ...current, ...cfg };
-  await setSettingValue(GOLD_CONFIG_KEY, merged);
+  await setSettingValue(goldScopedKey(GOLD_CONFIG_KEY, userId), merged);
   return merged;
 }
 
-export async function getGoldEngineState(): Promise<GoldEngineState> {
-  const saved = await getSettingValue<GoldEngineState>(GOLD_STATE_KEY);
+export async function getGoldEngineState(userId?: string): Promise<GoldEngineState> {
+  const saved = await getSettingValue<GoldEngineState>(goldScopedKey(GOLD_STATE_KEY, userId));
   return (
     saved || {
       lastAutoOrderAt: 0,
@@ -345,8 +347,8 @@ export async function getGoldEngineState(): Promise<GoldEngineState> {
   );
 }
 
-export async function saveGoldEngineState(state: GoldEngineState): Promise<void> {
-  await setSettingValue(GOLD_STATE_KEY, {
+export async function saveGoldEngineState(state: GoldEngineState, userId?: string): Promise<void> {
+  await setSettingValue(goldScopedKey(GOLD_STATE_KEY, userId), {
     ...state,
     signals: state.signals.slice(0, 40),
     auditLog: state.auditLog.slice(0, 60),
@@ -354,9 +356,10 @@ export async function saveGoldEngineState(state: GoldEngineState): Promise<void>
 }
 
 export async function updateGoldEngineState(
-  updater: (cur: GoldEngineState) => GoldEngineState
+  updater: (cur: GoldEngineState) => GoldEngineState,
+  userId?: string
 ): Promise<GoldEngineState> {
-  return updateSettingValue<GoldEngineState>(GOLD_STATE_KEY, (cur) => {
+  return updateSettingValue<GoldEngineState>(goldScopedKey(GOLD_STATE_KEY, userId), (cur) => {
     const base: GoldEngineState = cur || {
       lastAutoOrderAt: 0,
       signals: [],
@@ -1985,18 +1988,40 @@ export function analyzeGoldSignals(params: {
     const sellBias = (sentimentScore < 0 ? Math.abs(sentimentScore) * 6 : 0) + (atResistanceZone ? 12 : 0);
     const buyScore = buys.reduce((s, x) => s + x.confidence, 0) + buyBias;
     const sellScore = sells.reduce((s, x) => s + x.confidence, 0) + sellBias;
-    const winnerSide: "BUY" | "SELL" = buyScore >= sellScore ? "BUY" : "SELL";
+    const scoreMargin = Math.abs(buyScore - sellScore);
+    if (scoreMargin < 12) {
+      finalSignals = rawCandidates.map((s) => ({
+        ...s,
+        status: "CONFLICT_FILTERED",
+        blockReason: `Tug-of-war conflict (${buys.length} BUY vs ${sells.length} SELL, margin ${scoreMargin.toFixed(1)} < 12)`,
+      }));
+      conflictSummary = `Conflict Stand-Down (${buys.length} BUY vs ${sells.length} SELL too close)`;
+    } else {
+      const winnerSide: "BUY" | "SELL" = buyScore >= sellScore ? "BUY" : "SELL";
 
-    finalSignals = rawCandidates.map((s) =>
-      s.side === winnerSide
-        ? s
-        : {
-            ...s,
-            status: "CONFLICT_FILTERED",
-            blockReason: `Filtered by Conflict Resolver (${winnerSide} aligned stronger with ${conditionLabel} & HTF)`,
-          }
-    );
-    conflictSummary = `Conflict Resolved → ${winnerSide} (${buys.length} BUY vs ${sells.length} SELL; ${conditionLabel}, 1H=${h1Dir}, 4H=${h4Dir})`;
+      finalSignals = rawCandidates.map((s) =>
+        s.side === winnerSide
+          ? s
+          : {
+              ...s,
+              status: "CONFLICT_FILTERED",
+              blockReason: `Filtered by Conflict Resolver (${winnerSide} aligned stronger with ${conditionLabel} & HTF)`,
+            }
+      );
+      conflictSummary = `Conflict Resolved → ${winnerSide} (${buys.length} BUY vs ${sells.length} SELL; ${conditionLabel}, 1H=${h1Dir}, 4H=${h4Dir})`;
+    }
+  }
+
+  // HTF Dual-Opposition Gate: block low/medium-conviction entries fighting BOTH 1H and 4H trends
+  for (const s of finalSignals) {
+    if (s.status !== "ACTIVE") continue;
+    const bothHtfOppose =
+      (s.side === "BUY" && h1Dir === "BEARISH" && h4Dir === "BEARISH") ||
+      (s.side === "SELL" && h1Dir === "BULLISH" && h4Dir === "BULLISH");
+    if (bothHtfOppose && s.confidence < 80) {
+      s.status = "MONITOR_ONLY";
+      s.blockReason = `Opposes both 1H (${h1Dir}) & 4H (${h4Dir}) HTF trend (conf ${s.confidence}% < 80%)`;
+    }
   }
 
   // Multi-Strategy Confluence Gate: require >= minConfirmingStrategies agreeing on the same direction

@@ -7,6 +7,11 @@ function escapeHtml(text: string): string {
     .replace(/>/g, "&gt;");
 }
 
+function fmtNum(value: unknown, digits = 2): string {
+  const num = Number(value);
+  return Number.isFinite(num) ? num.toFixed(digits) : (0).toFixed(digits);
+}
+
 export async function sendGoldTelegramMessage(htmlText: string): Promise<boolean> {
   const token = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
   const chatId = (process.env.TELEGRAM_CHAT_ID || "").trim();
@@ -23,9 +28,16 @@ export async function sendGoldTelegramMessage(htmlText: string): Promise<boolean
         disable_web_page_preview: true,
       }),
       cache: "no-store",
+      signal: AbortSignal.timeout(10_000),
     });
-    return res.ok;
-  } catch {
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => "");
+      console.warn(`[goldTelegram] sendMessage failed HTTP ${res.status}: ${errBody.slice(0, 200)}`);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn(`[goldTelegram] sendMessage network error: ${err instanceof Error ? err.message : String(err)}`);
     return false;
   }
 }
@@ -52,6 +64,7 @@ export async function notifyGoldError(params: {
   // An MT5 restart genuinely takes minutes, so an outage must stay quiet for a while.
   const cooldown = cause.startsWith("bridge-") ? 20 * 60 * 1000 : 5 * 60 * 1000;
   if (Date.now() - last < cooldown) return false;
+  if (recentErrorSent.size > 500) recentErrorSent.clear();
   recentErrorSent.set(key, Date.now());
 
   const msg = [
@@ -68,7 +81,7 @@ export async function notifyGoldError(params: {
 }
 
 export async function notifyGoldTradeOpened(params: {
-  accountMode: string; // e.g. "Local Demo" | "cTrader Demo" | "cTrader Live"
+  accountMode: string; // e.g. "Local Demo" | "Exness Demo" | "Exness Live" | "MT5 Bridge"
   side: "BUY" | "SELL";
   lots: number;
   entryPrice: number;
@@ -83,23 +96,23 @@ export async function notifyGoldTradeOpened(params: {
   riskPct?: number;
 }) {
   const icon = params.side === "BUY" ? "🟢" : "🔴";
-  const slText = params.stopLoss ? `$${params.stopLoss.toFixed(2)}` : "None";
-  const tpText = params.takeProfit ? `$${params.takeProfit.toFixed(2)}` : "None";
+  const slText = Number.isFinite(Number(params.stopLoss)) && Number(params.stopLoss) > 0 ? `$${fmtNum(params.stopLoss)}` : "None";
+  const tpText = Number.isFinite(Number(params.takeProfit)) && Number(params.takeProfit) > 0 ? `$${fmtNum(params.takeProfit)}` : "None";
   const extraTp =
-    params.tp1 && params.tp3
-      ? ` (TP1 $${params.tp1.toFixed(2)} | TP3 $${params.tp3.toFixed(2)})`
+    Number.isFinite(Number(params.tp1)) && Number(params.tp1) > 0 && Number.isFinite(Number(params.tp3)) && Number(params.tp3) > 0
+      ? ` (TP1 $${fmtNum(params.tp1)} | TP3 $${fmtNum(params.tp3)})`
       : "";
   const riskLine =
-    params.riskUsd !== undefined
-      ? `\n⚠️ <b>Risk:</b> $${params.riskUsd.toFixed(2)}${params.riskPct !== undefined ? ` (${params.riskPct.toFixed(2)}%)` : ""}`
+    params.riskUsd !== undefined && Number.isFinite(Number(params.riskUsd))
+      ? `\n⚠️ <b>Risk:</b> $${fmtNum(params.riskUsd)}${params.riskPct !== undefined && Number.isFinite(Number(params.riskPct)) ? ` (${fmtNum(params.riskPct)}%)` : ""}`
       : "";
 
   const msg = [
     `${icon} <b>XAUUSD ${params.side} OPENED</b> • <i>${escapeHtml(params.accountMode)}</i>`,
     `📌 <b>Strategy:</b> ${escapeHtml(params.strategy)}`,
-    `📊 <b>Size:</b> ${params.lots.toFixed(2)} lots @ <b>$${params.entryPrice.toFixed(2)}</b>`,
+    `📊 <b>Size:</b> ${fmtNum(params.lots)} lots @ <b>$${fmtNum(params.entryPrice)}</b>`,
     `🛑 <b>SL:</b> ${slText} | 🎯 <b>TP:</b> ${tpText}${extraTp}${riskLine}`,
-    `💰 <b>Balance:</b> $${params.balance.toFixed(2)} | <b>Equity:</b> $${params.equity.toFixed(2)}`,
+    `💰 <b>Balance:</b> $${fmtNum(params.balance)} | <b>Equity:</b> $${fmtNum(params.equity)}`,
   ].join("\n");
 
   return sendGoldTelegramMessage(msg);
@@ -118,16 +131,18 @@ export async function notifyGoldTradeClosed(params: {
   strategy: string;
   exitReason: string;
 }) {
-  const win = params.netPnl >= 0;
+  const safePnl = Number.isFinite(Number(params.netPnl)) ? Number(params.netPnl) : 0;
+  const safeRoi = Number.isFinite(Number(params.roiPct)) ? Number(params.roiPct) : 0;
+  const win = safePnl >= 0;
   const icon = win ? "✅" : "❌";
   const sign = win ? "+" : "";
 
   const msg = [
     `${icon} <b>XAUUSD ${params.side} CLOSED</b> • <i>${escapeHtml(params.accountMode)}</i>`,
     `📌 <b>Strategy:</b> ${escapeHtml(params.strategy)} (${escapeHtml(params.exitReason)})`,
-    `📊 <b>${params.lots.toFixed(2)} lots:</b> $${params.entryPrice.toFixed(2)} → $${params.exitPrice.toFixed(2)}`,
-    `💵 <b>Net PnL:</b> ${sign}$${params.netPnl.toFixed(2)} (<b>ROI ${sign}${params.roiPct.toFixed(2)}%</b>)`,
-    `💰 <b>New Balance:</b> $${params.balance.toFixed(2)} | <b>Equity:</b> $${params.equity.toFixed(2)}`,
+    `📊 <b>${fmtNum(params.lots)} lots:</b> $${fmtNum(params.entryPrice)} → $${fmtNum(params.exitPrice)}`,
+    `💵 <b>Net PnL:</b> ${sign}$${fmtNum(safePnl)} (<b>ROI ${sign}${fmtNum(safeRoi)}%</b>)`,
+    `💰 <b>New Balance:</b> $${fmtNum(params.balance)} | <b>Equity:</b> $${fmtNum(params.equity)}`,
   ].join("\n");
 
   return sendGoldTelegramMessage(msg);

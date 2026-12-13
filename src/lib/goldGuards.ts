@@ -85,7 +85,9 @@ export function inRolloverWindow(now: Date, bufferMins: number): boolean {
   const nearUtcMidnight = minutesOfDay <= bufferMins || minutesOfDay >= 24 * 60 - bufferMins;
   const nearUtcPlus3Midnight = Math.abs(minutesOfDay - 21 * 60) <= bufferMins;
   const nearUtcPlus2Midnight = Math.abs(minutesOfDay - 22 * 60) <= bufferMins;
-  return nearUtcMidnight || nearUtcPlus3Midnight || nearUtcPlus2Midnight;
+  // Also guard the first 15m of Sunday 22:00 UTC weekly open spread spike
+  const sundayOpen = now.getUTCDay() === 0 && now.getUTCHours() === 22 && now.getUTCMinutes() < Math.max(15, bufferMins);
+  return nearUtcMidnight || nearUtcPlus3Midnight || nearUtcPlus2Midnight || sundayOpen;
 }
 
 export function evaluateGoldGuards(input: GoldGuardInput, guards: GoldExecutionGuards): GoldGuardVerdict {

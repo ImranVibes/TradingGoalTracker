@@ -7,7 +7,7 @@
  * drive signals. Callers that trade should check `source` and refuse to act on a proxy feed.
  */
 import type { GoldCandle } from "./ctrader";
-import { fetchFallbackGoldCandles } from "./ctrader";
+import { fetchFallbackGoldCandlesDetailed } from "./ctrader";
 import { getExnessGoldCandles, getGoldExnessConfig } from "./goldExness";
 import { getMt5GoldCandles, getGoldMt5Config } from "./goldMt5";
 
@@ -24,9 +24,31 @@ export interface GoldFeedResult {
 }
 
 let lastFeedMeta: { source: GoldFeedSource; spreadUsd: number | null; at: number } | null = null;
+const sharedFeedCache = new Map<string, { at: number; res: GoldFeedResult }>();
 
 export function getLastGoldFeedMeta() {
   return lastFeedMeta;
+}
+
+/**
+ * Shared 8-second cached market candle feed for multi-user chart & strategy evaluation.
+ * Prevents N concurrent users from hammering Exness/Yahoo/Binance with identical candle requests.
+ */
+export async function fetchSharedGoldFeed(
+  timeframe: string,
+  limit = 500
+): Promise<GoldFeedResult> {
+  const key = `${timeframe}:${limit}`;
+  const hit = sharedFeedCache.get(key);
+  if (hit && Date.now() - hit.at < 8_000) {
+    return hit.res;
+  }
+  const res = await fetchGoldFeed(timeframe, limit, true);
+  if (res.candles.length > 0) {
+    if (sharedFeedCache.size > 20) sharedFeedCache.clear();
+    sharedFeedCache.set(key, { at: Date.now(), res });
+  }
+  return res;
 }
 
 /** Broker candles when Exness API or MT5 is connected; otherwise Yahoo Gold XAUUSD fallback. */
@@ -43,7 +65,7 @@ export async function fetchGoldFeed(
       const candles = await getExnessGoldCandles(exnessCfg, timeframe, limit);
       if (candles.length > 20) {
         const last = candles[candles.length - 1];
-        const staleMs = Math.abs(Date.now() - last.time * 1000);
+        const staleMs = Math.max(0, Date.now() - last.time * 1000);
         if (trackMeta) {
           lastFeedMeta = { source: "EXNESS_API", spreadUsd: null, at: Date.now() };
         }
@@ -62,13 +84,14 @@ export async function fetchGoldFeed(
   }
 
   const mt5Cfg = await getGoldMt5Config().catch(() => null);
+  let mt5ErrMsg: string | null = null;
 
   if (mt5Cfg?.enabled && mt5Cfg.login && mt5Cfg.server) {
     try {
       const candles = await getMt5GoldCandles(mt5Cfg, timeframe, limit);
       if (candles.length > 20) {
         const last = candles[candles.length - 1];
-        const staleMs = Math.abs(Date.now() - last.time * 1000);
+        const staleMs = Math.max(0, Date.now() - last.time * 1000);
         if (trackMeta) {
           lastFeedMeta = { source: "MT5_BROKER", spreadUsd: null, at: Date.now() };
         }
@@ -82,32 +105,22 @@ export async function fetchGoldFeed(
         };
       }
     } catch (err: any) {
-      // Fall through to Yahoo Gold XAUUSD fallback, and report why broker feed was unavailable.
-      const proxy = await fetchFallbackGoldCandles(timeframe, limit);
-      if (trackMeta) {
-        lastFeedMeta = { source: "YAHOO_GOLD", spreadUsd: null, at: Date.now() };
-      }
-      return {
-        candles: proxy,
-        source: "YAHOO_GOLD",
-        symbol: "XAUUSD",
-        spreadUsd: null,
-        staleMs: null,
-        error: `MT5 feed unavailable: ${err?.message || "unknown error"}`,
-      };
+      mt5ErrMsg = `MT5 feed unavailable: ${err?.message || "unknown error"}`;
     }
   }
 
-  const proxy = await fetchFallbackGoldCandles(timeframe, limit);
+  const fb = await fetchFallbackGoldCandlesDetailed(timeframe, limit);
+  const fbSource: GoldFeedSource = fb.source === "BINANCE_XAUUSDT" ? "BINANCE_XAUUSDT" : "YAHOO_GOLD";
   if (trackMeta) {
-    lastFeedMeta = { source: "YAHOO_GOLD", spreadUsd: null, at: Date.now() };
+    lastFeedMeta = { source: fbSource, spreadUsd: null, at: Date.now() };
   }
+  const combinedErr = [exnessErrMsg, mt5ErrMsg].filter(Boolean).join(" | ");
   return {
-    candles: proxy,
-    source: "YAHOO_GOLD",
-    symbol: "XAUUSD",
+    candles: fb.candles,
+    source: fbSource,
+    symbol: fbSource === "BINANCE_XAUUSDT" ? "XAUUSDT" : "XAUUSD",
     spreadUsd: null,
     staleMs: null,
-    error: exnessErrMsg || (mt5Cfg?.enabled ? "MT5 account not configured" : "Broker feed disabled"),
+    error: combinedErr || (mt5Cfg?.enabled ? "MT5 account not configured" : "Broker feed disabled"),
   };
 }

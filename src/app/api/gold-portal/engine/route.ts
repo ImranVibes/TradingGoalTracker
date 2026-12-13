@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdmin } from "@/lib/session";
+import { requireGoldUser } from "@/lib/goldSession";
 import { getGoldEngineState, getGoldPortalConfig, saveGoldEngineState, saveGoldPortalConfig } from "@/lib/goldEngine";
 import {
   getLastGoldCycleResult,
   getGoldBackgroundWorkerStatus,
+  runGoldEngineCycle,
   startGoldBackgroundWorker,
 } from "@/lib/goldEngineRunner";
 
@@ -18,17 +19,21 @@ const CYCLE_RESULT_MAX_AGE_MS = 5 * 60 * 1000;
  */
 export async function GET(req: NextRequest) {
   try {
-    const auth = await requireAdmin(req);
+    const auth = await requireGoldUser(req);
     if (!auth.ok) return auth.response;
+    const userId = auth.user.id;
     startGoldBackgroundWorker();
-    const cached = getLastGoldCycleResult();
+    const cached = getLastGoldCycleResult(userId);
     const ageMs = cached ? Date.now() - cached.finishedAt : null;
     if (cached && ageMs !== null && ageMs < CYCLE_RESULT_MAX_AGE_MS) {
       return NextResponse.json({ ...cached.result, cycleAgeMs: ageMs });
     }
+    if (!cached) {
+      void runGoldEngineCycle(undefined, userId).catch(() => {});
+    }
     // No fresh cycle yet (server just booted, or the worker is warming up): serve the persisted
     // state so the portal renders immediately instead of firing a cycle as a side effect.
-    const [config, state] = await Promise.all([getGoldPortalConfig(), getGoldEngineState()]);
+    const [config, state] = await Promise.all([getGoldPortalConfig(userId), getGoldEngineState(userId)]);
     return NextResponse.json({
       success: cached ? cached.result?.success !== false : false,
       engineWarmingUp: !cached,
@@ -50,8 +55,9 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const auth = await requireAdmin(req);
+    const auth = await requireGoldUser(req);
     if (!auth.ok) return auth.response;
+    const userId = auth.user.id;
     startGoldBackgroundWorker();
     const body = await req.json();
     const numericBounds: Array<[string, number, number]> = [
@@ -75,15 +81,15 @@ export async function POST(req: NextRequest) {
         body[k] = v;
       }
     }
-    const updated = await saveGoldPortalConfig(body);
-    const state = await getGoldEngineState();
+    const updated = await saveGoldPortalConfig(body, userId);
+    const state = await getGoldEngineState(userId);
     state.auditLog.unshift({
       id: `cfg_${Date.now()}`,
       timestamp: Date.now(),
       type: "INFO",
       message: `Updated Gold Portal config: Mode=${updated.mode}, Freq=${updated.frequency}, TF=${updated.timeframe}, Strategies=${updated.enabledStrategies.length}`,
     });
-    await saveGoldEngineState(state);
+    await saveGoldEngineState(state, userId);
     return NextResponse.json({ success: true, config: updated });
   } catch (err: any) {
     return NextResponse.json(

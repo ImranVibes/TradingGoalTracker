@@ -1,13 +1,6 @@
-import {
-  amendCTraderPositionSLTP,
-  closeCTraderPosition,
-  fetchAccountSnapshot,
-  fetchCTraderGoldCandles,
+﻿import {
   fetchFallbackGoldCandles,
-  getActiveSelection,
-  getValidAccessToken,
-  GoldCandle,
-  placeCTraderMarketOrder,
+  type GoldCandle,
 } from "@/lib/ctrader";
 import {
   analyzeGoldSignals,
@@ -66,7 +59,9 @@ import {
   getGoldExnessConfig,
   placeExnessGoldMarketOrder,
 } from "@/lib/goldExness";
-import { fetchGoldFeed, getLastGoldFeedMeta } from "@/lib/goldFeed";
+import { fetchGoldFeed, fetchSharedGoldFeed, getLastGoldFeedMeta } from "@/lib/goldFeed";
+import { GOLD_ADMIN_ID, listGoldUsers } from "@/lib/goldUsers";
+import { isGoldAdminId } from "@/lib/goldTenant";
 import { reconcileBrokerPositions } from "@/lib/goldReconcile";
 import { evaluateGoldGuards, currentSessionBucket, DEFAULT_GOLD_GUARDS } from "@/lib/goldGuards";
 import type { GoldSignal } from "@/lib/goldEngine";
@@ -139,8 +134,10 @@ function describeWorkerError(err: any): string {
 
 const g = globalThis as unknown as {
   __goldCycleInFlight?: Promise<any> | null;
+  __goldCycleInFlightByUser?: Map<string, Promise<any>>;
   __goldBgWorkerStarted?: boolean;
   __goldLastCycleResult?: { result: any; finishedAt: number } | null;
+  __goldLastCycleByUser?: Map<string, { result: any; finishedAt: number }>;
   __goldBgWorkerStats?: {
     running: boolean;
     startedAt: number;
@@ -150,9 +147,12 @@ const g = globalThis as unknown as {
   };
 };
 
+if (!g.__goldCycleInFlightByUser) g.__goldCycleInFlightByUser = new Map();
+if (!g.__goldLastCycleByUser) g.__goldLastCycleByUser = new Map();
+
 /** The most recent engine cycle result, cached for read-only polling (GET must never run a cycle). */
-export function getLastGoldCycleResult(): { result: any; finishedAt: number } | null {
-  return g.__goldLastCycleResult || null;
+export function getLastGoldCycleResult(userId = GOLD_ADMIN_ID): { result: any; finishedAt: number } | null {
+  return g.__goldLastCycleByUser?.get(userId) || (isGoldAdminId(userId) ? g.__goldLastCycleResult || null : null);
 }
 
 /** A failed stop amend or close must never vanish silently: a silent failure in trading costs money. */
@@ -185,8 +185,27 @@ export function startGoldBackgroundWorker() {
   };
 
   const runTick = async () => {
+    if (g.__goldCycleInFlight) {
+      // Previous cycle still running â€” skip without double-counting or duplicate alerts
+      return;
+    }
     try {
-      await runGoldEngineCycle();
+      await runGoldEngineCycle(undefined, GOLD_ADMIN_ID);
+
+      // Run active non-admin Gold users against the shared market feed (isolated per user)
+      const allUsers = await listGoldUsers().catch(() => []);
+      for (const u of allUsers) {
+        if (u.id === GOLD_ADMIN_ID || u.status !== "ACTIVE") continue;
+        try {
+          const uCfg = await getGoldPortalConfig(u.id);
+          if (uCfg.mode !== "OFF") {
+            await runGoldEngineCycle(undefined, u.id);
+          }
+        } catch (uErr: any) {
+          console.error(`[GoldWorker] User ${u.id} cycle failed:`, describeWorkerError(uErr));
+        }
+      }
+
       if (g.__goldBgWorkerStats) {
         g.__goldBgWorkerStats.lastRunAt = Date.now();
         g.__goldBgWorkerStats.cyclesCount += 1;
@@ -215,14 +234,19 @@ export function startGoldBackgroundWorker() {
   }
 }
 
-export async function runGoldEngineCycle(timeframeOverride?: string) {
-  if (g.__goldCycleInFlight) {
-    return g.__goldCycleInFlight;
+export async function runGoldEngineCycle(timeframeOverride?: string, userId = GOLD_ADMIN_ID) {
+  const existingFlight = g.__goldCycleInFlightByUser!.get(userId);
+  if (existingFlight) {
+    return existingFlight;
   }
+  const isAdminUser = isGoldAdminId(userId);
+  const tgError = (p: Parameters<typeof notifyGoldError>[0]) => (isAdminUser ? notifyGoldError(p) : Promise.resolve(false));
+  const tgOpened = (p: Parameters<typeof notifyGoldTradeOpened>[0]) => (isAdminUser ? notifyGoldTradeOpened(p) : Promise.resolve(false));
+  const tgClosed = (p: Parameters<typeof notifyGoldTradeClosed>[0]) => (isAdminUser ? notifyGoldTradeClosed(p) : Promise.resolve(false));
 
   const exec = (async () => {
-    const config = await getGoldPortalConfig();
-    const state = await getGoldEngineState();
+    const config = await getGoldPortalConfig(userId);
+    const state = await getGoldEngineState(userId);
     const timeframe = (timeframeOverride || config.timeframe) as
       | "1m"
       | "5m"
@@ -232,13 +256,12 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       | "4h"
       | "1d";
 
-    const accessToken = await getValidAccessToken();
-    const active = await getActiveSelection();
-    const binanceCfg = await getGoldBinanceConfig();
-    const exnessCfg = await getGoldExnessConfig();
-    const mt5Cfg = await getGoldMt5Config();
+    const [binanceCfg, exnessCfg, mt5Cfg] = await Promise.all([
+      isAdminUser ? getGoldBinanceConfig() : Promise.resolve(null),
+      getGoldExnessConfig(userId),
+      getGoldMt5Config(userId),
+    ]);
 
-    let snapshot = null;
     let binanceSnap: BinanceGoldSnapshot | null = null;
     let exnessSnap: Mt5GoldSnapshot | null = null;
     let mt5Snap: Mt5GoldSnapshot | null = null;
@@ -254,7 +277,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         const msg = err?.message || "Failed to fetch Exness snapshot";
         const isTransient = msg.includes("503") || msg.includes("429") || msg.includes("RATE_LIMIT");
         if (!isTransient || gSync.__exnessSyncFailCount >= 3) {
-          void notifyGoldError({
+          void tgError({
             accountMode: exnessCfg.isDemo ? `${exnessCfg.label} (Exness Demo)` : exnessCfg.label,
             action: "Account Sync (Exness API)",
             error: msg,
@@ -266,23 +289,32 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
     }
 
     if (mt5Cfg?.enabled && mt5Cfg.login && mt5Cfg.server) {
+      const gMt5 = globalThis as unknown as { __mt5SyncFailCount?: number };
       try {
-        // A bridge or terminal restart must never leave the bot blind: the saved session is
-        // resumed automatically (rate-limited), so no manual "reconnect" is needed to trade.
         await ensureMt5Connected(mt5Cfg).catch((err) => logBrokerFailure("MT5 reconnect", err));
         mt5Snap = await getMt5GoldSnapshot(mt5Cfg);
+        gMt5.__mt5SyncFailCount = 0;
       } catch (err: any) {
-        void notifyGoldError({
-          accountMode: mt5Cfg.isDemo ? `${mt5Cfg.label} (MT5 Demo)` : mt5Cfg.label,
-          action: "Account Sync (MT5)",
-          error: err?.message || "Failed to fetch MT5 snapshot",
-        });
+        gMt5.__mt5SyncFailCount = (gMt5.__mt5SyncFailCount || 0) + 1;
+        const msg = err?.message || "Failed to fetch MT5 snapshot";
+        const isTransient = msg.includes("503") || msg.includes("not connected") || msg.includes("timeout");
+        if (!isTransient || gMt5.__mt5SyncFailCount >= 3) {
+          void tgError({
+            accountMode: mt5Cfg.isDemo ? `${mt5Cfg.label} (MT5 Demo)` : mt5Cfg.label,
+            action: "Account Sync (MT5)",
+            error: msg,
+          });
+        } else {
+          logBrokerFailure("Account Sync (MT5 transient)", err);
+        }
       }
     }
 
-    const activeBrokerSnap = exnessSnap || mt5Snap;
+    // Do not fail over from an enabled Exness account to MT5 on a 1-cycle Exness blip
+    const exnessPrimaryEnabled = Boolean(exnessCfg?.enabled && exnessCfg.apiKey && exnessCfg.accountId);
+    const activeBrokerSnap = exnessPrimaryEnabled ? exnessSnap : mt5Snap;
 
-    // Broker is the source of truth: adopt orphans, drop ghosts after a bridge/terminal restart.
+    // Broker is the source of truth: adopt orphans, drop ghosts while preserving metadata.
     if (activeBrokerSnap) {
       const brokerPositions = (activeBrokerSnap.positions || []).map((p: any) => ({
         positionId: p.positionId,
@@ -298,16 +330,23 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       }));
       const reconciled = reconcileBrokerPositions(state.lastLivePositions || [], brokerPositions);
       if (reconciled.changed) {
-        const prefix = exnessSnap ? "exn" : "mt5";
-        state.lastLivePositions = brokerPositions.map((p) => ({
-          id: `${prefix}_${p.positionId}`,
-          side: (p.side === "BUY" ? "BUY" : "SELL") as "BUY" | "SELL",
-          entryPrice: p.entryPrice,
-          stopLoss: p.stopLoss ?? undefined,
-          takeProfit: p.takeProfit ?? undefined,
-          strategy: p.strategy || "Adopted",
-          entryTime: p.openTime,
-        }));
+        const prefix = exnessPrimaryEnabled ? "exn" : "mt5";
+        const prevMap = new Map((state.lastLivePositions || []).map((x) => [x.id, x]));
+        state.lastLivePositions = brokerPositions.map((p) => {
+          const id = `${prefix}_${p.positionId}`;
+          const prev = prevMap.get(id);
+          return {
+            id,
+            side: (p.side === "BUY" ? "BUY" : "SELL") as "BUY" | "SELL",
+            entryPrice: p.entryPrice,
+            stopLoss: p.stopLoss ?? prev?.stopLoss,
+            takeProfit: p.takeProfit ?? prev?.takeProfit,
+            strategy: prev?.strategy || p.strategy || "Adopted",
+            entryTime: prev?.entryTime || p.openTime || Date.now(),
+            mfeR: prev?.mfeR ?? 0,
+            maeR: prev?.maeR ?? 0,
+          };
+        });
         for (const note of reconciled.notes) {
           state.auditLog.unshift({
             id: `recon_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -316,7 +355,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
             message: note,
           });
         }
-        await saveGoldEngineState(state);
+        await saveGoldEngineState(state, userId);
       }
     }
 
@@ -324,7 +363,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       try {
         binanceSnap = await getBinanceGoldSnapshot(binanceCfg);
       } catch (err: any) {
-        void notifyGoldError({
+        void tgError({
           accountMode: binanceCfg.isDemo ? "Binance Demo" : binanceCfg.label,
           action: "Account Sync (XAUUSDT)",
           error: err?.message || "Failed to fetch Binance snapshot",
@@ -332,31 +371,16 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       }
     }
 
-    if (accessToken && active) {
-      try {
-        snapshot = await fetchAccountSnapshot(active.ctidTraderAccountId, active.isLive, accessToken);
-        candles = await fetchCTraderGoldCandles(
-          active.ctidTraderAccountId,
-          active.isLive,
-          accessToken,
-          timeframe,
-          240
-        );
-      } catch (err) {
-        logBrokerFailure("cTrader snapshot/candles fetch", err);
-      }
-    }
-
     const [fallbackCandles, h1Candles, h4Candles, d1Candles, cal, macro, newsRestrictions, localDemo, seasonality] =
       await Promise.all([
-        candles.length === 0 ? fetchGoldFeed(timeframe, 240).then((f) => f.candles) : Promise.resolve([]),
+        candles.length === 0 ? fetchSharedGoldFeed(timeframe, 240).then((f) => f.candles) : Promise.resolve([]),
         getCachedHtfCandles("1h", 60 * 1000),
         getCachedHtfCandles("4h", 3 * 60 * 1000),
         getCachedHtfCandles("1d", 10 * 60 * 1000),
         fetchEconomicCalendar(),
         fetchMacroMarketSnapshot(),
-        getNewsRestrictions(),
-        getLocalDemoAccount(),
+        getNewsRestrictions(userId),
+        getLocalDemoAccount(userId),
         config.dayOfWeekBiasEnabled !== false ? getGoldDailySeasonalityReport().catch(() => null) : Promise.resolve(null),
       ]);
 
@@ -364,14 +388,14 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       candles = fallbackCandles;
     }
 
-    const brokerPrice = activeBrokerSnap?.spot?.mid || binanceSnap?.spot?.mid || snapshot?.spot?.mid;
+    const brokerPrice = activeBrokerSnap?.spot?.mid || binanceSnap?.spot?.mid;
     if (!brokerPrice && candles.length === 0) {
       // Never tick demo SL/TP or auto-trade on a synthetic fallback price.
-      console.warn("[GoldWorker] No gold price source available this cycle — skipping analysis and demo tick");
-      void notifyGoldError({
+      console.warn("[GoldWorker] No gold price source available this cycle â€” skipping analysis and demo tick");
+      void tgError({
         accountMode: "24/7 Cloud Worker",
         action: "Market Data",
-        error: "No gold price feed available — cycle skipped (Binance XAUUSDT and all broker feeds are unreachable)",
+        error: "No gold price feed available â€” cycle skipped (Binance XAUUSDT and all broker feeds are unreachable)",
       });
       return {
         success: false,
@@ -385,7 +409,6 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
     const isMt5Live = !isExnessLive && Boolean(mt5Cfg?.enabled && mt5Snap);
     const isSpotBrokerLive = isExnessLive || isMt5Live;
     const isBinanceLive = !isSpotBrokerLive && Boolean(binanceCfg?.enabled && binanceSnap);
-    const isCTraderLive = !isSpotBrokerLive && !isBinanceLive && Boolean(accessToken && active && snapshot);
 
     // Always process Local Demo ticks (SL / TP1 / TP2 / TP3 / Break-Even / Trailing)
     const demoPreMetrics = computeDemoAccountMetrics(localDemo, livePrice);
@@ -393,8 +416,6 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       ? activeBrokerSnap!.equity
       : isBinanceLive
       ? binanceSnap!.equity
-      : isCTraderLive
-      ? snapshot!.equity
       : demoPreMetrics.equity;
 
     const analysis = analyzeGoldSignals({
@@ -589,7 +610,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         ? {
             ...rawNewsLockout,
             isLocked: true,
-            reason: `Economic calendar unavailable (${cal.error}) — fail-closed news blackout`,
+            reason: `Economic calendar unavailable (${cal.error}) â€” fail-closed news blackout`,
           }
         : rawNewsLockout;
 
@@ -619,7 +640,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
           };
         }
         const roiPct = mAfter.balance > 0 ? (ct.netPnl / Math.max(1, mAfter.balance - ct.netPnl)) * 100 : 0;
-        void notifyGoldTradeClosed({
+        void tgClosed({
           accountMode: "Local Demo",
           side: ct.side,
           lots: ct.lots,
@@ -693,7 +714,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
       }
     }
 
-    if (config.mode !== "OFF") {
+    if (isAdminUser && config.mode !== "OFF") {
       const preferredTgSignal = combinedSignals.find((s) => s.status === "ACTIVE") || null;
       await processTelegramSignalTick({
         livePrice,
@@ -712,16 +733,17 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
     }
 
     let autoActionMsg: string | null = null;
-    if (config.mode === "FULL_AUTO") {
-      const now = Date.now();
-      const session = getCurrentTradingSession().session;
-      const sessionAllowed =
-        (session === "ASIAN" && config.allowAsianSession) ||
-        (session === "LONDON" && config.allowLondonSession) ||
-        ((session === "NEW_YORK" || session === "NY_OVERLAP") && config.allowNySession);
+    const now = Date.now();
+    // Expire stale wicked-out reentry context cleanly after 20 minutes
+    if (state.lastStoppedOutContext && now - state.lastStoppedOutContext.stoppedAtMs > 20 * 60_000) {
+      state.lastStoppedOutContext = null;
+    }
 
-      // Track live Exness/MT5, Binance & cTrader position closes & MFE/MAE (for Forensics, Wicked-Out Re-Entry & Rolling Auto-Throttle)
-      if (isSpotBrokerLive || isBinanceLive || isCTraderLive) {
+    // Live position protection (tracking, BE, trailing, opposite-flow exit) runs whenever positions exist,
+    // even if mode is SEMI_AUTO / SIGNALS_ONLY / OFF, so pausing new entries never leaves trades unprotected.
+    {
+      // Track live Exness/MT5 & Binance position closes & MFE/MAE (for Forensics, Wicked-Out Re-Entry & Rolling Auto-Throttle)
+      if (isSpotBrokerLive || isBinanceLive) {
         const prevLiveList = state.lastLivePositions || [];
         const journal = state.liveTradeJournal || [];
         const curLiveList =
@@ -729,9 +751,14 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
             ? activeBrokerSnap.positions.map((p) => {
                 const id = `${isExnessLive ? "exn" : "mt5"}_${p.positionId}`;
                 const prev = prevLiveList.find((x) => x.id === id);
-                const jEntry = journal.find(
-                  (j) => j.side === p.side && Math.abs(j.entryPrice - p.entryPrice) <= 3.5 && now - j.entryTime < 24 * 3600_000
-                );
+                const jEntry =
+                  journal.find((j) => j.ticket && Number(j.ticket) === Number(p.positionId)) ||
+                  journal.find(
+                    (j) =>
+                      j.side === p.side &&
+                      Math.abs(j.entryPrice - p.entryPrice) <= 3.5 &&
+                      now - j.entryTime < 7 * 24 * 3600_000
+                  );
                 const slRef = p.stopLoss || prev?.stopLoss || jEntry?.origSl;
                 const slDist = slRef ? Math.abs(p.entryPrice - slRef) : 0;
                 const rNow =
@@ -795,21 +822,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
                   maeR,
                 };
               })
-            : (snapshot?.positions || []).map((p) => {
-                const id = `ct_${p.positionId}`;
-                const prev = prevLiveList.find((x) => x.id === id);
-                return {
-                  id,
-                  side: p.side,
-                  entryPrice: p.entryPrice,
-                  stopLoss: p.stopLoss,
-                  takeProfit: p.takeProfit,
-                  strategy: state.signals.find((s) => s.status === "EXECUTED" && s.side === p.side)?.strategyLabel || "cTrader",
-                  entryTime: prev?.entryTime || now,
-                  mfeR: prev?.mfeR ?? 0,
-                  maeR: prev?.maeR ?? 0,
-                };
-              });
+            : [];
 
         const curIds = new Set(curLiveList.map((p) => p.id));
         const closedPositions = prevLiveList.filter((p) => !curIds.has(p.id));
@@ -836,10 +849,11 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
           const realDeal = (brokerDeals || []).find(
             (d) => Number(d?.positionId) === posIdNum && (!d?.side || d.side === prevPos.side)
           );
-          const estPnl = prevPos.side === "BUY" ? livePrice - prevPos.entryPrice : prevPos.entryPrice - livePrice;
-          const netPnl = Number.isFinite(Number(realDeal?.netPnl)) && Number(realDeal?.netPnl) !== 0
-            ? Number(realDeal.netPnl)
-            : estPnl;
+          const estPnl = (prevPos.side === "BUY" ? livePrice - prevPos.entryPrice : prevPos.entryPrice - livePrice) * 100 * 0.01;
+          const netPnl =
+            realDeal && realDeal.netPnl !== undefined && Number.isFinite(Number(realDeal.netPnl))
+              ? Number(realDeal.netPnl)
+              : Number(estPnl.toFixed(2));
           const exitPx = Number(realDeal?.exitPrice || 0) || Number(livePrice.toFixed(2));
           const liveTrades = state.liveStrategyTrades || [];
           liveTrades.unshift({ strategy: prevPos.strategy, netPnl });
@@ -995,95 +1009,8 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         }
       }
 
-      if (isCTraderLive && snapshot) {
-        for (const pos of snapshot.positions) {
-          if (!pos.stopLoss || !livePrice) continue;
-          const origRiskDist = Math.abs(pos.entryPrice - pos.stopLoss);
-          if (origRiskDist <= 0.2) continue;
-          const favMove = pos.side === "BUY" ? livePrice - pos.entryPrice : pos.entryPrice - livePrice;
-
-          if (config.autoBreakeven && favMove >= origRiskDist * 0.7) {
-            const beBuffer = Math.max(0.2, origRiskDist * 0.1);
-            const bePrice = Number((pos.side === "BUY" ? pos.entryPrice + beBuffer : pos.entryPrice - beBuffer).toFixed(2));
-            const improves = pos.side === "BUY" ? pos.stopLoss < pos.entryPrice : pos.stopLoss > pos.entryPrice;
-            if (improves) {
-              try {
-                await amendCTraderPositionSLTP({
-                  ctidTraderAccountId: active!.ctidTraderAccountId,
-                  isLive: active!.isLive,
-                  accessToken: accessToken!,
-                  positionId: pos.positionId,
-                  stopLoss: bePrice,
-                  takeProfit: pos.takeProfit,
-                });
-                state.auditLog.unshift({
-                  id: `be_${pos.positionId}_${now}`,
-                  timestamp: now,
-                  type: "SLTP_MANAGE",
-                  message: `Moved #${pos.positionId} (${pos.side}) SL to Breakeven+ ($${bePrice}) at 0.7R.`,
-                });
-              } catch (err) {
-                logBrokerFailure(`[cTrader] Breakeven SL amend (#${pos.positionId})`, err);
-              }
-            }
-          }
-
-          const progTrail = config.progressiveTrailingEnabled !== false;
-          if (config.autoTrailingStop && favMove >= origRiskDist * (progTrail ? 1.0 : 1.5)) {
-            const rNow = favMove / origRiskDist;
-            const trailDist = computeProgressiveTrailDistance(rNow, analysis.overview.atr, progTrail);
-            const targetSl = Number((pos.side === "BUY" ? livePrice - trailDist : livePrice + trailDist).toFixed(2));
-            const improves = pos.side === "BUY" ? targetSl > pos.stopLoss + 0.3 : targetSl < pos.stopLoss - 0.3;
-            if (improves) {
-              try {
-                await amendCTraderPositionSLTP({
-                  ctidTraderAccountId: active!.ctidTraderAccountId,
-                  isLive: active!.isLive,
-                  accessToken: accessToken!,
-                  positionId: pos.positionId,
-                  stopLoss: targetSl,
-                  takeProfit: pos.takeProfit,
-                });
-                state.auditLog.unshift({
-                  id: `tr_${pos.positionId}_${now}`,
-                  timestamp: now,
-                  type: "SLTP_MANAGE",
-                  message: `Progressive Trail (${rNow.toFixed(1)}R) moved #${pos.positionId} (${pos.side}) SL to $${targetSl}.`,
-                });
-              } catch (err) {
-                logBrokerFailure(`[cTrader] Trailing SL amend (#${pos.positionId})`, err);
-              }
-            }
-          }
-
-          if (config.oppositeFlowEarlyExitEnabled !== false) {
-            const curR = (pos.side === "BUY" ? livePrice - pos.entryPrice : pos.entryPrice - livePrice) / origRiskDist;
-            const early = detectOppositeFlowEarlyExit({ side: pos.side, candles, unrealizedR: curR });
-            if (early.shouldExit) {
-              try {
-                await closeCTraderPosition({
-                  ctidTraderAccountId: active!.ctidTraderAccountId,
-                  isLive: active!.isLive,
-                  accessToken: accessToken!,
-                  positionId: pos.positionId,
-                  volumeRaw: pos.volumeRaw,
-                });
-                state.auditLog.unshift({
-                  id: `coe_${pos.positionId}_${now}`,
-                  timestamp: now,
-                  type: "SLTP_MANAGE",
-                  message: `${early.reason} (#${pos.positionId})`,
-                });
-              } catch (err) {
-                logBrokerFailure(`[cTrader] Opposite-flow early exit (#${pos.positionId})`, err);
-              }
-            }
-          }
-        }
-      }
-
       // Opposite-Flow Early Exit for Local Demo open positions
-      if (!isBinanceLive && !isCTraderLive && config.oppositeFlowEarlyExitEnabled !== false) {
+      if (!isBinanceLive && !isSpotBrokerLive && config.oppositeFlowEarlyExitEnabled !== false) {
         for (const dPos of [...localDemo.positions]) {
           const origSl = dPos.origStopLoss || dPos.stopLoss;
           if (!origSl) continue;
@@ -1139,42 +1066,65 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
             }
           }
 
-          let nextSl: number | undefined;
-          const slIsLoss = pos.side === "BUY" ? pos.stopLoss < pos.entryPrice : pos.stopLoss > pos.entryPrice;
+          let curSl = pos.stopLoss;
+          const slIsLoss = pos.side === "BUY" ? curSl < pos.entryPrice : curSl > pos.entryPrice;
           if (config.autoBreakeven && curR >= 1.0 && slIsLoss) {
-            const beSl = Number((pos.side === "BUY" ? pos.entryPrice + 0.15 : pos.entryPrice - 0.15).toFixed(2));
-            nextSl = beSl;
-          } else if (config.autoTrailingStop && curR >= 1.5) {
+            const beBuffer = Math.max(0.25, (activeBrokerSnap.spot?.spread ?? 0.25) * 1.2);
+            const beSl = Number((pos.side === "BUY" ? pos.entryPrice + beBuffer : pos.entryPrice - beBuffer).toFixed(2));
+            try {
+              if (isExnessLive && exnessCfg) {
+                await amendExnessGoldSLTP(exnessCfg, pos.positionId, beSl, pos.takeProfit);
+              } else if (mt5Cfg) {
+                await amendMt5GoldSLTP(mt5Cfg, pos.positionId, beSl, pos.takeProfit);
+              }
+              curSl = beSl;
+              pos.stopLoss = beSl;
+              state.auditLog.unshift({
+                id: `be_${pos.positionId}_${now}`,
+                timestamp: now,
+                type: "SLTP_MANAGE",
+                message: `[${brokerTag}] Moved SL -> BE+ $${beSl} (#${pos.positionId}, ${curR.toFixed(2)}R)`,
+              });
+            } catch (err) {
+              logBrokerFailure(`[${brokerTag}] BE SL amend (#${pos.positionId})`, err, { newSl: beSl });
+            }
+          }
+          if (config.autoTrailingStop && curR >= 1.5) {
             const trailDist = computeProgressiveTrailDistance(
               curR,
               analysis.overview.atr,
               config.progressiveTrailingEnabled !== false
             );
             const candidateSl = Number((pos.side === "BUY" ? livePrice - trailDist : livePrice + trailDist).toFixed(2));
-            if (pos.side === "BUY" ? candidateSl > pos.stopLoss + 0.25 : candidateSl < pos.stopLoss - 0.25) {
-              nextSl = candidateSl;
-            }
-          }
-
-          if (nextSl !== undefined) {
-            try {
-              if (isExnessLive && exnessCfg) {
-                await amendExnessGoldSLTP(exnessCfg, pos.positionId, nextSl, pos.takeProfit);
-              } else if (mt5Cfg) {
-                await amendMt5GoldSLTP(mt5Cfg, pos.positionId, nextSl, pos.takeProfit);
+            if (pos.side === "BUY" ? candidateSl > curSl + 0.25 : candidateSl < curSl - 0.25) {
+              try {
+                if (isExnessLive && exnessCfg) {
+                  await amendExnessGoldSLTP(exnessCfg, pos.positionId, candidateSl, pos.takeProfit);
+                } else if (mt5Cfg) {
+                  await amendMt5GoldSLTP(mt5Cfg, pos.positionId, candidateSl, pos.takeProfit);
+                }
+                pos.stopLoss = candidateSl;
+                state.auditLog.unshift({
+                  id: `tr_${pos.positionId}_${now}`,
+                  timestamp: now,
+                  type: "SLTP_MANAGE",
+                  message: `[${brokerTag}] Progressive Trail -> $${candidateSl} (#${pos.positionId}, ${curR.toFixed(2)}R)`,
+                });
+              } catch (err) {
+                logBrokerFailure(`[${brokerTag}] Trail SL amend (#${pos.positionId})`, err, { newSl: candidateSl });
               }
-              state.auditLog.unshift({
-                id: `sl_${pos.positionId}_${now}`,
-                timestamp: now,
-                type: "SLTP_MANAGE",
-                message: `[${brokerTag}] Moved SL -> $${nextSl} (#${pos.positionId}, ${curR.toFixed(2)}R)`,
-              });
-            } catch (err) {
-              logBrokerFailure(`[${brokerTag}] SL amend (#${pos.positionId})`, err, { newSl: nextSl });
             }
           }
         }
       }
+    }
+
+    if (config.mode === "FULL_AUTO") {
+      const session = getCurrentTradingSession().session;
+      const sessionAllowed =
+        (session === "ASIAN" && config.allowAsianSession) ||
+        (session === "LONDON" && config.allowLondonSession) ||
+        ((session === "NEW_YORK" || session === "NY_OVERLAP") && config.allowNySession);
 
       // Smart Wicked-Out Re-Entry if SL was swept and next candle strongly reclaimed
       let isWickReentrySignal = false;
@@ -1227,15 +1177,11 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
           ? activeBrokerSnap?.spot?.spread ?? 0.25
           : isBinanceLive
           ? binanceSnap?.spot?.spread ?? 0.25
-          : isCTraderLive
-          ? snapshot?.spot?.spread ?? 0.3
           : localDemo.settings.spreadUsd;
         const openCount = isSpotBrokerLive
           ? activeBrokerSnap!.positions.length
           : isBinanceLive
           ? binanceSnap!.positions.length
-          : isCTraderLive
-          ? snapshot!.positions.length
           : localDemo.positions.length;
         const minLotRiskUsd = isBinanceLive ? 0.002 * topSignal.slDistance : 0.01 * topSignal.slDistance * 100;
         const maxAllowedRiskUsd = equity * (config.riskPerTradePct / 100) * 1.5;
@@ -1285,8 +1231,6 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
             ? activeBrokerSnap.positions
             : isBinanceLive && binanceSnap
             ? binanceSnap.positions
-            : isCTraderLive && snapshot
-            ? snapshot.positions
             : localDemo.positions;
           const dirCheck = evaluateDirectionalExposure({
             openPositions: openList,
@@ -1347,17 +1291,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
             });
             if (cb.blocked) blockReason = cb.reason || "Live circuit breaker triggered";
           }
-        } else if (!blockReason && isCTraderLive && snapshot) {
-          const cb = evaluateLiveCircuitBreaker({
-            equity: snapshot.equity,
-            balance: snapshot.balance,
-            dailyPnl: snapshot.equity - snapshot.balance,
-            consecutiveLosses: 0,
-            maxDailyLossPct: config.maxDailyLossPct,
-            maxDrawdownPct: localDemo.settings.maxDrawdownPct,
-          });
-          if (cb.blocked) blockReason = cb.reason || "cTrader circuit breaker triggered";
-        } else if (!blockReason && !isSpotBrokerLive && !isCTraderLive && !isBinanceLive) {
+        } else if (!blockReason && !isSpotBrokerLive && !isBinanceLive) {
           if (demoPreMetrics.dailyPnl <= -(localDemo.balance * (config.maxDailyLossPct / 100))) {
             blockReason = `Daily loss limit (${config.maxDailyLossPct}%) reached`;
           } else if (demoPreMetrics.drawdownPct >= localDemo.settings.maxDrawdownPct) {
@@ -1376,7 +1310,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
                 strategyLabel: topSignal.strategyLabel,
                 strategyId: topSignal.strategy,
                 closedTrades:
-                  isSpotBrokerLive || isBinanceLive || isCTraderLive ? state.liveStrategyTrades || [] : localDemo.closedTrades,
+                  isSpotBrokerLive || isBinanceLive ? state.liveStrategyTrades || [] : localDemo.closedTrades,
               })
             : { sizeMultiplier: 1.0, paused: false, recentWinRate: 50, sampleCount: 0, statusLabel: "Off" };
 
@@ -1392,15 +1326,11 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
             ? activeBrokerSnap?.spot?.spread ?? null
             : isBinanceLive
             ? binanceSnap?.spot?.spread ?? null
-            : isCTraderLive
-            ? snapshot?.spot?.spread ?? null
             : localDemo.settings.spreadUsd;
           const guardPositions = isSpotBrokerLive
             ? activeBrokerSnap?.positions || []
             : isBinanceLive
             ? binanceSnap?.positions || []
-            : isCTraderLive
-            ? snapshot?.positions || []
             : localDemo.positions || [];
           const guardFeedSource = isExnessLive
             ? "EXNESS_API"
@@ -1413,7 +1343,12 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
             {
               now: new Date(),
               spreadUsd: guardSpreadUsd,
-              quoteAgeSec: guardSpreadUsd !== null ? 0 : null,
+              quoteAgeSec:
+                isSpotBrokerLive && (!activeBrokerSnap?.spot?.mid || activeBrokerSnap.spot.mid <= 0)
+                  ? null
+                  : guardSpreadUsd !== null
+                  ? 0
+                  : null,
               feedSource: guardFeedSource,
               openPositions: guardPositions.map((p: any) => ({
                 lots: Number(p.lots || 0),
@@ -1447,7 +1382,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         }
 
         if (!blockReason) {
-          const latestCfg = await getGoldPortalConfig().catch(() => config);
+          const latestCfg = await getGoldPortalConfig(userId).catch(() => config);
           if (latestCfg.mode !== "FULL_AUTO") {
             blockReason = `Engine mode changed to ${latestCfg.mode} during cycle; order aborted`;
           }
@@ -1489,7 +1424,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
             }
             const cid = `auto-${topSignal.id}-${now}`;
             const lockOwner = `auto:${cid}`;
-            if (!(await acquireGoldLock(lockOwner))) {
+            if (!(await acquireGoldLock(lockOwner, 25000, userId))) {
               throw new Error("Another gold order is in flight; entry skipped");
             }
             let execRes: Awaited<ReturnType<typeof placeMt5GoldMarketOrder>>;
@@ -1513,7 +1448,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
                       comment: `Auto:${topSignal.strategy}`,
                     });
             } finally {
-              await releaseGoldLock(lockOwner);
+              await releaseGoldLock(lockOwner, userId);
             }
             // The fill must be selectable again at the broker before it is called executed.
             if (execRes.confirmed === false) {
@@ -1584,7 +1519,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
               type: "ORDER",
               message: `${autoActionMsg} (${topSignal.strategyLabel}, ${topSignal.confidence}%)`,
             });
-            void notifyGoldTradeOpened({
+            void tgOpened({
               accountMode: brokerModeTag,
               side: topSignal.side,
               lots: execRes.lots,
@@ -1621,7 +1556,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
               !isMarginErr || !gMargin.__lastMarginAlertAt || now - gMargin.__lastMarginAlertAt > 15 * 60_000;
             if (shouldNotify) {
               if (isMarginErr) gMargin.__lastMarginAlertAt = now;
-              void notifyGoldError({
+              void tgError({
                 accountMode: brokerModeTag,
                 action: `Auto-Order ${topSignal.side} ${activeBrokerSnap.symbol}`,
                 error: errMsg,
@@ -1711,7 +1646,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
               type: "ORDER",
               message: `${autoActionMsg} (${topSignal.strategyLabel}, ${topSignal.confidence}%)`,
             });
-            void notifyGoldTradeOpened({
+            void tgOpened({
               accountMode: binanceCfg.isDemo ? "Binance Demo (Auto)" : `${binanceCfg.label} (LIVE Auto)`,
               side: topSignal.side,
               lots: quantity,
@@ -1736,7 +1671,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
               message: isGtxUnfilled ? errMsg.replace("GTX_UNFILLED: ", "") : `Binance auto-order failed: ${errMsg}`,
             });
             if (!isGtxUnfilled) {
-              void notifyGoldError({
+              void tgError({
                 accountMode: binanceCfg.isDemo ? "Binance Demo" : binanceCfg.label,
                 action: `Auto-Order ${topSignal.side} XAUUSDT`,
                 error: errMsg,
@@ -1744,78 +1679,28 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
               });
             }
           }
-        } else if (isCTraderLive) {
-          try {
-            const cTraderLots = Math.max(
-              0.01,
-              Math.min(config.maxLots, Number((topSignal.suggestedLots * throttle.sizeMultiplier).toFixed(2)))
-            );
-            const ctLockOwner = `auto:ct-${topSignal.id}-${now}`;
-            if (!(await acquireGoldLock(ctLockOwner))) {
-              throw new Error("Another gold order is in flight; cTrader entry skipped");
-            }
-            try {
-              await placeCTraderMarketOrder({
-                ctidTraderAccountId: active!.ctidTraderAccountId,
-                isLive: active!.isLive,
-                accessToken: accessToken!,
-                side: topSignal.side,
-                lots: cTraderLots,
-                stopLossDistance: topSignal.slDistance,
-                takeProfitDistance: topSignal.tpDistance,
-                comment: `Auto:${topSignal.strategy}`,
-              });
-            } finally {
-              await releaseGoldLock(ctLockOwner);
-            }
-            topSignal.status = "EXECUTED";
-            state.lastAutoOrderAt = now;
-            state.lastSignalId = topSignal.id;
-            autoActionMsg = `Auto-executed (cTrader) ${topSignal.side} ${cTraderLots} lots @ ~$${topSignal.entryPrice}`;
+        } else {
+          const anyBrokerEnabled = Boolean(
+            (exnessCfg?.enabled && exnessCfg.apiKey) ||
+              (mt5Cfg?.enabled && mt5Cfg.login) ||
+              (binanceCfg?.enabled && binanceCfg.apiKey)
+          );
+          if (anyBrokerEnabled) {
             state.auditLog.unshift({
-              id: `ord_${now}`,
-              timestamp: now,
-              type: "ORDER",
-              message: `${autoActionMsg} (${topSignal.strategyLabel}, ${topSignal.confidence}%)`,
-            });
-            void notifyGoldTradeOpened({
-              accountMode: active!.isLive ? "cTrader LIVE (Auto)" : "cTrader Demo (Auto)",
-              side: topSignal.side,
-              lots: cTraderLots,
-              entryPrice: topSignal.entryPrice,
-              stopLoss: topSignal.stopLoss,
-              takeProfit: topSignal.tp2,
-              tp1: topSignal.tp1,
-              tp3: topSignal.tp3,
-              strategy: topSignal.strategyLabel,
-              balance: snapshot!.balance,
-              equity: snapshot!.equity,
-              riskUsd: Number((cTraderLots * topSignal.slDistance * 100).toFixed(2)),
-              riskPct: config.riskPerTradePct,
-            });
-          } catch (err: any) {
-            const errMsg = err?.message || "Unknown error";
-            state.auditLog.unshift({
-              id: `err_${now}`,
+              id: `blk_nosnap_${now}`,
               timestamp: now,
               type: "RISK_GUARD",
-              message: `cTrader auto-order failed: ${errMsg}`,
+              message: "Enabled live/demo broker snapshot unavailable â€” refusing silent Local Demo fallback",
             });
-            void notifyGoldError({
-              accountMode: active!.isLive ? "cTrader LIVE" : "cTrader Demo",
-              action: `Auto-Order ${topSignal.side} XAUUSD`,
-              error: errMsg,
-            });
-          }
-        } else {
-          const dynMult =
-            (config.dynamicSizingEnabled === false
-              ? 1.0
-              : topSignal.confidence >= 85
-              ? 1.4
-              : topSignal.confidence >= 75
-              ? 1.0
-              : 0.65) * throttle.sizeMultiplier;
+          } else {
+            const dynMult =
+              (config.dynamicSizingEnabled === false
+                ? 1.0
+                : topSignal.confidence >= 85
+                ? 1.4
+                : topSignal.confidence >= 75
+                ? 1.0
+                : 0.65) * throttle.sizeMultiplier;
           const adjLots = Math.max(
             0.01,
             Math.min(config.maxLots, Number((topSignal.suggestedLots * dynMult).toFixed(2)))
@@ -1859,7 +1744,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
             message: `${autoActionMsg} (${topSignal.strategyLabel}, ${topSignal.confidence}%)`,
           });
           const mOpen = computeDemoAccountMetrics(localDemo, livePrice);
-          void notifyGoldTradeOpened({
+          void tgOpened({
             accountMode: "Local Demo (Auto)",
             side: topSignal.side,
             lots: adjLots,
@@ -1881,6 +1766,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
               type: "RISK_GUARD",
               message: "Another gold order is in flight; Local Demo entry skipped",
             });
+          }
           }
         }
       }
@@ -1906,11 +1792,12 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
         return {
           ...cur,
           ...state,
+          liveTradeNotes: { ...(cur.liveTradeNotes || {}), ...(state.liveTradeNotes || {}) },
           lastAutoOrderAt: Math.max(cur.lastAutoOrderAt || 0, state.lastAutoOrderAt || 0),
           auditLog: mergedAudit,
         };
-      }),
-      saveLocalDemoAccount(localDemo),
+      }, userId),
+      saveLocalDemoAccount(localDemo, userId),
     ]);
 
     const demoMetrics = computeDemoAccountMetrics(localDemo, livePrice);
@@ -2099,7 +1986,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
           reasons.push(`Open Position Cap reached (${openPosCount}/${config.maxOpenPositions || 1})`);
         }
         if (config.skipDeadChop && analysis.overview.adx < 16) {
-          reasons.push(`Low ADX Chop (${analysis.overview.adx.toFixed(1)} < 16) — Chop filter active`);
+          reasons.push(`Low ADX Chop (${analysis.overview.adx.toFixed(1)} < 16) â€” Chop filter active`);
         }
         if (filteredCount > 0 && actionableCount === 0) {
           reasons.push(`BUY & SELL conflicted on this bar (${filteredCount} conflict-filtered)`);
@@ -2170,13 +2057,21 @@ export async function runGoldEngineCycle(timeframeOverride?: string) {
     };
   })();
 
-  g.__goldCycleInFlight = exec;
+  const timeoutPromise = new Promise<never>((_, reject) =>
+    setTimeout(() => reject(new Error("Gold engine cycle timed out after 45s")), 45_000)
+  );
+  const race = Promise.race([exec, timeoutPromise]);
+  g.__goldCycleInFlightByUser!.set(userId, race);
+  if (isAdminUser) g.__goldCycleInFlight = race;
   try {
-    const result = await exec;
+    const result = await race;
     // Cache every finished cycle (success or skip) so read-only polling can serve the latest state.
-    g.__goldLastCycleResult = { result, finishedAt: Date.now() };
+    const wrapped = { result, finishedAt: Date.now() };
+    g.__goldLastCycleByUser!.set(userId, wrapped);
+    if (isAdminUser) g.__goldLastCycleResult = wrapped;
     return result;
   } finally {
-    g.__goldCycleInFlight = null;
+    g.__goldCycleInFlightByUser!.delete(userId);
+    if (isAdminUser) g.__goldCycleInFlight = null;
   }
 }

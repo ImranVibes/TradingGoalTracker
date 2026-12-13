@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdmin } from "@/lib/session";
-import { getActiveSelection, getValidAccessToken } from "@/lib/ctrader";
+import { requireGoldAdmin } from "@/lib/goldSession";
+import { getGoldExnessConfig } from "@/lib/goldExness";
+import { getGoldMt5Config } from "@/lib/goldMt5";
 
 export const dynamic = "force-dynamic";
 
@@ -15,56 +16,66 @@ export interface GoldProviderInfo {
 }
 
 export async function GET(req: NextRequest) {
-  const auth = await requireAdmin(req);
+  const auth = await requireGoldAdmin(req);
   if (!auth.ok) return auth.response;
   const providers: GoldProviderInfo[] = [];
 
-  // 1. Binance Futures XAUUSDT
-  let binanceOk = false;
-  let binancePrice: number | null = null;
-  try {
-    const r = await fetch("https://fapi.binance.com/fapi/v1/ticker/price?symbol=XAUUSDT", {
+  const [binanceRes, yahooRes, exnessCfg, mt5Cfg] = await Promise.all([
+    fetch("https://fapi.binance.com/fapi/v1/ticker/price?symbol=XAUUSDT", {
       cache: "no-store",
-    });
-    if (r.ok) {
-      const d = await r.json();
-      binancePrice = Number(d.price);
-      binanceOk = Number.isFinite(binancePrice);
-    }
-  } catch {}
+      signal: AbortSignal.timeout(6000),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null),
+    fetch("https://query1.finance.yahoo.com/v8/finance/chart/GC=F?range=5d&interval=1d", {
+      headers: { "User-Agent": "Mozilla/5.0" },
+      cache: "no-store",
+      signal: AbortSignal.timeout(6000),
+    })
+      .then((r) => r.ok)
+      .catch(() => false),
+    getGoldExnessConfig().catch(() => null),
+    getGoldMt5Config().catch(() => null),
+  ]);
 
+  const binancePrice = Number(binanceRes?.price);
+  const binanceOk = Number.isFinite(binancePrice);
+
+  // 1. Exness API (Primary Spot XAUUSD)
+  providers.push({
+    id: "exness_api",
+    name: "Exness Web Trading API (XAUUSD)",
+    status: exnessCfg?.enabled && exnessCfg.apiKey && exnessCfg.accountId ? "ACTIVE" : exnessCfg?.apiKey ? "AVAILABLE" : "NEEDS_KEY",
+    freeLimits: "Direct Exness account API (Ed25519 signed)",
+    historicalDepth: "Live broker M1–D1 OHLC + spot Bid/Ask",
+    realtimeSupport: exnessCfg?.enabled ? "Connected (Live Bid/Ask)" : "Configure in Exness Modal",
+    note: "Primary live spot XAUUSD broker feed & order execution.",
+  });
+
+  // 2. MetaTrader 5 Bridge
+  providers.push({
+    id: "mt5_bridge",
+    name: "MetaTrader 5 Bridge (XAUUSD)",
+    status: mt5Cfg?.enabled && mt5Cfg.login && mt5Cfg.server ? "ACTIVE" : mt5Cfg?.login ? "AVAILABLE" : "NEEDS_KEY",
+    freeLimits: "Direct MT5 terminal bridge",
+    historicalDepth: "Broker M1–D1 OHLC + spot Bid/Ask",
+    realtimeSupport: mt5Cfg?.enabled ? "Connected (Live Bid/Ask)" : "Configure in MT5 Modal",
+    note: "Secondary spot XAUUSD broker feed & order execution.",
+  });
+
+  // 3. Binance Futures XAUUSDT (+ PAXGUSDT backfill)
   providers.push({
     id: "binance_xauusdt",
     name: "Binance Futures (XAUUSDT)",
     status: binanceOk ? "ACTIVE" : "AVAILABLE",
     freeLimits: "Free, no API key required (1,500 bars/request)",
-    historicalDepth: "1m to 1D back to Dec 11, 2025 (500k+ 1m bars)",
+    historicalDepth: "1m to 1D back to Aug 2020 (XAUUSDT + PAXGUSDT)",
     realtimeSupport: binancePrice ? `Live ($${binancePrice.toFixed(2)})` : "Real-time 24/7",
-    note: "Primary consistent feed for Engine Chart, indicators & intraday signals when cTrader is disconnected.",
+    note: "Backup chart/backtest feed when broker feeds are unavailable.",
   });
 
-  // 2. FP Markets cTrader
-  const accessToken = await getValidAccessToken();
-  const active = await getActiveSelection();
-  providers.push({
-    id: "fpmarkets_ctrader",
-    name: "FP Markets cTrader (XAUUSD)",
-    status: accessToken && active ? "ACTIVE" : "PENDING_APPROVAL",
-    freeLimits: "Free Spotware Open API (requires approved cTrader app)",
-    historicalDepth: "Broker tick & trendbar history (M1–D1)",
-    realtimeSupport: accessToken && active ? "Connected (Live Bid/Ask)" : "Waiting cTrader OAuth / Approval",
-    note: "Used for real broker execution & live Bid/Ask spread once cTrader app is approved.",
-  });
-
-  // 3. Yahoo Finance GC=F
-  let yahooOk = false;
-  try {
-    const r = await fetch("https://query1.finance.yahoo.com/v8/finance/chart/GC=F?range=5d&interval=1d", {
-      headers: { "User-Agent": "Mozilla/5.0" },
-      cache: "no-store",
-    });
-    yahooOk = r.ok;
-  } catch {}
+  // 4. Yahoo Finance GC=F
+  const yahooOk = Boolean(yahooRes);
 
   providers.push({
     id: "yahoo_gcf",

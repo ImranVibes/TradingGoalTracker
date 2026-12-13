@@ -49,13 +49,12 @@ import {
   normalizeGoldCandles,
 } from "@/lib/goldIndicators";
 import type {
-  CTraderAccountInfo,
-  CTraderDeal,
   CTraderPosition,
   GoldCandle,
 } from "@/lib/ctrader";
 import {
   ALL_GOLD_STRATEGIES,
+  INTRADAY_GOLD_STRATEGIES,
   SCALP_GOLD_STRATEGIES,
   RECOMMENDED_SWING_STRATEGIES,
   RETIRED_STRATEGIES,
@@ -79,13 +78,6 @@ import type {
 } from "@/lib/goldEngine";
 
 export default function GoldTradingPortalPage() {
-  const [connected, setConnected] = useState(false);
-  const [accounts, setAccounts] = useState<CTraderAccountInfo[]>([]);
-  const [activeAccount, setActiveAccount] = useState<any>(null);
-  const [snapshot, setSnapshot] = useState<any>(null);
-  const [deals, setDeals] = useState<CTraderDeal[]>([]);
-  const [snapshotError, setSnapshotError] = useState<string | null>(null);
-
   const [config, setConfig] = useState<GoldPortalConfig | null>(null);
   const [candles, setCandles] = useState<GoldCandle[]>([]);
   const [telemetry, setTelemetry] = useState<any>(null);
@@ -129,7 +121,8 @@ export default function GoldTradingPortalPage() {
   const [presets, setPresets] = useState<any[]>([]);
   const [presetNameInput, setPresetNameInput] = useState("");
   const [presetBusy, setPresetBusy] = useState(false);
-  const [stratScanTfs, setStratScanTfs] = useState<GoldTimeframe[]>(["3m", "5m", "15m", "30m"]);
+  const [stratScanScope, setStratScanScope] = useState<"INTRADAY" | "SCALPING" | "BOTH">("INTRADAY");
+  const [stratScanTfs, setStratScanTfs] = useState<GoldTimeframe[]>(["15m", "30m", "1h"]);
   const [stratScanYears, setStratScanYears] = useState<1 | 2 | 3>(3);
   const [stratScanMinWinRate, setStratScanMinWinRate] = useState<number>(50);
   const [stratScanProgress, setStratScanProgress] = useState<{
@@ -152,6 +145,7 @@ export default function GoldTradingPortalPage() {
   const [selectedTf, setSelectedTf] = useState<"1m" | "3m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d">("5m");
   const selectedTfRef = useRef(selectedTf);
   selectedTfRef.current = selectedTf;
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const chartCandlesTfRef = useRef<string>("");
   // Consecutive polls where the engine feed diverged from the chart by >0.5%. After a few in a
   // row the feed (not the chart) is considered truth, so a diverged chart self-heals instead of
@@ -177,12 +171,19 @@ export default function GoldTradingPortalPage() {
   showBinanceModalRef.current = showBinanceModal;
 
 
+  const [goldUser, setGoldUser] = useState<{ id: string; name: string; email: string; role: string } | null>(null);
   const [riskSettings, setRiskSettings] = useState<Record<string, any> | null>(null);
   const [riskMsg, setRiskMsg] = useState("");
   const [riskSaving, setRiskSaving] = useState(false);
 
   useEffect(() => {
     let alive = true;
+    fetch("/api/gold-auth/me", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((d) => {
+        if (alive && d?.authenticated && d.user) setGoldUser(d.user);
+      })
+      .catch(() => {});
     fetch("/api/gold-portal/risk")
       .then((r) => r.json())
       .then((j) => {
@@ -316,7 +317,11 @@ export default function GoldTradingPortalPage() {
 
   const showToast = useCallback((type: "ok" | "err", text: string) => {
     setToast({ type, text });
-    setTimeout(() => setToast(null), 5000);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 5000);
   }, []);
 
   const loadHistoricalCandles = useCallback(
@@ -389,22 +394,9 @@ export default function GoldTradingPortalPage() {
   const refreshPortal = useCallback(async (tfOverride?: string) => {
     try {
       const activeTf = tfOverride || selectedTf;
-      const [statusRes, engineRes] = await Promise.all([
-        fetch("/api/ctrader/status", { cache: "no-store" }),
-        fetch(`/api/gold-portal/engine?timeframe=${activeTf}`, {
-          cache: "no-store",
-        }),
-      ]);
-
-      if (statusRes.ok) {
-        const s = await statusRes.json();
-        setConnected(Boolean(s.connected));
-        setAccounts(s.accounts || []);
-        setActiveAccount(s.activeAccount || null);
-        setSnapshot(s.snapshot || null);
-        setDeals(s.deals || []);
-        setSnapshotError(s.snapshotError || null);
-      }
+      const engineRes = await fetch(`/api/gold-portal/engine?timeframe=${activeTf}`, {
+        cache: "no-store",
+      });
 
       if (engineRes.ok) {
         const e = await engineRes.json();
@@ -446,8 +438,8 @@ export default function GoldTradingPortalPage() {
             return mergeGoldCandles(incoming, prev, activeTf);
           });
         }
-        if (e.telemetry && tfMatches) setTelemetry(e.telemetry);
-        if (e.overview && tfMatches) setOverview(e.overview);
+        if (e.telemetry && tfMatches && activeTf === selectedTfRef.current) setTelemetry(e.telemetry);
+        if (e.overview && tfMatches && activeTf === selectedTfRef.current) setOverview(e.overview);
         if (e.news) setNewsState(e.news);
         if (e.localDemo) setLocalDemo(e.localDemo);
         if (e.exness) setExnessInfo(e.exness);
@@ -528,73 +520,51 @@ export default function GoldTradingPortalPage() {
   };
 
   const updateConfig = async (patch: Partial<GoldPortalConfig>, notify = false) => {
-    const optimistic = config ? { ...config, ...patch } : null;
-    if (optimistic) setConfig(optimistic);
-    const res = await fetch("/api/gold-portal/engine", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
-    });
-    const data = await res.json();
-    if (data.success && data.config) {
-      setConfig(data.config);
-      if (
-        patch.allowAsianSession !== undefined ||
-        patch.allowLondonSession !== undefined ||
-        patch.allowNySession !== undefined ||
-        patch.maxSpreadUsd !== undefined ||
-        patch.maxOpenPositions !== undefined ||
-        patch.maxDailyLossPct !== undefined
-      ) {
-        void fetch("/api/gold-portal/risk", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            maxSpreadUsd: data.config.maxSpreadUsd,
-            maxOpenPositions: data.config.maxOpenPositions,
-            maxDailyLossPct: data.config.maxDailyLossPct,
-            session: {
-              allowAsian: data.config.allowAsianSession,
-              allowLondon: data.config.allowLondonSession,
-              allowNewYork: data.config.allowNySession,
-            },
-          }),
-        }).catch(() => {});
+    setConfig((prev) => (prev ? { ...prev, ...patch } : prev));
+    try {
+      const res = await fetch("/api/gold-portal/engine", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      const data = await res.json();
+      if (data.success && data.config) {
+        setConfig(data.config);
+        if (
+          patch.allowAsianSession !== undefined ||
+          patch.allowLondonSession !== undefined ||
+          patch.allowNySession !== undefined ||
+          patch.maxSpreadUsd !== undefined ||
+          patch.maxOpenPositions !== undefined ||
+          patch.maxDailyLossPct !== undefined
+        ) {
+          void fetch("/api/gold-portal/risk", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              maxSpreadUsd: data.config.maxSpreadUsd,
+              maxOpenPositions: data.config.maxOpenPositions,
+              maxDailyLossPct: data.config.maxDailyLossPct,
+              session: {
+                allowAsian: data.config.allowAsianSession,
+                allowLondon: data.config.allowLondonSession,
+                allowNewYork: data.config.allowNySession,
+              },
+            }),
+          }).catch(() => {});
+        }
+        if (notify) {
+          showToast("ok", "Strategy & Engine settings saved!");
+        }
+        refreshPortal(data.config.timeframe);
+      } else if (notify) {
+        showToast("err", data.error || "Failed to save settings");
       }
+    } catch (err: any) {
       if (notify) {
-        showToast("ok", "Strategy & Engine settings saved!");
+        showToast("err", err?.message || "Failed to save settings");
       }
-      refreshPortal(data.config.timeframe);
-    } else if (notify) {
-      showToast("err", data.error || "Failed to save settings");
     }
-  };
-
-  const handleSelectAccount = async (ctidTraderAccountId: number, isLive: boolean) => {
-    const res = await fetch("/api/ctrader/account", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "select", ctidTraderAccountId, isLive }),
-    });
-    const data = await res.json();
-    if (data.success) {
-      showToast("ok", `Switched to ${isLive ? "LIVE" : "DEMO"} #${ctidTraderAccountId}`);
-      refreshPortal(config?.timeframe);
-    } else {
-      showToast("err", data.error || "Failed to switch account");
-    }
-  };
-
-  const handleDisconnect = async () => {
-    await fetch("/api/ctrader/account", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "disconnect" }),
-    });
-    setConnected(false);
-    setAccounts([]);
-    setSnapshot(null);
-    showToast("ok", "Disconnected cTrader session.");
   };
 
   const fetchFullNews = useCallback(async () => {
@@ -860,20 +830,22 @@ export default function GoldTradingPortalPage() {
         throw new Error("Not enough candles loaded for backtesting.");
       }
 
+      const deepScanPool =
+        btTimeframe === "1m" || btTimeframe === "3m" ? SCALP_GOLD_STRATEGIES : INTRADAY_GOLD_STRATEGIES;
       const collected: any[] = [];
-      for (let i = 0; i < ALL_GOLD_STRATEGIES.length; i++) {
+      for (let i = 0; i < deepScanPool.length; i++) {
         if (btAbortRef.current) {
           setBtProgress(null);
-          showToast("err", `Deep scan stopped after ${i}/${ALL_GOLD_STRATEGIES.length} strategies.`);
+          showToast("err", `Deep scan stopped after ${i}/${deepScanPool.length} strategies.`);
           return;
         }
-        const st = ALL_GOLD_STRATEGIES[i];
-        const pct = Math.round(((i + 1) / ALL_GOLD_STRATEGIES.length) * 100);
+        const st = deepScanPool[i];
+        const pct = Math.round(((i + 1) / deepScanPool.length) * 100);
         setBtProgress({
           active: true,
           phase: "strategies",
           pct,
-          label: `Analyzing Strategy ${i + 1} / ${ALL_GOLD_STRATEGIES.length}`,
+          label: `Analyzing Strategy ${i + 1} / ${deepScanPool.length}`,
           detail: `Testing ${st.name} on ${totalBars.toLocaleString()} ${btTimeframe} bars (${fromDate} → ${toDate})`,
         });
 
@@ -904,7 +876,7 @@ export default function GoldTradingPortalPage() {
         active: false,
         phase: "done",
         pct: 100,
-        label: `Deep Scan Complete (${ALL_GOLD_STRATEGIES.length}/${ALL_GOLD_STRATEGIES.length})`,
+        label: `Deep Scan Complete (${deepScanPool.length}/${deepScanPool.length})`,
         detail: `Tested ${totalBars.toLocaleString()} ${btTimeframe} bars (${fromDate} → ${toDate}) • ${sourceLabel}`,
       });
       const sortedCollected = [...collected].sort((a, b) => b.recencyScore - a.recencyScore);
@@ -928,7 +900,7 @@ export default function GoldTradingPortalPage() {
   const exnessActive = Boolean(exnessInfo?.connected && exnessInfo?.enabled && exnessInfo?.snapshot);
   const mt5Active = !exnessActive && Boolean(mt5Info?.connected && mt5Info?.enabled && mt5Info?.snapshot);
   const binanceActive = !exnessActive && !mt5Active && Boolean(binanceInfo?.connected && binanceInfo?.enabled && binanceInfo?.snapshot);
-  const localDemoActive = !exnessActive && !mt5Active && !binanceActive && !connected;
+  const localDemoActive = !exnessActive && !mt5Active && !binanceActive;
 
   const executeOrder = async (
     side: "BUY" | "SELL",
@@ -1032,30 +1004,6 @@ export default function GoldTradingPortalPage() {
         } else {
           showToast("err", data.error || "Binance order failed");
         }
-      } else if (connected) {
-        const res = await fetch("/api/ctrader/order", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "market",
-            cid,
-            side,
-            lots,
-            slDistance: slDist,
-            tpDistance: tpDist,
-            comment,
-          }),
-        });
-        const data = await res.json();
-        if (data.success) {
-          const msg = `${side} ${lots} lots XAUUSD (cTrader) submitted!`;
-          showToast("ok", msg);
-          triggerOrderVoice("placed", side, `manual_open_${side}`);
-          triggerBrowserNotification("Trade Executed", msg);
-          refreshPortal(selectedTf);
-        } else {
-          showToast("err", data.error || "Order rejected");
-        }
       } else {
         // Execute on Persistent Local Demo Account
         const isPending = orderType !== "MARKET";
@@ -1106,6 +1054,8 @@ export default function GoldTradingPortalPage() {
           showToast("err", data.error || "Local Demo order failed");
         }
       }
+    } catch (err: any) {
+      showToast("err", err?.message || "Order execution error");
     } finally {
       setOrderBusy(false);
     }
@@ -1156,24 +1106,6 @@ export default function GoldTradingPortalPage() {
         } else {
           showToast("err", data.error || "Failed to close Binance position");
         }
-      } else if (connected) {
-        const res = await fetch("/api/ctrader/order", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "close",
-            positionId: pos.positionId,
-            volumeRaw: pos.volumeRaw,
-          }),
-        });
-        const data = await res.json();
-        if (data.success) {
-          showToast("ok", `Closed position #${pos.positionId}`);
-          triggerOrderVoice("closed", pos.side, `closed_${pos.positionId}`);
-          refreshPortal(selectedTf);
-        } else {
-          showToast("err", data.error || "Failed to close position");
-        }
       } else {
         const res = await fetch("/api/gold-portal/demo", {
           method: "POST",
@@ -1193,6 +1125,8 @@ export default function GoldTradingPortalPage() {
           showToast("err", data.error || "Failed to close Local Demo position");
         }
       }
+    } catch (err: any) {
+      showToast("err", err?.message || "Failed to close position");
     } finally {
       setOrderBusy(false);
     }
@@ -1205,8 +1139,6 @@ export default function GoldTradingPortalPage() {
       ? "/api/gold-portal/mt5"
       : binanceActive
       ? "/api/gold-portal/binance"
-      : connected
-      ? "/api/ctrader/order"
       : "/api/gold-portal/demo";
     setOrderBusy(true);
     try {
@@ -1230,6 +1162,8 @@ export default function GoldTradingPortalPage() {
       } else {
         showToast("err", data.error || "Failed to update SL/TP");
       }
+    } catch (err: any) {
+      showToast("err", err?.message || "Failed to update SL/TP");
     } finally {
       setOrderBusy(false);
     }
@@ -1343,6 +1277,7 @@ export default function GoldTradingPortalPage() {
         body: JSON.stringify({
           action: "start",
           timeframes: stratScanTfs,
+          scope: stratScanScope,
           years: stratScanYears,
           minWinRate: stratScanMinWinRate,
           frequency: config?.frequency || "BALANCED",
@@ -1370,8 +1305,6 @@ export default function GoldTradingPortalPage() {
       ? mt5Info.snapshot.equity || 100
       : binanceActive
       ? binanceInfo.snapshot.equity || 100
-      : connected
-      ? snapshot?.equity || 100
       : localDemo?.metrics?.equity || 10000;
     const contractOz = binanceActive ? 1 : 100;
     const riskDollars = eq * (pct / 100);
@@ -1388,29 +1321,27 @@ export default function GoldTradingPortalPage() {
     ? mt5Info.snapshot.spot.bid || telemetry?.price || 0
     : binanceActive
     ? binanceInfo.snapshot.spot.bid || telemetry?.price || 0
-    : snapshot?.spot?.bid || localDemo?.metrics?.bid || telemetry?.price || 0;
+    : localDemo?.metrics?.bid || telemetry?.price || 0;
   const liveAsk = exnessActive
     ? exnessInfo.snapshot.spot.ask || telemetry?.price || 0
     : mt5Active
     ? mt5Info.snapshot.spot.ask || telemetry?.price || 0
     : binanceActive
     ? binanceInfo.snapshot.spot.ask || telemetry?.price || 0
-    : snapshot?.spot?.ask || localDemo?.metrics?.ask || telemetry?.price || 0;
+    : localDemo?.metrics?.ask || telemetry?.price || 0;
   const liveSpread = exnessActive
     ? exnessInfo.snapshot.spot.spread ?? 0.25
     : mt5Active
     ? mt5Info.snapshot.spot.spread ?? 0.25
     : binanceActive
     ? binanceInfo.snapshot.spot.spread ?? 0.2
-    : snapshot?.spot?.spread ?? localDemo?.metrics?.spread ?? 0.25;
+    : localDemo?.metrics?.spread ?? 0.25;
   const equity = exnessActive
     ? exnessInfo.snapshot.equity ?? 0
     : mt5Active
     ? mt5Info.snapshot.equity ?? 0
     : binanceActive
     ? binanceInfo.snapshot.equity ?? 0
-    : connected
-    ? snapshot?.equity ?? 0
     : localDemo?.metrics?.equity ?? 10000;
   const balanceAccountLabel = exnessActive
     ? `Balance · ${exnessInfo?.label || "Exness"}${exnessInfo?.isDemo ? " Demo" : ""}`
@@ -1418,8 +1349,6 @@ export default function GoldTradingPortalPage() {
     ? `Balance · ${mt5Info?.label || "MT5"}${mt5Info?.isDemo ? " Demo" : ""}`
     : binanceActive
     ? `Balance · ${binanceInfo?.label || "Binance"}${binanceInfo?.isDemo ? " Demo" : ""}`
-    : connected
-    ? `Balance · cTrader ${activeAccount?.isLive ? "LIVE" : "Demo"}`
     : "Balance · Local Demo (paper)";
   const balanceVal = exnessActive
     ? exnessInfo.snapshot.balance ?? 0
@@ -1427,8 +1356,6 @@ export default function GoldTradingPortalPage() {
     ? mt5Info.snapshot.balance ?? 0
     : binanceActive
     ? binanceInfo.snapshot.balance ?? 0
-    : connected
-    ? snapshot?.balance ?? 0
     : localDemo?.metrics?.balance ?? 10000;
   const freeMarginVal = exnessActive
     ? exnessInfo.snapshot.freeMargin ?? 0
@@ -1436,8 +1363,6 @@ export default function GoldTradingPortalPage() {
     ? mt5Info.snapshot.freeMargin ?? 0
     : binanceActive
     ? binanceInfo.snapshot.freeMargin ?? 0
-    : connected
-    ? snapshot?.freeMargin ?? 0
     : localDemo?.metrics?.freeMargin ?? 10000;
   const leverageVal = exnessActive
     ? exnessInfo?.leverage ?? 200
@@ -1445,8 +1370,6 @@ export default function GoldTradingPortalPage() {
     ? mt5Info?.leverage ?? 100
     : binanceActive
     ? binanceInfo?.leverage ?? 50
-    : connected
-    ? snapshot?.leverage ?? 500
     : localDemo?.metrics?.leverage ?? 100;
   const positions: CTraderPosition[] = exnessActive
     ? exnessInfo.snapshot.positions || []
@@ -1454,8 +1377,6 @@ export default function GoldTradingPortalPage() {
     ? mt5Info.snapshot.positions || []
     : binanceActive
     ? binanceInfo.snapshot.positions || []
-    : connected
-    ? snapshot?.positions || []
     : localDemo?.metrics?.positions || [];
 
   useEffect(() => {
@@ -1494,14 +1415,6 @@ export default function GoldTradingPortalPage() {
       {/* Standalone Top Portal Bar */}
       <header className="border-b border-amber-500/20 bg-[#0b101b]/95 backdrop-blur px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 sticky top-0 z-40">
         <div className="flex items-center gap-3">
-          <Link
-            href="/"
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-xs text-slate-300 hover:text-white transition"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Exit to Tracker</span>
-          </Link>
-
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-amber-400 to-yellow-600 flex items-center justify-center shadow-lg shadow-amber-500/20">
               <Crown className="w-4 h-4 text-slate-950" />
@@ -1599,24 +1512,29 @@ export default function GoldTradingPortalPage() {
               Local Demo
             </button>
 
-            <button
-              onClick={async () => {
-                if (exnessInfo?.hasCredentials || exnessInfo?.connected) {
-                  if (!exnessInfo.enabled) {
-                    await fetch("/api/gold-portal/exness", {
-                      method: "POST",
-                      headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify({ action: "toggle", enabled: true }),
-                    });
-                    showToast("ok", `Switched to ${exnessInfo.label || "Exness API"}`);
-                    refreshPortal(selectedTf);
-                  } else {
-                    setShowExnessModal(true);
+              <button
+                onClick={async () => {
+                  try {
+                    if (exnessInfo?.hasCredentials || exnessInfo?.connected) {
+                      if (!exnessInfo.enabled) {
+                        const res = await fetch("/api/gold-portal/exness", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ action: "toggle", enabled: true }),
+                        });
+                        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                        showToast("ok", `Switched to ${exnessInfo.label || "Exness API"}`);
+                        refreshPortal(selectedTf);
+                      } else {
+                        setShowExnessModal(true);
+                      }
+                    } else {
+                      setShowExnessModal(true);
+                    }
+                  } catch (err: any) {
+                    showToast("err", err?.message || "Failed to switch to Exness");
                   }
-                } else {
-                  setShowExnessModal(true);
-                }
-              }}
+                }}
               className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition ${
                 exnessActive
                   ? "bg-amber-500 text-slate-950"
@@ -1645,20 +1563,25 @@ export default function GoldTradingPortalPage() {
 
             <button
               onClick={async () => {
-                if (mt5Info?.hasCredentials || mt5Info?.connected) {
-                  if (!mt5Info.enabled) {
-                    await fetch("/api/gold-portal/mt5", {
-                      method: "POST",
-                      headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify({ action: "toggle", enabled: true }),
-                    });
-                    showToast("ok", `Switched to ${mt5Info.label || "MT5"}`);
-                    refreshPortal(selectedTf);
+                try {
+                  if (mt5Info?.hasCredentials || mt5Info?.connected) {
+                    if (!mt5Info.enabled) {
+                      const res = await fetch("/api/gold-portal/mt5", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ action: "toggle", enabled: true }),
+                      });
+                      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                      showToast("ok", `Switched to ${mt5Info.label || "MT5"}`);
+                      refreshPortal(selectedTf);
+                    } else {
+                      setShowMt5Modal(true);
+                    }
                   } else {
                     setShowMt5Modal(true);
                   }
-                } else {
-                  setShowMt5Modal(true);
+                } catch (err: any) {
+                  showToast("err", err?.message || "Failed to switch to MT5");
                 }
               }}
               className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition ${
@@ -1710,11 +1633,23 @@ export default function GoldTradingPortalPage() {
                 ))}
               </div>
               <span
-                title="24/7 Server Background Worker Active — evaluates signals, manages SL/TP/BE/Trailing, and sends Telegram alerts even when offline or browser is closed"
-                className="hidden sm:inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-[10px] font-mono"
+                title={
+                  config.mode === "OFF"
+                    ? "Background worker is paused (Mode: OFF) — signal scanning and auto-execution are disabled"
+                    : "24/7 Server Background Worker Active — evaluates signals, manages SL/TP/BE/Trailing, and sends Telegram alerts even when offline or browser is closed"
+                }
+                className={`hidden sm:inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[10px] font-mono ${
+                  config.mode === "OFF"
+                    ? "bg-slate-800/60 border-slate-700 text-slate-400"
+                    : "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                }`}
               >
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                24/7 Cloud
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    config.mode === "OFF" ? "bg-slate-500" : "bg-emerald-400 animate-pulse"
+                  }`}
+                />
+                {config.mode === "OFF" ? "Worker Paused" : "24/7 Cloud"}
               </span>
             </div>
           )}
@@ -1740,6 +1675,23 @@ export default function GoldTradingPortalPage() {
           >
             {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
           </button>
+
+          {goldUser?.role === "ADMIN" && (
+            <Link
+              href="/gold-admin"
+              className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 text-[11px] font-bold transition"
+              title="Open Gold Admin Panel"
+            >
+              Admin Panel
+            </Link>
+          )}
+          <Link
+            href="/gold-profile"
+            className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-200 text-[11px] font-semibold transition"
+            title={goldUser ? `${goldUser.name} (${goldUser.email})` : "Profile & Password"}
+          >
+            {goldUser ? goldUser.name.split(" ")[0] : "Profile"}
+          </Link>
 
           <button
             onClick={async () => {
@@ -1785,13 +1737,6 @@ export default function GoldTradingPortalPage() {
           <button onClick={() => setToast(null)} className="text-slate-400 hover:text-white ml-2">
             ✕
           </button>
-        </div>
-      )}
-
-      {snapshotError && (
-        <div className="mx-4 mt-3 px-4 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex items-center gap-2">
-          <AlertTriangle className="w-4 h-4 shrink-0" />
-          <span>Broker Sync Notice: {snapshotError}</span>
         </div>
       )}
 
@@ -1844,15 +1789,13 @@ export default function GoldTradingPortalPage() {
         <div className="bg-[#0b101b] border border-slate-800/80 rounded-xl px-3.5 py-2.5 flex flex-col justify-between">
           <div className="flex items-center justify-between text-xs text-slate-400">
             <span>Account Mode</span>
-            {!connected && (
-              <button
-                onClick={() => (binanceActive ? setShowBinanceModal(true) : setRightTab("demo_news"))}
-                className="text-[11px] text-amber-300 hover:text-amber-200 underline decoration-dotted"
-                title={binanceActive ? "Open Binance Futures Control Center" : "Configure Starting Balance & Leverage"}
-              >
-                Setup
-              </button>
-            )}
+            <button
+              onClick={() => (binanceActive ? setShowBinanceModal(true) : setRightTab("demo_news"))}
+              className="text-[11px] text-amber-300 hover:text-amber-200 underline decoration-dotted"
+              title={binanceActive ? "Open Binance Futures Control Center" : "Configure Starting Balance & Leverage"}
+            >
+              Setup
+            </button>
           </div>
           <div
             className={`text-sm font-mono font-bold mt-1 ${
@@ -1868,8 +1811,6 @@ export default function GoldTradingPortalPage() {
                 ? binanceInfo?.isDemo
                   ? "text-sky-300"
                   : "text-emerald-400"
-                : activeAccount?.isLive
-                ? "text-rose-400"
                 : "text-amber-300"
             }`}
           >
@@ -1885,10 +1826,6 @@ export default function GoldTradingPortalPage() {
               ? binanceInfo?.isDemo
                 ? "BINANCE DEMO"
                 : "BINANCE LIVE"
-              : connected
-              ? activeAccount?.isLive
-                ? "cTrader LIVE"
-                : "cTrader DEMO"
               : "LOCAL DEMO"}
           </div>
         </div>
@@ -2098,16 +2035,25 @@ export default function GoldTradingPortalPage() {
                     </strong>
                   </span>
                 )}
-                <button
-                  onClick={openProvidersModal}
-                  className="inline-flex items-center gap-1 hover:text-sky-200 transition"
-                  title="Inspect Gold Data Providers & Limits"
-                >
-                  <Database className="w-3 h-3 text-sky-400" />
-                  <span>
-                    Source: <strong className="text-sky-300 underline decoration-dotted">{candleSource}</strong>
+                {goldUser?.role === "ADMIN" ? (
+                  <button
+                    onClick={openProvidersModal}
+                    className="inline-flex items-center gap-1 hover:text-sky-200 transition"
+                    title="Inspect Gold Data Providers & Limits"
+                  >
+                    <Database className="w-3 h-3 text-sky-400" />
+                    <span>
+                      Source: <strong className="text-sky-300 underline decoration-dotted">{candleSource}</strong>
+                    </span>
+                  </button>
+                ) : (
+                  <span className="inline-flex items-center gap-1">
+                    <Database className="w-3 h-3 text-sky-400" />
+                    <span>
+                      Source: <strong className="text-sky-300">{candleSource}</strong>
+                    </span>
                   </span>
-                </button>
+                )}
               </div>
               <div className="flex items-center gap-2">
                 {chartCandles.length < 10000 && hasMoreHistory && (
@@ -2140,9 +2086,9 @@ export default function GoldTradingPortalPage() {
           </div>
 
           <GoldBottomDock
+            isAdmin={goldUser?.role === "ADMIN"}
             dockTab={dockTab}
             setDockTab={setDockTab}
-            connected={connected}
             positions={positions}
             livePrice={liveBid}
             orderBusy={orderBusy}
@@ -2154,7 +2100,6 @@ export default function GoldTradingPortalPage() {
             styleStats={styleStats}
             signalHistory={signalHistory}
             onExecuteSignal={(sig) => executeOrder(sig.side, sig.suggestedLots, sig.slDistance, sig.tpDistance, `Sig:${sig.strategyLabel}`)}
-            deals={deals}
             localDemo={localDemo}
             newsState={newsState}
             newsEvents={newsEvents}
@@ -2265,13 +2210,7 @@ export default function GoldTradingPortalPage() {
             <div className="p-4 space-y-4">
               {localDemoActive && (
                 <div className="p-2.5 rounded-xl bg-sky-500/10 border border-sky-500/30 text-[11px] text-sky-200 flex items-center justify-between gap-2">
-                  <span>Using <strong>Persistent Local Demo</strong> (no cTrader needed)</span>
-                  <a
-                    href="/api/ctrader/auth"
-                    className="px-2 py-1 rounded bg-amber-500 text-slate-950 font-bold text-[10px] shrink-0"
-                  >
-                    Link cTrader
-                  </a>
+                  <span>Using <strong>Persistent Local Demo</strong> (paper account)</span>
                 </div>
               )}
               {exnessActive && (
@@ -2547,11 +2486,19 @@ export default function GoldTradingPortalPage() {
                     ).toFixed(2)}
                   </span>
                 </div>
-                {liveBid > 0 && (
+                {(orderType !== "MARKET" && Number(triggerPrice) > 0 ? Number(triggerPrice) : liveBid) > 0 && (
                   <div className="flex justify-between text-[11px] pt-1 border-t border-slate-800/70">
-                    <span className="text-slate-400">Buy SL / TP:</span>
+                    <span className="text-slate-400">
+                      {orderType !== "MARKET" && Number(triggerPrice) > 0 ? `${orderType} Buy SL / TP:` : "Buy SL / TP:"}
+                    </span>
                     <span className="text-slate-300">
-                      ${(liveAsk - slDistance).toFixed(2)} / ${(liveAsk + tpDistance).toFixed(2)}
+                      {(() => {
+                        const baseBuy =
+                          orderType !== "MARKET" && Number(triggerPrice) > 0
+                            ? Number(triggerPrice)
+                            : liveAsk;
+                        return `$${(baseBuy - slDistance).toFixed(2)} / $${(baseBuy + tpDistance).toFixed(2)}`;
+                      })()}
                     </span>
                   </div>
                 )}
@@ -2615,13 +2562,18 @@ export default function GoldTradingPortalPage() {
                   </div>
                   <button
                     onClick={async () => {
-                      await fetch("/api/gold-portal/demo", {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ action: "reset", startingBalance: localDemo.settings.startingBalance }),
-                      });
-                      showToast("ok", "Local Demo Account reset.");
-                      refreshPortal(selectedTf);
+                      try {
+                        const res = await fetch("/api/gold-portal/demo", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ action: "reset", startingBalance: localDemo.settings.startingBalance }),
+                        });
+                        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                        showToast("ok", "Local Demo Account reset.");
+                        refreshPortal(selectedTf);
+                      } catch (err: any) {
+                        showToast("err", err?.message || "Failed to reset Local Demo Account");
+                      }
                     }}
                     className="w-full py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/30 text-rose-300 font-semibold"
                   >
@@ -2643,16 +2595,22 @@ export default function GoldTradingPortalPage() {
                       <div key={f.k}>
                         <label className="block text-[10px] text-slate-400 mb-0.5">{f.label}</label>
                         <input
+                          key={`${f.k}:${newsState.restrictions[f.k]}`}
                           type="number"
                           min="0"
                           defaultValue={newsState.restrictions[f.k]}
                           onBlur={async (e) => {
-                            await fetch("/api/gold-portal/news", {
-                              method: "POST",
-                              headers: { "Content-Type": "application/json" },
-                              body: JSON.stringify({ [f.k]: Number(e.target.value) }),
-                            });
-                            fetchFullNews();
+                            try {
+                              const res = await fetch("/api/gold-portal/news", {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({ [f.k]: Number(e.target.value) }),
+                              });
+                              if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                              fetchFullNews();
+                            } catch (err: any) {
+                              showToast("err", err?.message || "Failed to update news lockout window");
+                            }
                           }}
                           className="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1 font-mono text-white"
                         />
@@ -2665,6 +2623,55 @@ export default function GoldTradingPortalPage() {
           ) : (
             config && (
               <div className="p-4 space-y-4">
+                <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-900/70 border border-slate-800">
+                  <span className="text-[11px] font-semibold text-slate-300">Config Backup</span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        try {
+                          const blob = new Blob([JSON.stringify(config, null, 2)], { type: "application/json" });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement("a");
+                          a.href = url;
+                          a.download = `gold-portal-config-${new Date().toISOString().slice(0, 10)}.json`;
+                          a.click();
+                          URL.revokeObjectURL(url);
+                          showToast("ok", "Config exported as JSON.");
+                        } catch {
+                          showToast("err", "Failed to export config JSON.");
+                        }
+                      }}
+                      className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] font-mono border border-slate-700"
+                    >
+                      Export JSON
+                    </button>
+                    <label className="px-2 py-1 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 text-[10px] font-mono border border-amber-500/30 cursor-pointer">
+                      Import JSON
+                      <input
+                        type="file"
+                        accept="application/json,.json"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = "";
+                          if (!file) return;
+                          try {
+                            const text = await file.text();
+                            const parsed = JSON.parse(text);
+                            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+                              throw new Error("Invalid config JSON");
+                            }
+                            await updateConfig(parsed, true);
+                          } catch (err: any) {
+                            showToast("err", err?.message || "Invalid config JSON file");
+                          }
+                        }}
+                      />
+                    </label>
+                  </div>
+                </div>
+
                 {/* Trading Style Mode Switcher (Intraday | Scalping | Both) */}
                 <div className="p-3 rounded-xl bg-slate-900/80 border border-amber-500/25 space-y-2.5">
                   <div className="flex items-center justify-between">
@@ -2926,12 +2933,36 @@ export default function GoldTradingPortalPage() {
                       <div className="flex items-center justify-between gap-2">
                         <div>
                           <div className="text-[11px] font-semibold text-indigo-200">
-                            Smart Strategy Auto-Scan (All {ALL_GOLD_STRATEGIES.length} Rules)
+                            Smart Strategy Auto-Scan ({stratScanScope === "INTRADAY" ? `${INTRADAY_GOLD_STRATEGIES.length} Intraday` : stratScanScope === "SCALPING" ? `${SCALP_GOLD_STRATEGIES.length} Scalping` : `${ALL_GOLD_STRATEGIES.length} All`})
                           </div>
                           <div className="text-[10px] text-slate-400">
-                            Slowly scans 1–3y history per timeframe and enables only winning strategies per TF
+                            Scans 1–3y history separately for Intraday or Scalping and enables winning rules per TF
                           </div>
                         </div>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1">
+                        {([
+                          { k: "INTRADAY", label: `Intraday (${INTRADAY_GOLD_STRATEGIES.length})`, tfs: ["15m", "30m", "1h"] as GoldTimeframe[] },
+                          { k: "SCALPING", label: `Scalping (${SCALP_GOLD_STRATEGIES.length})`, tfs: ["1m", "3m", "5m"] as GoldTimeframe[] },
+                          { k: "BOTH", label: `All (${ALL_GOLD_STRATEGIES.length})`, tfs: ["3m", "5m", "15m", "30m"] as GoldTimeframe[] },
+                        ] as const).map((sc) => (
+                          <button
+                            key={sc.k}
+                            type="button"
+                            disabled={Boolean(stratScanProgress?.active)}
+                            onClick={() => {
+                              setStratScanScope(sc.k);
+                              setStratScanTfs([...sc.tfs]);
+                            }}
+                            className={`py-1 rounded text-[10px] font-mono font-bold border transition ${
+                              stratScanScope === sc.k
+                                ? "bg-indigo-500/25 border-indigo-400 text-indigo-200"
+                                : "bg-slate-950 border-slate-800 text-slate-500 hover:text-slate-300"
+                            }`}
+                          >
+                            {sc.label}
+                          </button>
+                        ))}
                       </div>
                       <div className="flex flex-wrap gap-1">
                         {AUTO_SCAN_TIMEFRAMES.map((tf) => {
@@ -3169,7 +3200,7 @@ export default function GoldTradingPortalPage() {
 
                   <div className="flex items-center justify-between gap-2 mb-1.5">
                     <label className="block text-xs font-semibold text-slate-300">
-                      Gold Strategies ({config.enabledStrategies.length}/{ALL_GOLD_STRATEGIES.length} active)
+                      Intraday Gold Strategies ({config.enabledStrategies.filter((id) => !id.startsWith("SCALP_")).length}/{INTRADAY_GOLD_STRATEGIES.length} active)
                     </label>
                     <div className="flex items-center gap-1.5">
                       <button
@@ -3200,7 +3231,7 @@ export default function GoldTradingPortalPage() {
                     Click any timeframe pill (5m, 15m, 1h...) on a strategy to turn it ON/OFF specifically for that timeframe.
                   </p>
                   <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-                    {ALL_GOLD_STRATEGIES.map((st) => {
+                    {INTRADAY_GOLD_STRATEGIES.map((st) => {
                       const enabled = config.enabledStrategies.includes(st.id);
                       const tfChoices: Array<"1m" | "3m" | "5m" | "15m" | "30m" | "1h" | "4h"> = [
                         "1m",
@@ -4483,6 +4514,8 @@ export default function GoldTradingPortalPage() {
                     } else {
                       setMt5ModalFeedback({ type: "err", text: d.error || "Failed to connect MT5" });
                     }
+                  } catch (err: any) {
+                    setMt5ModalFeedback({ type: "err", text: err?.message || "Failed to connect MT5" });
                   } finally {
                     setMt5Busy(false);
                   }

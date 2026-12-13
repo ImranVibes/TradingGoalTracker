@@ -1,5 +1,6 @@
-import { NextRequest, NextResponse } from "next/server";
-import { requireAdmin } from "@/lib/session";
+﻿import { NextRequest, NextResponse } from "next/server";
+import { requireGoldUser } from "@/lib/goldSession";
+import { isGoldAdminId } from "@/lib/goldTenant";
 import {
   amendMt5GoldSLTP,
   closeMt5GoldPosition,
@@ -36,9 +37,10 @@ export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
   try {
-    const auth = await requireAdmin(req);
+    const auth = await requireGoldUser(req);
     if (!auth.ok) return auth.response;
-    const cfg = await getGoldMt5Config();
+    const userId = auth.user.id;
+    const cfg = await getGoldMt5Config(userId);
     if (!cfg || !cfg.login || !cfg.server) {
       return NextResponse.json({
         success: true,
@@ -82,9 +84,11 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  let userId = "";
   try {
-    const auth = await requireAdmin(req);
+    const auth = await requireGoldUser(req);
     if (!auth.ok) return auth.response;
+    userId = auth.user.id;
     const body = await req.json();
 
     if (body.action === "connect") {
@@ -121,7 +125,7 @@ export async function POST(req: NextRequest) {
         candidate.symbol = conn.symbol;
       }
       const snapshot = await getMt5GoldSnapshot(candidate);
-      await saveGoldMt5Config(candidate);
+      await saveGoldMt5Config(candidate, userId);
 
       return NextResponse.json({
         success: true,
@@ -139,7 +143,7 @@ export async function POST(req: NextRequest) {
     if (body.action === "resume") {
       // One click gets a saved account trading again after a bridge or terminal restart:
       // the stored credentials are re-sent, no password re-entry and no new account added.
-      const cfg = await getGoldMt5Config();
+      const cfg = await getGoldMt5Config(userId);
       if (!cfg || !cfg.login || !cfg.server) {
         return NextResponse.json(
           { success: false, error: "No saved MT5 account to resume. Add an account first." },
@@ -167,18 +171,18 @@ export async function POST(req: NextRequest) {
     }
 
     if (body.action === "disconnect") {
-      await saveGoldMt5Config(null);
+      await saveGoldMt5Config(null, userId);
       return NextResponse.json({ success: true, connected: false });
     }
 
-    const cfg = await getGoldMt5Config();
+    const cfg = await getGoldMt5Config(userId);
     if (!cfg || !cfg.login) {
       return NextResponse.json({ success: false, error: "MT5 account not connected" }, { status: 400 });
     }
 
     if (body.action === "toggle") {
       cfg.enabled = Boolean(body.enabled);
-      await saveGoldMt5Config(cfg);
+      await saveGoldMt5Config(cfg, userId);
       return NextResponse.json({ success: true, enabled: cfg.enabled });
     }
 
@@ -187,11 +191,11 @@ export async function POST(req: NextRequest) {
       const cid = String(body.cid || "mt5-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8));
 
       // A retried submit returns the original fill: never a second position.
-      const cached = await getCachedGoldOrder(cid);
+      const cached = await getCachedGoldOrder(cid, userId);
       if (cached) return NextResponse.json(cached);
 
       const lockOwner = "order:" + cid;
-      if (!(await acquireGoldLock(lockOwner))) {
+      if (!(await acquireGoldLock(lockOwner, 25000, userId))) {
         return NextResponse.json(
           { success: false, error: "Another gold order is being submitted right now, retry in a moment" },
           { status: 409 }
@@ -199,7 +203,7 @@ export async function POST(req: NextRequest) {
       }
 
       try {
-        const settings = await getGoldRiskSettings();
+        const settings = await getGoldRiskSettings(userId);
         const snap = await getMt5GoldSnapshot(cfg);
         const mid = snap.spot.mid || Number(body.entryPrice || 0);
         if (!(mid > 0)) {
@@ -245,14 +249,14 @@ export async function POST(req: NextRequest) {
         let newsLocked = false;
         let newsReason: string | null = null;
         try {
-          const [calendar, restrictions] = await Promise.all([fetchEconomicCalendar(), getNewsRestrictions()]);
+          const [calendar, restrictions] = await Promise.all([fetchEconomicCalendar(), getNewsRestrictions(userId)]);
           if (calendar.events.length > 0) {
             const lock = evaluateNewsLockout(calendar.events, restrictions);
             newsLocked = lock.isLocked;
             newsReason = lock.reason;
           } else if (restrictions.enabled && calendar.error) {
             newsLocked = true;
-            newsReason = `Economic calendar unavailable (${calendar.error}) — fail-closed`;
+            newsReason = `Economic calendar unavailable (${calendar.error}) â€” fail-closed`;
           }
         } catch {
           newsLocked = false;
@@ -299,7 +303,7 @@ export async function POST(req: NextRequest) {
             ok: false,
             lots,
             reasons: verdict.blockers,
-          });
+          }, userId);
           return NextResponse.json(
             {
               success: false,
@@ -335,7 +339,7 @@ export async function POST(req: NextRequest) {
             sl: slPrice,
             tp: tpPrice,
             error: String(err?.message || "order failed"),
-          });
+          }, userId);
           throw err;
         }
 
@@ -370,9 +374,9 @@ export async function POST(req: NextRequest) {
           marginUsd: verdict.marginUsd,
           marginLevelAfter: verdict.marginLevelAfter,
         };
-        await rememberGoldOrder(cid, result);
+        await rememberGoldOrder(cid, result, userId);
 
-        const engineState = await getGoldEngineState();
+        const engineState = await getGoldEngineState(userId);
         const now = Date.now();
         const journal = engineState.liveTradeJournal || [];
         journal.unshift({
@@ -394,7 +398,7 @@ export async function POST(req: NextRequest) {
           maeR: 0,
         });
         engineState.liveTradeJournal = journal.slice(0, 100);
-        await saveGoldEngineState(engineState);
+        await saveGoldEngineState(engineState, userId);
 
         await appendGoldAudit({
           ts: now,
@@ -407,9 +411,9 @@ export async function POST(req: NextRequest) {
           price: result.price,
           sl: result.sl,
           tp: result.tp,
-        });
+        }, userId);
 
-        void notifyGoldTradeOpened({
+        if (isGoldAdminId(userId)) void notifyGoldTradeOpened({
           accountMode: cfg.isDemo ? cfg.label + " (MT5 Demo)" : cfg.label + " (MT5 LIVE)",
           side,
           lots: result.lots,
@@ -423,7 +427,7 @@ export async function POST(req: NextRequest) {
 
         return NextResponse.json(result);
       } finally {
-        await releaseGoldLock(lockOwner);
+        await releaseGoldLock(lockOwner, userId);
       }
     }
     if (body.action === "close") {
@@ -452,17 +456,17 @@ export async function POST(req: NextRequest) {
     if (body.action === "update_live_note") {
       const dealId = String(body.dealId || "").trim();
       if (!dealId) return NextResponse.json({ success: false, error: "dealId is required" }, { status: 400 });
-      const engineState = await getGoldEngineState();
+      const engineState = await getGoldEngineState(userId);
       engineState.liveTradeNotes = engineState.liveTradeNotes || {};
       engineState.liveTradeNotes[dealId] = String(body.userNotes || "").slice(0, 1000);
-      await saveGoldEngineState(engineState);
+      await saveGoldEngineState(engineState, userId);
       return NextResponse.json({ success: true });
     }
 
     return NextResponse.json({ success: false, error: "Unknown MT5 action" }, { status: 400 });
   } catch (err: any) {
     const errMsg = err?.message || "MT5 action failed";
-    void notifyGoldError({
+    if (isGoldAdminId(userId)) void notifyGoldError({
       accountMode: "MT5 XAUUSD",
       action: "API Action",
       error: errMsg,

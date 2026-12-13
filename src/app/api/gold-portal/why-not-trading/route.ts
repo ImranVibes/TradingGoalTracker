@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdmin } from "@/lib/session";
+import { requireGoldUser } from "@/lib/goldSession";
 import { getGoldPortalConfig, getGoldEngineState } from "@/lib/goldEngine";
+import { getGoldExnessConfig, getExnessGoldSnapshot } from "@/lib/goldExness";
 import { getGoldMt5Config, getMt5GoldSnapshot } from "@/lib/goldMt5";
 import { getLastGoldFeedMeta } from "@/lib/goldFeed";
 import {
@@ -14,28 +15,42 @@ export const dynamic = "force-dynamic";
 
 /**
  * "Why did it not trade?" - every gate the bot has to pass, with its live value and verdict.
- * Previously this knowledge only existed as strings buried in the audit log.
  */
 export async function GET(req: NextRequest) {
   try {
-    const auth = await requireAdmin(req);
+    const auth = await requireGoldUser(req);
     if (!auth.ok) return auth.response;
-    const config = await getGoldPortalConfig();
-    const state = await getGoldEngineState();
-    const mt5Cfg = await getGoldMt5Config().catch(() => null);
+    const [config, state, exnessCfg, mt5Cfg] = await Promise.all([
+      getGoldPortalConfig(auth.user.id),
+      getGoldEngineState(auth.user.id),
+      getGoldExnessConfig(auth.user.id).catch(() => null),
+      getGoldMt5Config(auth.user.id).catch(() => null),
+    ]);
     const feedMeta = getLastGoldFeedMeta();
 
-    let mt5Snap: any = null;
-    let mt5Error: string | null = null;
-    if (mt5Cfg?.enabled && mt5Cfg.login && mt5Cfg.server) {
+    let activeSnap: any = null;
+    let activeBrokerName = "Local Demo";
+    let brokerError: string | null = null;
+    const useExness = Boolean(exnessCfg?.enabled && exnessCfg.apiKey && exnessCfg.accountId);
+    const useMt5 = !useExness && Boolean(mt5Cfg?.enabled && mt5Cfg.login && mt5Cfg.server);
+
+    if (useExness && exnessCfg) {
+      activeBrokerName = `Exness (${exnessCfg.label || exnessCfg.accountId})`;
       try {
-        mt5Snap = await getMt5GoldSnapshot(mt5Cfg);
+        activeSnap = await getExnessGoldSnapshot(exnessCfg);
       } catch (err: any) {
-        mt5Error = err?.message || "MT5 snapshot failed";
+        brokerError = err?.message || "Exness snapshot failed";
+      }
+    } else if (useMt5 && mt5Cfg) {
+      activeBrokerName = `MT5 (${mt5Cfg.label || mt5Cfg.login})`;
+      try {
+        activeSnap = await getMt5GoldSnapshot(mt5Cfg);
+      } catch (err: any) {
+        brokerError = err?.message || "MT5 snapshot failed";
       }
     }
 
-    const openPositions = (mt5Snap?.positions || []).map((p: any) => ({
+    const openPositions = (activeSnap?.positions || []).map((p: any) => ({
       lots: Number(p.lots || 0),
       entryPrice: Number(p.entryPrice || 0),
       side: String(p.side || ""),
@@ -45,6 +60,7 @@ export async function GET(req: NextRequest) {
       ...DEFAULT_GOLD_GUARDS,
       maxSpreadUsd: config.maxSpreadUsd ?? DEFAULT_GOLD_GUARDS.maxSpreadUsd,
       maxOpenPositions: config.maxOpenPositions ?? DEFAULT_GOLD_GUARDS.maxOpenPositions,
+      requireBrokerFeed: useExness || useMt5,
       session: {
         ...DEFAULT_GOLD_GUARDS.session,
         allowAsian: config.allowAsianSession ?? DEFAULT_GOLD_GUARDS.session.allowAsian,
@@ -54,14 +70,21 @@ export async function GET(req: NextRequest) {
     };
 
     const topSignal = (state.signals || []).find((s) => s.status === "ACTIVE") || state.signals?.[0] || null;
+    const hasLiveQuote = Boolean(activeSnap?.spot?.mid > 0);
+    const spreadVal = hasLiveQuote ? Number(activeSnap.spot.spread) : null;
+    const feedSource = useExness
+      ? "EXNESS_API"
+      : useMt5
+      ? "MT5_BROKER"
+      : feedMeta?.source || "BINANCE_XAUUSDT";
 
     const verdict = topSignal
       ? evaluateGoldGuards(
           {
             now: new Date(),
-            spreadUsd: mt5Snap?.spot?.spread ?? null,
-            quoteAgeSec: null,
-            feedSource: feedMeta?.source || "BINANCE_XAUUSDT",
+            spreadUsd: spreadVal,
+            quoteAgeSec: hasLiveQuote ? 0 : null,
+            feedSource,
             openPositions,
             newLots: topSignal.suggestedLots,
             entryPrice: topSignal.entryPrice,
@@ -70,6 +93,17 @@ export async function GET(req: NextRequest) {
           guards
         )
       : null;
+
+    const bucket = currentSessionBucket(new Date());
+    const sessionEnabled =
+      bucket === "OFF_HOURS"
+        ? true
+        : bucket === "ASIAN"
+        ? guards.session.allowAsian
+        : bucket === "LONDON"
+        ? guards.session.allowLondon
+        : guards.session.allowNewYork;
+    const inRollover = inRolloverWindow(new Date(), guards.session.rolloverBufferMins);
 
     const checks = [
       {
@@ -86,43 +120,44 @@ export async function GET(req: NextRequest) {
       },
       {
         id: "broker_connection",
-        label: "MT5 broker connection",
-        value: mt5Snap ? `Connected (${mt5Snap.server || "broker"})` : mt5Error || "Not connected",
-        passed: Boolean(mt5Snap),
-        hint: mt5Snap ? undefined : "The bridge/terminal is not reachable, so no order can be placed.",
+        label: `${activeBrokerName} connection`,
+        value: activeSnap ? `Connected (${activeSnap.server || activeBrokerName})` : brokerError || (useExness || useMt5 ? "Not connected" : "Local Demo"),
+        passed: useExness || useMt5 ? Boolean(activeSnap) : true,
+        hint: activeSnap || !(useExness || useMt5) ? undefined : "The broker is not reachable, so no live order can be placed.",
       },
       {
         id: "feed",
         label: "Price feed",
         value:
-          feedMeta?.source === "EXNESS_API"
+          feedSource === "EXNESS_API"
             ? "Exness API (XAUUSD)"
-            : feedMeta?.source === "MT5_BROKER"
+            : feedSource === "MT5_BROKER"
             ? "MT5 broker (XAUUSD)"
-            : feedMeta?.source === "BINANCE_XAUUSDT"
-            ? "Binance proxy (XAUUSDT)"
-            : "Unknown",
-        passed: feedMeta?.source === "EXNESS_API" || feedMeta?.source === "MT5_BROKER",
+            : feedSource === "YAHOO_GOLD"
+            ? "Yahoo Gold (GC=F)"
+            : "Binance proxy (XAUUSDT)",
+        passed: !(useExness || useMt5) || feedSource === "EXNESS_API" || feedSource === "MT5_BROKER",
         hint:
-          feedMeta?.source === "EXNESS_API" || feedMeta?.source === "MT5_BROKER"
+          feedSource === "EXNESS_API" || feedSource === "MT5_BROKER"
             ? undefined
-            : "Signals are computed on an exchange proxy, not the instrument you trade.",
+            : "Signals are computed on a non-broker fallback feed.",
       },
       {
         id: "spread",
         label: "Spread",
-        value: mt5Snap?.spot?.spread != null ? `$${Number(mt5Snap.spot.spread).toFixed(2)}` : "n/a",
-        passed:
-          mt5Snap?.spot?.spread == null ? true : Number(mt5Snap.spot.spread) <= guards.maxSpreadUsd,
+        value: spreadVal != null ? `$${spreadVal.toFixed(2)}` : "n/a",
+        passed: spreadVal == null ? !(useExness || useMt5) : spreadVal <= guards.maxSpreadUsd,
         hint: `Cap $${guards.maxSpreadUsd.toFixed(2)}`,
       },
       {
         id: "session",
         label: "Session",
-        value: currentSessionBucket(new Date()),
-        passed: !inRolloverWindow(new Date(), guards.session.rolloverBufferMins),
-        hint: inRolloverWindow(new Date(), guards.session.rolloverBufferMins)
+        value: bucket,
+        passed: sessionEnabled && !inRollover,
+        hint: inRollover
           ? "Broker rollover: spreads widen, entries paused."
+          : !sessionEnabled
+          ? `${bucket} session is disabled in settings.`
           : undefined,
       },
       {
@@ -137,7 +172,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       success: true,
       timestamp: Date.now(),
-      tradableNow: checks.every((c) => c.passed) && Boolean(verdict?.allowed),
+      tradableNow: checks.every((c) => c.passed) && (verdict ? verdict.allowed : true),
       checks,
       guards,
       verdict,

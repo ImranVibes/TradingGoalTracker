@@ -1,5 +1,6 @@
-import { NextRequest, NextResponse } from "next/server";
-import { requireAdmin } from "@/lib/session";
+﻿import { NextRequest, NextResponse } from "next/server";
+import { requireGoldUser } from "@/lib/goldSession";
+import { isGoldAdminId } from "@/lib/goldTenant";
 import { fetchFallbackGoldCandles } from "@/lib/ctrader";
 import {
   buildEntryForensicEnv,
@@ -24,9 +25,10 @@ async function getLatestGoldPrice(): Promise<number> {
 
 export async function GET(req: NextRequest) {
   try {
-    const auth = await requireAdmin(req);
+    const auth = await requireGoldUser(req);
     if (!auth.ok) return auth.response;
-    const state = await getLocalDemoAccount();
+    const userId = auth.user.id;
+    const state = await getLocalDemoAccount(userId);
     const midPrice = await getLatestGoldPrice();
     const metrics = computeDemoAccountMetrics(state, midPrice);
     const performance = buildStrategyPerformanceSummary(state.closedTrades);
@@ -51,15 +53,16 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const auth = await requireAdmin(req);
+    const auth = await requireGoldUser(req);
     if (!auth.ok) return auth.response;
+    const userId = auth.user.id;
     const body = await req.json();
-    const state = await getLocalDemoAccount();
+    const state = await getLocalDemoAccount(userId);
     const midPrice = await getLatestGoldPrice();
 
     if (body.action === "update_settings") {
       state.settings = { ...state.settings, ...(body.settings || {}) };
-      await saveLocalDemoAccount(state);
+      await saveLocalDemoAccount(state, userId);
       return NextResponse.json({ success: true, settings: state.settings });
     }
 
@@ -71,7 +74,7 @@ export async function POST(req: NextRequest) {
       state.positions = [];
       state.pendingOrders = [];
       state.closedTrades = [];
-      await saveLocalDemoAccount(state);
+      await saveLocalDemoAccount(state, userId);
       return NextResponse.json({ success: true, reset: true });
     }
 
@@ -81,7 +84,7 @@ export async function POST(req: NextRequest) {
         try {
           const [c5m, cfg] = await Promise.all([
             fetchFallbackGoldCandles("5m", 120),
-            getGoldPortalConfig(),
+            getGoldPortalConfig(userId),
           ]);
           if (c5m.length >= 30) {
             const mPre = computeDemoAccountMetrics(state, midPrice);
@@ -117,14 +120,14 @@ export async function POST(req: NextRequest) {
         reason: body.comment || "Manual Demo Ticket",
         entryEnv,
       });
-      await saveLocalDemoAccount(state);
+      await saveLocalDemoAccount(state, userId);
       const m = computeDemoAccountMetrics(state, midPrice);
       const riskUsd =
         position.stopLoss !== undefined
           ? Math.abs(position.entryPrice - position.stopLoss) * position.lots * 100
           : undefined;
       const riskPct = riskUsd !== undefined && m.equity > 0 ? (riskUsd / m.equity) * 100 : undefined;
-      void notifyGoldTradeOpened({
+      if (isGoldAdminId(userId)) void notifyGoldTradeOpened({
         accountMode: "Local Demo",
         side: position.side,
         lots: position.lots,
@@ -155,13 +158,13 @@ export async function POST(req: NextRequest) {
         strategy: "Pending Order",
         reason: body.comment || "Pending Demo Order",
       });
-      await saveLocalDemoAccount(state);
+      await saveLocalDemoAccount(state, userId);
       return NextResponse.json({ success: true, pendingOrders: state.pendingOrders });
     }
 
     if (body.action === "cancel_pending") {
       state.pendingOrders = state.pendingOrders.filter((o) => o.orderId !== Number(body.orderId));
-      await saveLocalDemoAccount(state);
+      await saveLocalDemoAccount(state, userId);
       return NextResponse.json({ success: true });
     }
 
@@ -174,11 +177,11 @@ export async function POST(req: NextRequest) {
         pct,
         pct < 100 ? `Manual Partial Close (${pct}%)` : "Manual Close"
       );
-      await saveLocalDemoAccount(state);
+      await saveLocalDemoAccount(state, userId);
       if (closedTrade) {
         const m = computeDemoAccountMetrics(state, midPrice);
         const roiPct = m.balance > 0 ? (closedTrade.netPnl / Math.max(1, m.balance - closedTrade.netPnl)) * 100 : 0;
-        void notifyGoldTradeClosed({
+        if (isGoldAdminId(userId)) void notifyGoldTradeClosed({
           accountMode: "Local Demo",
           side: closedTrade.side,
           lots: closedTrade.lots,
@@ -204,7 +207,7 @@ export async function POST(req: NextRequest) {
         pos.takeProfit = tpVal;
         pos.tp2 = tpVal;
       }
-      await saveLocalDemoAccount(state);
+      await saveLocalDemoAccount(state, userId);
       return NextResponse.json({ success: true, position: pos });
     }
 
@@ -212,7 +215,7 @@ export async function POST(req: NextRequest) {
       const trade = state.closedTrades.find((t) => t.tradeId === Number(body.tradeId));
       if (!trade) return NextResponse.json({ success: false, error: "Trade not found" }, { status: 404 });
       trade.userNotes = String(body.userNotes || "").slice(0, 1000);
-      await saveLocalDemoAccount(state);
+      await saveLocalDemoAccount(state, userId);
       return NextResponse.json({ success: true, trade });
     }
 
@@ -222,7 +225,7 @@ export async function POST(req: NextRequest) {
         closeLocalDemoPosition(state, pid, midPrice, 100, "Emergency Kill Switch");
       }
       state.pendingOrders = [];
-      await saveLocalDemoAccount(state);
+      await saveLocalDemoAccount(state, userId);
       return NextResponse.json({ success: true, closedCount: ids.length });
     }
 

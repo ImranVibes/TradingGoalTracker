@@ -1,4 +1,5 @@
 import { getSettingValue, setSettingValue } from "./db";
+import { goldScopedKey, isGoldAdminId } from "./goldTenant";
 import { decryptSecret, encryptSecret } from "./goldBinance";
 import type { GoldCandle } from "./ctrader";
 
@@ -50,9 +51,11 @@ export interface Mt5GoldSnapshot {
   timeMs?: number;
 }
 
-export async function getGoldMt5Config(): Promise<StoredGoldMt5Config | null> {
-  const raw = await getSettingValue(MT5_CONFIG_KEY);
+export async function getGoldMt5Config(userId?: string): Promise<StoredGoldMt5Config | null> {
+  const key = goldScopedKey(MT5_CONFIG_KEY, userId);
+  const raw = await getSettingValue(key);
   if (!raw) {
+    if (!isGoldAdminId(userId)) return null;
     // A redeploy replaces the container filesystem, so a saved account would silently vanish
     // and the bot would report "MT5 terminal not connected" until someone re-entered it.
     // Seed from the deployment environment once, then persist it like any other saved account.
@@ -70,7 +73,7 @@ export async function getGoldMt5Config(): Promise<StoredGoldMt5Config | null> {
       symbol: (process.env.MT5_ACC_SYMBOL || "").trim() || undefined,
       maxMarginUsagePct: Number(process.env.MT5_ACC_MAX_MARGIN_PCT || 35),
     };
-    await setSettingValue(MT5_CONFIG_KEY, JSON.stringify(seeded));
+    await setSettingValue(key, JSON.stringify(seeded));
     return seeded;
   }
   try {
@@ -80,12 +83,13 @@ export async function getGoldMt5Config(): Promise<StoredGoldMt5Config | null> {
   }
 }
 
-export async function saveGoldMt5Config(cfg: StoredGoldMt5Config | null): Promise<void> {
+export async function saveGoldMt5Config(cfg: StoredGoldMt5Config | null, userId?: string): Promise<void> {
+  const key = goldScopedKey(MT5_CONFIG_KEY, userId);
   if (!cfg) {
-    await setSettingValue(MT5_CONFIG_KEY, "");
+    await setSettingValue(key, "");
     return;
   }
-  await setSettingValue(MT5_CONFIG_KEY, JSON.stringify(cfg));
+  await setSettingValue(key, JSON.stringify(cfg));
 }
 
 function getBridgeBaseUrl(cfg?: StoredGoldMt5Config | null): string {
@@ -223,7 +227,7 @@ export async function connectMt5Account(cfg: StoredGoldMt5Config, plainPassword?
  * exactly how a single restart turns into a stream of alerts. The bridge also resumes the session
  * on its own, so a reconnect is only attempted when MT5 is not running at all.
  */
-let lastConnectAttemptAt = 0;
+const lastConnectAttemptByAccount = new Map<string, number>();
 let connectInFlight: Promise<any> | null = null;
 // A bridge restart takes ~2-4 minutes to bring MT5 up; retry after that instead of waiting out
 // a long cooldown and leaving the bot offline.
@@ -234,14 +238,20 @@ export async function ensureMt5Connected(cfg: StoredGoldMt5Config): Promise<bool
     const health = await mt5Fetch<{ connected?: boolean }>(cfg, "GET", "/health", undefined, 8000);
     if (health?.connected) return true;
   } catch {
-    return false;
+    // Bridge may still be booting or unreachable — fall through to cooldown-gated reconnect attempt
   }
   if (connectInFlight) return false;
-  if (Date.now() - lastConnectAttemptAt < CONNECT_COOLDOWN_MS) return false;
-  lastConnectAttemptAt = Date.now();
-  connectInFlight = connectMt5Account(cfg).finally(() => {
-    connectInFlight = null;
-  });
+  const acctKey = `${cfg.server}|${cfg.login}`;
+  const lastAt = lastConnectAttemptByAccount.get(acctKey) || 0;
+  if (Date.now() - lastAt < CONNECT_COOLDOWN_MS) return false;
+  lastConnectAttemptByAccount.set(acctKey, Date.now());
+  connectInFlight = connectMt5Account(cfg)
+    .catch((err) => {
+      console.error("[MT5] Background reconnect failed:", err?.message || err);
+    })
+    .finally(() => {
+      connectInFlight = null;
+    });
   return false;
 }
 
@@ -361,15 +371,22 @@ export async function amendMt5GoldSLTP(
   stopLoss?: number,
   takeProfit?: number
 ) {
-  return mt5Fetch(cfg, "POST", "/amend", {
-    ticket,
-    sl: stopLoss || undefined,
-    tp: takeProfit || undefined,
-  });
+  return mt5Fetch(
+    cfg,
+    "POST",
+    "/amend",
+    {
+      ticket,
+      sl: stopLoss !== undefined ? stopLoss : undefined,
+      tp: takeProfit !== undefined ? takeProfit : undefined,
+    },
+    15000,
+    2
+  );
 }
 
 export async function closeMt5GoldPosition(cfg: StoredGoldMt5Config, ticket: number, pct = 100) {
-  return mt5Fetch(cfg, "POST", "/close", { ticket, pct });
+  return mt5Fetch(cfg, "POST", "/close", { ticket, pct }, 15000, 2);
 }
 
 export { encryptSecret };

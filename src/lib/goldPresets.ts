@@ -1,4 +1,5 @@
-import { getSettingValue, setSettingValue } from "./db";
+import { getSettingValue, updateSettingValue } from "./db";
+import { goldScopedKey } from "./goldTenant";
 import type { GoldStrategyId, GoldTimeframe } from "./goldConstants";
 import type { SignalFrequencyMode } from "./goldEngine";
 
@@ -25,8 +26,8 @@ export interface GoldStrategyPreset {
   };
 }
 
-export async function listGoldPresets(): Promise<GoldStrategyPreset[]> {
-  const raw = await getSettingValue(PRESETS_KEY);
+export async function listGoldPresets(userId?: string): Promise<GoldStrategyPreset[]> {
+  const raw = await getSettingValue(goldScopedKey(PRESETS_KEY, userId));
   if (!raw) return [];
   try {
     const parsed = JSON.parse(raw);
@@ -36,44 +37,64 @@ export async function listGoldPresets(): Promise<GoldStrategyPreset[]> {
   }
 }
 
-export async function saveGoldPreset(preset: Omit<GoldStrategyPreset, "id" | "createdAt" | "updatedAt"> & { id?: string }): Promise<GoldStrategyPreset[]> {
-  const list = await listGoldPresets();
+export async function saveGoldPreset(
+  preset: Omit<GoldStrategyPreset, "id" | "createdAt" | "updatedAt"> & { id?: string },
+  userId?: string
+): Promise<GoldStrategyPreset[]> {
   const now = Date.now();
   const cleanName = String(preset.name || "").trim().slice(0, 50);
   if (!cleanName) throw new Error("Preset name is required");
 
-  const existingIdx = preset.id
-    ? list.findIndex((p) => p.id === preset.id)
-    : list.findIndex((p) => p.name.toLowerCase() === cleanName.toLowerCase());
+  let result: GoldStrategyPreset[] = [];
+  await updateSettingValue(goldScopedKey(PRESETS_KEY, userId), (raw) => {
+    let list: GoldStrategyPreset[] = [];
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) throw new Error("Corrupt presets store");
+      list = parsed;
+    }
 
-  if (existingIdx >= 0) {
-    list[existingIdx] = {
-      ...list[existingIdx],
-      name: cleanName,
-      note: preset.note,
-      updatedAt: now,
-      config: preset.config,
-    };
-  } else {
-    const id = `preset_${now}_${Math.random().toString(36).slice(2, 7)}`;
-    list.unshift({
-      id,
-      name: cleanName,
-      note: preset.note,
-      createdAt: now,
-      updatedAt: now,
-      config: preset.config,
-    });
-  }
+    const existingIdx = preset.id
+      ? list.findIndex((p) => p.id === preset.id)
+      : list.findIndex((p) => p.name.toLowerCase() === cleanName.toLowerCase());
 
-  const trimmed = list.slice(0, 30);
-  await setSettingValue(PRESETS_KEY, JSON.stringify(trimmed));
-  return trimmed;
+    if (existingIdx >= 0) {
+      list[existingIdx] = {
+        ...list[existingIdx],
+        name: cleanName,
+        note: preset.note,
+        updatedAt: now,
+        config: preset.config,
+      };
+    } else {
+      const id = `preset_${now}_${Math.random().toString(36).slice(2, 7)}`;
+      list.unshift({
+        id,
+        name: cleanName,
+        note: preset.note,
+        createdAt: now,
+        updatedAt: now,
+        config: preset.config,
+      });
+    }
+
+    result = list.slice(0, 30);
+    return JSON.stringify(result);
+  });
+  return result;
 }
 
-export async function deleteGoldPreset(id: string): Promise<GoldStrategyPreset[]> {
-  const list = await listGoldPresets();
-  const next = list.filter((p) => p.id !== id);
-  await setSettingValue(PRESETS_KEY, JSON.stringify(next));
-  return next;
+export async function deleteGoldPreset(id: string, userId?: string): Promise<GoldStrategyPreset[]> {
+  let result: GoldStrategyPreset[] = [];
+  await updateSettingValue(goldScopedKey(PRESETS_KEY, userId), (raw) => {
+    let list: GoldStrategyPreset[] = [];
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) throw new Error("Corrupt presets store");
+      list = parsed;
+    }
+    result = list.filter((p) => p.id !== id);
+    return JSON.stringify(result);
+  });
+  return result;
 }

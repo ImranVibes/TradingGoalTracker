@@ -69,6 +69,13 @@ export async function buildBackupPayload(
         derivDemoClosedTrades: trim(st.derivDemoClosedTrades),
         derivRealClosedTrades: trim(st.derivRealClosedTrades),
       };
+    } else if (key === "gold_portal_state_v1" && value && typeof value === "object") {
+      const gst = value as Record<string, any>;
+      settings[key] = {
+        ...gst,
+        signals: Array.isArray(gst.signals) ? gst.signals.slice(0, 40) : gst.signals,
+        auditLog: Array.isArray(gst.auditLog) ? gst.auditLog.slice(0, 60) : gst.auditLog,
+      };
     } else {
       settings[key] = value;
     }
@@ -94,6 +101,27 @@ export function backupModeForNow(now = new Date()): BackupMode {
   return now.getUTCDay() === 0 ? "full" : "delta";
 }
 
+export async function restoreBackupPayload(rawJson: string): Promise<{
+  ok: boolean;
+  restoredKeys: number;
+  error?: string;
+}> {
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (!parsed || typeof parsed !== "object" || !parsed.settings || typeof parsed.settings !== "object") {
+      return { ok: false, restoredKeys: 0, error: "Invalid backup payload: missing settings" };
+    }
+    let count = 0;
+    for (const [k, v] of Object.entries(parsed.settings)) {
+      await setSettingValue(k, v);
+      count++;
+    }
+    return { ok: true, restoredKeys: count };
+  } catch (err: any) {
+    return { ok: false, restoredKeys: 0, error: err?.message || "Restore failed" };
+  }
+}
+
 export async function runDailyBackup(
   trigger: string = "schedule",
   requestedMode?: BackupMode
@@ -107,9 +135,8 @@ export async function runDailyBackup(
     const mode: BackupMode = requestedMode || backupModeForNow();
     const { filename, content } = await buildBackupPayload(mode);
     const bytes = Buffer.byteLength(content, "utf8");
-    const userCount = Array.isArray(JSON.parse(content).users)
-      ? JSON.parse(content).users.length
-      : 0;
+    const parsedContent = JSON.parse(content);
+    const userCount = Array.isArray(parsedContent?.users) ? parsedContent.users.length : 0;
 
     const sent = await sendTelegramDocument(
       token,
@@ -146,8 +173,8 @@ export async function runDailyBackup(
     return { ok: true, filename, bytes, users: userCount, mode };
   } catch (err: any) {
     const message = err?.message || "Backup failed";
-    await sendBinaryTelegramMessage(token, chatId, `🚨 <b>Backup failed</b>\n<code>${message}</code>`);
-    await setSettingValue(LAST_BACKUP_KEY, { at: new Date().toISOString(), ok: false, error: message });
+    await sendBinaryTelegramMessage(token, chatId, `🚨 <b>Backup failed</b>\n<code>${message}</code>`).catch(() => {});
+    await setSettingValue(LAST_BACKUP_KEY, { at: new Date().toISOString(), ok: false, error: message }).catch(() => {});
     return { ok: false, error: message };
   }
 }
@@ -163,6 +190,7 @@ export async function reportPlatformError(source: string, message: string): Prom
   if (!token || !chatId) return;
   const key = `${source}:${message}`;
   const now = Date.now();
+  if (lastErrorSent.size > 500) lastErrorSent.clear();
   if (now - (lastErrorSent.get(key) || 0) < 60_000) return;
   lastErrorSent.set(key, now);
   await sendBinaryTelegramMessage(
@@ -187,7 +215,7 @@ export function startBackupScheduler(): void {
       if (now.getUTCHours() !== backupHourUtc()) return;
       const today = now.toISOString().slice(0, 10);
       const last = await getSettingValue<any>(LAST_BACKUP_KEY);
-      if (last?.at && String(last.at).slice(0, 10) === today) return;
+      if (last?.ok === true && last?.at && String(last.at).slice(0, 10) === today) return;
       const res = await runDailyBackup("schedule", backupModeForNow(now));
       if (!res.ok) await reportPlatformError("daily-backup", res.error || "unknown error");
     } catch (err: any) {

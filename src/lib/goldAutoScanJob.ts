@@ -1,6 +1,12 @@
 import { getSettingValue, setSettingValue } from "./db";
 import { fetchPaginatedGoldCandles, SUPPORTED_TIMEFRAMES } from "./goldData";
-import { ALL_GOLD_STRATEGIES, GoldStrategyId, GoldTimeframe } from "./goldConstants";
+import {
+  ALL_GOLD_STRATEGIES,
+  INTRADAY_GOLD_STRATEGIES,
+  SCALP_GOLD_STRATEGIES,
+  GoldStrategyId,
+  GoldTimeframe,
+} from "./goldConstants";
 import { runMultiStrategyScanAsync } from "./goldBacktester";
 import { getGoldPortalConfig, saveGoldPortalConfig, type SignalFrequencyMode } from "./goldEngine";
 import {
@@ -20,6 +26,7 @@ export interface GoldAutoScanJobState {
   label: string;
   detail: string;
   timeframes: GoldTimeframe[];
+  scope?: "INTRADAY" | "SCALPING" | "BOTH";
   years: 1 | 2 | 3;
   minWinRate: number;
   cells?: StrategyTfScanCell[];
@@ -98,6 +105,7 @@ export async function stopAutoScanJob(): Promise<GoldAutoScanJobState> {
 
 export async function startAutoScanJob(params: {
   timeframes: GoldTimeframe[];
+  scope?: "INTRADAY" | "SCALPING" | "BOTH";
   years: 1 | 2 | 3;
   minWinRate: number;
   frequency?: SignalFrequencyMode;
@@ -127,6 +135,7 @@ export async function startAutoScanJob(params: {
         ? `Preparing ${params.years}y candle scan (Profit-Only, any Win%)...`
         : `Preparing ${params.years}y candle scan at >= ${params.minWinRate}% win rate...`,
     timeframes: validTfs,
+    scope: params.scope || "BOTH",
     years: params.years,
     minWinRate: params.minWinRate,
     cells: [],
@@ -149,6 +158,7 @@ async function runAutoScanJobWorker(
   job: GoldAutoScanJobState,
   params: {
     timeframes: GoldTimeframe[];
+    scope?: "INTRADAY" | "SCALPING" | "BOTH";
     years: 1 | 2 | 3;
     minWinRate: number;
     frequency?: SignalFrequencyMode;
@@ -181,9 +191,16 @@ async function runAutoScanJobWorker(
         return;
       }
 
+      const scope = job.scope || params.scope || "BOTH";
+      const scanPool =
+        scope === "INTRADAY"
+          ? INTRADAY_GOLD_STRATEGIES
+          : scope === "SCALPING"
+          ? SCALP_GOLD_STRATEGIES
+          : ALL_GOLD_STRATEGIES;
       const tf = job.timeframes[tfIdx];
       // Skip entire timeframe if all strategies for this timeframe are already checkpointed
-      const allTfDone = ALL_GOLD_STRATEGIES.every((st) => doneKeys.has(`${tf}:${st.id}`));
+      const allTfDone = scanPool.every((st) => doneKeys.has(`${tf}:${st.id}`));
       if (allTfDone) continue;
 
       const targetBars = Math.min(35000, targetBarsForYears(tf, job.years));
@@ -233,7 +250,7 @@ async function runAutoScanJobWorker(
       mergedMap.clear();
       if (candles.length < 120) continue;
 
-      const remainingStrategies = ALL_GOLD_STRATEGIES.filter(
+      const remainingStrategies = scanPool.filter(
         (st) => !doneKeys.has(`${tf}:${st.id}`)
       );
       if (remainingStrategies.length > 0) {
@@ -314,13 +331,37 @@ async function runAutoScanJobWorker(
       job.minWinRate
     );
 
+    const scope = job.scope || params.scope || "BOTH";
     const activeTfs = Object.keys(strategiesByTimeframe) as GoldTimeframe[];
-    await saveGoldPortalConfig({
-      strategiesByTimeframe,
-      enabledStrategies: enabledStrategies.length > 0 ? enabledStrategies : savedCfg.enabledStrategies,
-      enabledTimeframes: activeTfs.length > 0 ? activeTfs : savedCfg.enabledTimeframes,
-      timeframe: activeTfs[0] || savedCfg.timeframe,
-    });
+    const intradayWinners = enabledStrategies.filter((id) => !id.startsWith("SCALP_"));
+    const scalpWinners = enabledStrategies.filter((id) => id.startsWith("SCALP_"));
+
+    const configUpdate: Record<string, any> = {};
+    if (scope !== "SCALPING") {
+      const intradayMap: Partial<Record<GoldTimeframe, GoldStrategyId[]>> = {};
+      for (const [tfKey, list] of Object.entries(strategiesByTimeframe)) {
+        const filtered = (list || []).filter((id) => !id.startsWith("SCALP_"));
+        if (filtered.length > 0) intradayMap[tfKey as GoldTimeframe] = filtered;
+      }
+      const intradayTfs = Object.keys(intradayMap) as GoldTimeframe[];
+      configUpdate.strategiesByTimeframe = intradayMap;
+      if (intradayWinners.length > 0) configUpdate.enabledStrategies = intradayWinners;
+      if (intradayTfs.length > 0) {
+        configUpdate.enabledTimeframes = intradayTfs;
+        configUpdate.timeframe = intradayTfs[0];
+      }
+    }
+    if (scope !== "INTRADAY" && scalpWinners.length > 0) {
+      const scalpTfs = activeTfs.filter((tf): tf is "1m" | "3m" | "5m" => tf === "1m" || tf === "3m" || tf === "5m");
+      configUpdate.scalpSettings = {
+        ...(savedCfg.scalpSettings || {}),
+        enabledStrategies: scalpWinners,
+        ...(scalpTfs.length > 0 ? { timeframes: scalpTfs } : {}),
+      };
+    }
+    if (Object.keys(configUpdate).length > 0) {
+      await saveGoldPortalConfig(configUpdate);
+    }
 
     job.status = "COMPLETED";
     job.pct = 100;

@@ -20,7 +20,7 @@ import {
 import GoldTelegramTab from "./GoldTelegramTab";
 import { EquityCurveSvg } from "./EquityCurveSvg";
 import { ALL_GOLD_STRATEGIES, GoldStrategyId } from "@/lib/goldConstants";
-import type { CTraderDeal, CTraderPosition } from "@/lib/ctrader";
+import type { CTraderPosition } from "@/lib/ctrader";
 import type { GoldAuditEntry, GoldSignal, TradeReadinessReport } from "@/lib/goldEngine";
 
 export type DockTabId =
@@ -34,9 +34,9 @@ export type DockTabId =
   | "audit";
 
 interface GoldBottomDockProps {
+  isAdmin?: boolean;
   dockTab: DockTabId;
   setDockTab: (tab: DockTabId) => void;
-  connected: boolean;
   positions: CTraderPosition[];
   livePrice: number;
   orderBusy: boolean;
@@ -61,7 +61,6 @@ interface GoldBottomDockProps {
   } | null;
   signalHistory: GoldSignal[];
   onExecuteSignal: (sig: GoldSignal) => void;
-  deals: CTraderDeal[];
   localDemo: any;
   newsState: any;
   newsEvents: any[];
@@ -106,9 +105,9 @@ interface GoldBottomDockProps {
 }
 
 export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
+  isAdmin = false,
   dockTab,
   setDockTab,
-  connected,
   positions,
   livePrice,
   orderBusy,
@@ -120,7 +119,6 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
   styleStats,
   signalHistory,
   onExecuteSignal,
-  deals,
   localDemo,
   newsState,
   newsEvents,
@@ -167,6 +165,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
   const [expandedTradeId, setExpandedTradeId] = useState<number | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
   const [savingNoteId, setSavingNoteId] = useState<number | null>(null);
+  const [noteError, setNoteError] = useState<string | null>(null);
   const [savedNotesMap, setSavedNotesMap] = useState<Record<number, string>>({});
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
@@ -177,6 +176,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
 
   const saveTradeNote = async (tradeId: number) => {
     setSavingNoteId(tradeId);
+    setNoteError(null);
     try {
       const res = await fetch("/api/gold-portal/demo", {
         method: "POST",
@@ -185,7 +185,12 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
       });
       if (res.ok) {
         setSavedNotesMap((prev) => ({ ...prev, [tradeId]: noteDraft }));
+      } else {
+        const d = await res.json().catch(() => ({}));
+        setNoteError(d.error || "Failed to save note");
       }
+    } catch (err: any) {
+      setNoteError(err?.message || "Failed to save note");
     } finally {
       setSavingNoteId(null);
     }
@@ -193,6 +198,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
 
   const saveLiveTradeNote = async (dealId: number) => {
     setSavingNoteId(dealId);
+    setNoteError(null);
     try {
       const endpoint = mt5Active ? "/api/gold-portal/mt5" : "/api/gold-portal/binance";
       const res = await fetch(endpoint, {
@@ -202,7 +208,12 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
       });
       if (res.ok) {
         setSavedNotesMap((prev) => ({ ...prev, [dealId]: noteDraft }));
+      } else {
+        const d = await res.json().catch(() => ({}));
+        setNoteError(d.error || "Failed to save live note");
       }
+    } catch (err: any) {
+      setNoteError(err?.message || "Failed to save live note");
     } finally {
       setSavingNoteId(null);
     }
@@ -323,13 +334,13 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
     const histOnly = signalHistory.filter((h) => !activeSignals.some((a) => a.id === h.id));
     return [...activeSignals, ...histOnly]
       .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
-      .slice(0, 20);
+      .slice(0, 100);
   }, [activeSignals, signalHistory]);
 
   const liveBridgeActive = mt5Active || binanceActive;
   const liveBridgeTrades = mt5Active ? mt5Trades : binanceTrades;
   const liveBridgeForensics = mt5Active ? mt5Forensics : binanceForensics;
-  const historyCount = connected ? deals.length : liveBridgeActive ? liveBridgeTrades.length : closedTrades.length;
+  const historyCount = liveBridgeActive ? liveBridgeTrades.length : closedTrades.length;
 
   const tabs: { id: DockTabId; label: string; icon: any }[] = [
     { id: "positions", label: `Open Positions (${positions.length})`, icon: Activity },
@@ -338,7 +349,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
     { id: "news", label: "News & Macro", icon: Newspaper },
     { id: "backtest", label: "Backtester", icon: FlaskConical },
     { id: "performance", label: "Performance & Report", icon: Award },
-    { id: "telegram", label: "Telegram Signals", icon: Send },
+    ...(isAdmin ? [{ id: "telegram" as DockTabId, label: "Telegram Signals", icon: Send }] : []),
     { id: "audit", label: `Bot Audit (${auditLog.length})`, icon: Terminal },
   ];
 
@@ -378,8 +389,8 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
         {dockTab === "positions" && (
           positions.length === 0 ? (
             <div className="text-center py-10 text-xs text-slate-400">
-              {connected
-                ? "No open XAUUSD positions on your connected FP Markets account."
+              {liveBridgeActive
+                ? "No open positions on your connected broker account."
                 : "No open XAUUSD positions in your Local Demo account. Use the Order Ticket or Signal Feed to open a trade."}
             </div>
           ) : (
@@ -445,7 +456,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                       >
                         Breakeven
                       </button>
-                      {!connected && pos.lots >= 0.02 && (
+                      {pos.lots >= 0.02 && (
                         <button
                           onClick={() => onClosePos(pos, 50)}
                           disabled={orderBusy}
@@ -681,6 +692,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                     if (signalFilter === "FILTERED") return s.status === "CONFLICT_FILTERED" || s.status === "BLOCKED_RISK" || s.status === "MONITOR_ONLY";
                     return true;
                   })
+                  .slice(0, 20)
                   .map((sig) => {
                     const isExpanded = expandedSignalId === sig.id;
                     const isBuy = sig.side === "BUY";
@@ -874,42 +886,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                 </div>
               </div>
             )}
-          {connected ? (
-            deals.length === 0 ? (
-              <div className="text-center py-10 text-xs text-slate-400">
-                No recent XAUUSD deals found on your cTrader account in the last 72 hours.
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs font-mono">
-                  <thead>
-                    <tr className="text-slate-400 border-b border-slate-800 text-left">
-                      <th className="py-2 pr-3">Time</th>
-                      <th className="py-2 pr-3">Side</th>
-                      <th className="py-2 pr-3">Lots</th>
-                      <th className="py-2 pr-3">Price</th>
-                      <th className="py-2 pr-3">Commission</th>
-                      <th className="py-2 text-right">Net PnL</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {deals.slice(0, 30).map((d) => (
-                      <tr key={d.dealId} className="border-b border-slate-800/50">
-                        <td className="py-2 pr-3 text-slate-400">{new Date(d.timestamp).toLocaleString()}</td>
-                        <td className={`py-2 pr-3 font-bold ${d.side === "BUY" ? "text-emerald-400" : "text-rose-400"}`}>{d.side}</td>
-                        <td className="py-2 pr-3">{d.lots.toFixed(2)}</td>
-                        <td className="py-2 pr-3">${d.executionPrice.toFixed(2)}</td>
-                        <td className="py-2 pr-3 text-slate-400">${d.commission.toFixed(2)}</td>
-                        <td className={`py-2 text-right font-bold ${d.isClosing ? (d.netPnl >= 0 ? "text-emerald-400" : "text-rose-400") : "text-slate-400"}`}>
-                          {d.isClosing ? `${d.netPnl >= 0 ? "+" : ""}$${d.netPnl.toFixed(2)}` : "OPEN"}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )
-          ) : liveBridgeActive ? (
+          {liveBridgeActive ? (
             liveBridgeTrades.length === 0 ? (
               <div className="text-center py-10 text-xs text-slate-400">
                 {mt5Active
@@ -979,7 +956,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                               </td>
                               <td className="py-2 pr-3">{Number(d.lots).toFixed(3)}</td>
                               <td className="py-2 pr-3 font-sans text-slate-200 whitespace-nowrap">
-                                {d.strategy || "Binance Live"}
+                                {d.strategy || (mt5Active ? "MT5 Live" : "Binance Live")}
                               </td>
                               <td className="py-2 pr-3 whitespace-nowrap">
                                 ${Number(d.entryPrice ?? d.executionPrice).toFixed(2)} → ${Number(d.exitPrice ?? d.executionPrice).toFixed(2)}
@@ -988,7 +965,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                                 className="py-2 pr-3 font-sans text-slate-300 max-w-xs truncate"
                                 title={d.forensicDiagnosis || d.exitReason}
                               >
-                                {d.forensicDiagnosis || d.exitReason || "Closed on Binance"}
+                                {d.forensicDiagnosis || d.exitReason || (mt5Active ? "Closed on MT5" : "Closed on Binance")}
                               </td>
                               <td className="py-2 pr-3 text-slate-400">${Number(d.commission).toFixed(4)}</td>
                               <td className={`py-2 text-right font-bold whitespace-nowrap ${Number(d.netPnl) >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
@@ -1001,8 +978,9 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                                   <div className="p-2.5 rounded-lg bg-slate-900/90 border border-slate-800 text-slate-200 flex flex-wrap items-center justify-between gap-2">
                                     <div>
                                       <span className="font-semibold text-amber-300">Forensic Diagnosis: </span>
-                                      {d.forensicDiagnosis || `${d.exitReason || "Closed"} — ${d.entryReason || "Binance Live"}`}
+                                      {d.forensicDiagnosis || `${d.exitReason || "Closed"} — ${d.entryReason || (mt5Active ? "MT5 Live" : "Binance Live")}`}
                                     </div>
+                                    {noteError && <span className="text-[11px] text-rose-400">{noteError}</span>}
                                     {onReplayTrade && (d.entryTime || d.timestamp) && (
                                       <button
                                         type="button"

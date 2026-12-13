@@ -1,6 +1,7 @@
 // Edge-compatible Web Crypto session signing & verification (used by Middleware and API routes)
 
 export const SESSION_COOKIE_NAME = "tg_session";
+export const GOLD_SESSION_COOKIE_NAME = "tg_gold_session";
 export const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 30; // 30 days
 
 function getSessionSecret(): string {
@@ -44,6 +45,7 @@ export interface SessionTokenPayload {
   sub: string;
   role?: "ADMIN" | "USER" | string;
   sv?: number;
+  platform?: "journal_binary" | "gold";
   iat: number;
   exp: number;
 }
@@ -82,4 +84,14 @@ export async function verifySessionToken(
   } catch {
     return { valid: false };
   }
+}
+
+export async function verifyGoldSessionToken(
+  token: string | undefined | null
+): Promise<{ valid: boolean; payload?: SessionTokenPayload }> {
+  const res = await verifySessionToken(token);
+  if (!res.valid || !res.payload || res.payload.platform !== "gold") {
+    return { valid: false };
+  }
+  return res;
 }

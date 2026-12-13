@@ -1,5 +1,6 @@
-import { NextRequest, NextResponse } from "next/server";
-import { requireAdmin } from "@/lib/session";
+﻿import { NextRequest, NextResponse } from "next/server";
+import { requireGoldUser } from "@/lib/goldSession";
+import { isGoldAdminId } from "@/lib/goldTenant";
 import {
   amendExnessGoldSLTP,
   closeExnessGoldPosition,
@@ -39,9 +40,10 @@ export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
   try {
-    const auth = await requireAdmin(req);
+    const auth = await requireGoldUser(req);
     if (!auth.ok) return auth.response;
-    const cfg = await getGoldExnessConfig();
+    const userId = auth.user.id;
+    const cfg = await getGoldExnessConfig(userId);
     if (!cfg || !cfg.apiKey || !cfg.accountId) {
       return NextResponse.json({
         success: true,
@@ -87,8 +89,9 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const auth = await requireAdmin(req);
+    const auth = await requireGoldUser(req);
     if (!auth.ok) return auth.response;
+    const userId = auth.user.id;
     const body = await req.json();
 
     if (body.action === "connect") {
@@ -122,7 +125,7 @@ export async function POST(req: NextRequest) {
       };
 
       const res = await connectExnessAccount(cfg, rawSecret);
-      await saveGoldExnessConfig(cfg);
+      await saveGoldExnessConfig(cfg, userId);
       const snapshot = await getExnessGoldSnapshot(cfg, rawSecret).catch(() => null);
 
       return NextResponse.json({
@@ -132,7 +135,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    const cfg = await getGoldExnessConfig();
+    const cfg = await getGoldExnessConfig(userId);
     if (!cfg || !cfg.apiKey || !cfg.accountId) {
       return NextResponse.json(
         { success: false, error: "Exness API account not connected yet" },
@@ -142,12 +145,12 @@ export async function POST(req: NextRequest) {
 
     if (body.action === "toggle") {
       cfg.enabled = Boolean(body.enabled);
-      await saveGoldExnessConfig(cfg);
+      await saveGoldExnessConfig(cfg, userId);
       return NextResponse.json({ success: true, enabled: cfg.enabled });
     }
 
     if (body.action === "disconnect") {
-      await saveGoldExnessConfig(null);
+      await saveGoldExnessConfig(null, userId);
       return NextResponse.json({ success: true, disconnected: true });
     }
 
@@ -162,17 +165,17 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: false, error: "Invalid lot size (0.01 - 50)" }, { status: 400 });
       }
       if (cid) {
-        const cached = await getCachedGoldOrder(cid);
+        const cached = await getCachedGoldOrder(cid, userId);
         if (cached) {
           return NextResponse.json({ ...cached, success: true, result: cached, deduplicated: true });
         }
       }
 
       const [risk, snapshot, history, newsCfg, calendar, candleInfo] = await Promise.all([
-        getGoldRiskSettings(),
+        getGoldRiskSettings(userId),
         getExnessGoldSnapshot(cfg),
         getExnessGoldTrades(cfg, 7),
-        getNewsRestrictions(),
+        getNewsRestrictions(userId),
         fetchEconomicCalendar().catch(() => ({ events: [], error: null })),
         getExnessGoldCandlesFresh(cfg, "1m", 2).catch(() => ({ candles: [], serverTimeMs: null })),
       ]);
@@ -197,7 +200,7 @@ export async function POST(req: NextRequest) {
         calendar.events.length > 0
           ? evaluateNewsLockout(calendar.events, newsCfg)
           : newsCfg.enabled && calendar.error
-          ? { isLocked: true, reason: `Economic calendar unavailable (${calendar.error}) — fail-closed` }
+          ? { isLocked: true, reason: `Economic calendar unavailable (${calendar.error}) â€” fail-closed` }
           : { isLocked: false, reason: null };
       const lastBarMs =
         candleInfo.candles.length > 0
@@ -257,7 +260,7 @@ export async function POST(req: NextRequest) {
           sl,
           tp,
           reasons: verdict.blockers,
-        });
+        }, userId);
         return NextResponse.json(
           {
             success: false,
@@ -270,7 +273,7 @@ export async function POST(req: NextRequest) {
       }
 
       const lockOwner = cid ? `order:${cid}` : `order:${Date.now()}`;
-      if (!(await acquireGoldLock(lockOwner))) {
+      if (!(await acquireGoldLock(lockOwner, 25000, userId))) {
         return NextResponse.json(
           { success: false, error: "Another gold order is already in flight; try again in a moment." },
           { status: 409 }
@@ -298,15 +301,15 @@ export async function POST(req: NextRequest) {
           sl,
           tp,
           error: err?.message || "Order rejected",
-        });
-        void notifyGoldError({
+        }, userId);
+        if (isGoldAdminId(userId)) void notifyGoldError({
           accountMode: cfg.isDemo ? `${cfg.label} (Exness Demo)` : `${cfg.label} (Exness Live)`,
           action: `Manual ${side} ${lots} lots`,
           error: err?.message || "Order rejected",
         }).catch(() => {});
         throw err;
       } finally {
-        await releaseGoldLock(lockOwner);
+        await releaseGoldLock(lockOwner, userId);
       }
 
       await appendGoldAudit({
@@ -320,19 +323,19 @@ export async function POST(req: NextRequest) {
         price: result.price,
         sl,
         tp,
-      });
-      if (cid) await rememberGoldOrder(cid, result);
+      }, userId);
+      if (cid) await rememberGoldOrder(cid, result, userId);
 
-      const state = await getGoldEngineState();
+      const state = await getGoldEngineState(userId);
       state.auditLog.unshift({
         id: `exn_${Date.now()}`,
         timestamp: Date.now(),
         type: "ORDER",
         message: `[Exness] ${side} ${result.lots} ${result.symbol} @ $${result.price} (ID #${result.ticket})`,
       });
-      await saveGoldEngineState(state);
+      await saveGoldEngineState(state, userId);
 
-      void notifyGoldTradeOpened({
+      if (isGoldAdminId(userId)) void notifyGoldTradeOpened({
         side,
         lots: result.lots,
         entryPrice: result.price,
@@ -371,14 +374,14 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: false, error: "positionId required" }, { status: 400 });
       }
       const res = await closeExnessGoldPosition(cfg, positionId, pct);
-      const state = await getGoldEngineState();
+      const state = await getGoldEngineState(userId);
       state.auditLog.unshift({
         id: `exncls_${Date.now()}`,
         timestamp: Date.now(),
         type: "ORDER",
         message: `[Exness] Closed ${pct}% of position #${positionId}`,
       });
-      await saveGoldEngineState(state);
+      await saveGoldEngineState(state, userId);
       return NextResponse.json({ success: true, result: res });
     }
 

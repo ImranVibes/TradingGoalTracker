@@ -1,4 +1,5 @@
 import { getSettingValue, setSettingValue } from "./db";
+import { goldScopedKey } from "./goldTenant";
 
 export type NewsImpactLevel = "VERY_HIGH" | "HIGH" | "MEDIUM" | "LOW";
 
@@ -22,15 +23,15 @@ export const DEFAULT_NEWS_RESTRICTIONS: GoldNewsRestrictions = {
 
 export const NEWS_RESTRICTIONS_KEY = "gold_news_restrictions_v1";
 
-export async function getNewsRestrictions(): Promise<GoldNewsRestrictions> {
-  const saved = await getSettingValue<Partial<GoldNewsRestrictions>>(NEWS_RESTRICTIONS_KEY);
+export async function getNewsRestrictions(userId?: string): Promise<GoldNewsRestrictions> {
+  const saved = await getSettingValue<Partial<GoldNewsRestrictions>>(goldScopedKey(NEWS_RESTRICTIONS_KEY, userId));
   return { ...DEFAULT_NEWS_RESTRICTIONS, ...(saved || {}) };
 }
 
-export async function saveNewsRestrictions(patch: Partial<GoldNewsRestrictions>): Promise<GoldNewsRestrictions> {
-  const cur = await getNewsRestrictions();
+export async function saveNewsRestrictions(patch: Partial<GoldNewsRestrictions>, userId?: string): Promise<GoldNewsRestrictions> {
+  const cur = await getNewsRestrictions(userId);
   const next = { ...cur, ...patch };
-  await setSettingValue(NEWS_RESTRICTIONS_KEY, next);
+  await setSettingValue(goldScopedKey(NEWS_RESTRICTIONS_KEY, userId), next);
   return next;
 }
 

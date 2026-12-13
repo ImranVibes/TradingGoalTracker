@@ -1,4 +1,5 @@
 import { getSettingValue, setSettingValue } from "./db";
+import { goldScopedKey } from "./goldTenant";
 import type { GoldCandle } from "./ctrader";
 import { calcEMA, type GoldStrategyId, type MarketCondition, type MtfOverview } from "./goldEngine";
 import { computeProgressiveTrailDistance } from "./goldSmartAlgo";
@@ -131,8 +132,9 @@ export const DEFAULT_LOCAL_DEMO_SETTINGS: LocalDemoSettings = {
   maxMarginUsagePct: 60,
 };
 
-export async function getLocalDemoAccount(): Promise<LocalDemoAccountState> {
-  const saved = await getSettingValue<LocalDemoAccountState>(LOCAL_DEMO_KEY);
+export async function getLocalDemoAccount(userId?: string): Promise<LocalDemoAccountState> {
+  const key = goldScopedKey(LOCAL_DEMO_KEY, userId);
+  const saved = await getSettingValue<LocalDemoAccountState>(key);
   if (saved && typeof saved.balance === "number") {
     return {
       ...saved,
@@ -151,12 +153,12 @@ export async function getLocalDemoAccount(): Promise<LocalDemoAccountState> {
     pendingOrders: [],
     closedTrades: [],
   };
-  await setSettingValue(LOCAL_DEMO_KEY, fresh);
+  await setSettingValue(key, fresh);
   return fresh;
 }
 
-export async function saveLocalDemoAccount(state: LocalDemoAccountState): Promise<void> {
-  await setSettingValue(LOCAL_DEMO_KEY, {
+export async function saveLocalDemoAccount(state: LocalDemoAccountState, userId?: string): Promise<void> {
+  await setSettingValue(goldScopedKey(LOCAL_DEMO_KEY, userId), {
     ...state,
     closedTrades: state.closedTrades.slice(0, 500),
   });

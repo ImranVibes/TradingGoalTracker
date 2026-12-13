@@ -2,12 +2,28 @@
 
 export type GoldSoundType = "open" | "close" | "signal" | "alert";
 
+let sharedAudioCtx: AudioContext | null = null;
+let cachedVoices: SpeechSynthesisVoice[] = [];
+let voicesListenerAttached = false;
+
+function getSharedAudioContext(): AudioContext | null {
+  if (typeof window === "undefined") return null;
+  const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) return null;
+  if (!sharedAudioCtx || sharedAudioCtx.state === "closed") {
+    sharedAudioCtx = new AudioCtx();
+  }
+  if (sharedAudioCtx.state === "suspended") {
+    void sharedAudioCtx.resume().catch(() => {});
+  }
+  return sharedAudioCtx;
+}
+
 export function playGoldSound(type: GoldSoundType, enabled = true): void {
   if (!enabled || typeof window === "undefined") return;
   try {
-    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    const ctx = getSharedAudioContext();
+    if (!ctx) return;
     const now = ctx.currentTime;
 
     const playTone = (freq: number, start: number, duration: number, wave: OscillatorType = "sine", vol = 0.42) => {
@@ -39,12 +55,6 @@ export function playGoldSound(type: GoldSoundType, enabled = true): void {
       playTone(330, now, 0.18, "sawtooth", 0.3);
       playTone(261.63, now + 0.15, 0.25, "sawtooth", 0.3);
     }
-
-    setTimeout(() => {
-      try {
-        ctx.close();
-      } catch {}
-    }, 800);
   } catch {}
 }
 
@@ -52,13 +62,25 @@ export function speakGoldEvent(text: string, enabled = true): void {
   if (!enabled || typeof window === "undefined" || !("speechSynthesis" in window)) return;
   try {
     const synth = window.speechSynthesis;
-    synth.cancel();
+    if (!voicesListenerAttached) {
+      voicesListenerAttached = true;
+      cachedVoices = synth.getVoices();
+      synth.addEventListener?.("voiceschanged", () => {
+        try {
+          cachedVoices = synth.getVoices();
+        } catch {}
+      });
+    }
+    if (synth.pending) {
+      // Avoid unbounded speech queue buildup while allowing back-to-back pair to play cleanly
+      synth.cancel();
+    }
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = "en-US";
     utterance.volume = 1.0;
     utterance.rate = 1.05;
     utterance.pitch = 1.0;
-    const voices = synth.getVoices();
+    const voices = cachedVoices.length > 0 ? cachedVoices : synth.getVoices();
     const preferred =
       voices.find((v) => v.lang.startsWith("en") && /natural|google|microsoft|aria|jenny|guy/i.test(v.name)) ||
       voices.find((v) => v.lang.startsWith("en"));

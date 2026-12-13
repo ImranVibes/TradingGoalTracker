@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdmin } from "@/lib/session";
+import { requireGoldUser } from "@/lib/goldSession";
 import { fetchPaginatedGoldCandles, SUPPORTED_TIMEFRAMES } from "@/lib/goldData";
 import { ALL_GOLD_STRATEGIES, GoldStrategyId, GoldTimeframe } from "@/lib/goldConstants";
 import { runGoldBacktestAsync } from "@/lib/goldBacktester";
@@ -7,6 +7,7 @@ import { getGoldPortalConfig, type SignalFrequencyMode } from "@/lib/goldEngine"
 import type { GoldCandle } from "@/lib/ctrader";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 interface CachedDataset {
   id: string;
@@ -29,7 +30,7 @@ function pruneDatasets() {
   for (const [k, v] of Array.from(datasetCache.entries())) {
     if (now - v.updatedAt > 30 * 60 * 1000) datasetCache.delete(k);
   }
-  while (datasetCache.size > 2) {
+  while (datasetCache.size > 8) {
     const oldestKey = datasetCache.keys().next().value;
     if (!oldestKey) break;
     datasetCache.delete(oldestKey);
@@ -38,7 +39,7 @@ function pruneDatasets() {
 
 export async function POST(req: NextRequest) {
   try {
-    const auth = await requireAdmin(req);
+    const auth = await requireGoldUser(req);
     if (!auth.ok) return auth.response;
     const body = await req.json();
     const action = String(body.action || "");
@@ -108,14 +109,14 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: false, error: `Unknown strategy ${strategyId}` }, { status: 400 });
       }
 
-      const savedCfg = await getGoldPortalConfig();
+      const savedCfg = await getGoldPortalConfig(auth.user.id);
       const frequency = (body.frequency || savedCfg.frequency || "BALANCED") as SignalFrequencyMode;
-      const startingBalance = Number(body.startingBalance || 10000);
-      const leverage = Number(body.leverage || 100);
-      const riskPct = Number(body.riskPct || savedCfg.riskPerTradePct || 1.0);
-      const spreadUsd = Number(body.spreadUsd ?? 0.25);
-      const commissionPerLot = Number(body.commissionPerLot ?? 6.0);
-      const slippageUsd = Number(body.slippageUsd ?? 0.08);
+      const startingBalance = Math.max(10, Number(body.startingBalance || 10000) || 10000);
+      const leverage = Math.min(2000, Math.max(1, Number(body.leverage || 100) || 100));
+      const riskPct = Math.min(25, Math.max(0.05, Number(body.riskPct || savedCfg.riskPerTradePct || 1.0) || 1.0));
+      const spreadUsd = Math.max(0, Number(body.spreadUsd ?? 0.25) || 0);
+      const commissionPerLot = Math.max(0, Number(body.commissionPerLot ?? 6.0) || 0);
+      const slippageUsd = Math.max(0, Number(body.slippageUsd ?? 0.08) || 0);
 
       const res = await runGoldBacktestAsync(
         dataset.candles,

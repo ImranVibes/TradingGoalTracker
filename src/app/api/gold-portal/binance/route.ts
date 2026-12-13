@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdmin } from "@/lib/session";
+import { requireGoldAdmin } from "@/lib/goldSession";
 import {
   acquireGoldLock,
   getCachedGoldOrder,
@@ -34,7 +34,7 @@ function maskKey(k: string): string {
 
 export async function GET(req: NextRequest) {
   try {
-    const auth = await requireAdmin(req);
+    const auth = await requireGoldAdmin(req);
     if (!auth.ok) return auth.response;
     const cfg = await getGoldBinanceConfig();
     if (!cfg || !cfg.apiKey) {
@@ -82,7 +82,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const auth = await requireAdmin(req);
+    const auth = await requireGoldAdmin(req);
     if (!auth.ok) return auth.response;
     const body = await req.json();
 

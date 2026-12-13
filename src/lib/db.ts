@@ -41,6 +41,8 @@ const DB_URL =
 let pool: Pool | null = null;
 let isPostgresAvailable = false;
 let hasCheckedPostgres = false;
+let lastPostgresCheckAt = 0;
+let checkInFlight: Promise<{ isPostgres: boolean; message: string }> | null = null;
 
 function getPool(): Pool {
   if (!pool) {
@@ -48,12 +50,16 @@ function getPool(): Pool {
       connectionString: DB_URL,
       connectionTimeoutMillis: 15000,
       idleTimeoutMillis: 30000,
+      statement_timeout: 15000,
+      query_timeout: 20000,
       max: 20,
       keepAlive: true,
       keepAliveInitialDelayMillis: 10000,
     });
     pool.on("error", (err) => {
       console.error("[DB Pool] Idle client error:", err?.message || err);
+      isPostgresAvailable = false;
+      hasCheckedPostgres = false;
     });
   }
   return pool;
@@ -123,7 +129,10 @@ function loadLocalStore(): LocalStore {
       }
       return parsed;
     } catch (e) {
-      console.error("[LocalStore] Error reading local store:", e);
+      console.error("[LocalStore] Error reading local store (backing up corrupt file):", e);
+      try {
+        fs.copyFileSync(LOCAL_STORE_FILE, `${LOCAL_STORE_FILE}.corrupt.${Date.now()}`);
+      } catch {}
     }
   }
 
@@ -152,7 +161,9 @@ function loadLocalStore(): LocalStore {
 
 function saveLocalStore(store: LocalStore) {
   try {
-    fs.writeFileSync(LOCAL_STORE_FILE, JSON.stringify(store, null, 2), "utf-8");
+    const tmp = `${LOCAL_STORE_FILE}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(store, null, 2), "utf-8");
+    fs.renameSync(tmp, LOCAL_STORE_FILE);
   } catch (e) {
     console.error("[LocalStore] Error saving store:", e);
   }
@@ -405,35 +416,150 @@ async function initPostgresTables(client: any) {
       UNIQUE (account_id, date)
     );
     CREATE INDEX IF NOT EXISTS idx_tracker_daily_dos_donts_acc_date ON tracker_daily_dos_donts(account_id, date);
+
+    CREATE TABLE IF NOT EXISTS gold_users (
+      id VARCHAR(64) PRIMARY KEY,
+      name VARCHAR(120) NOT NULL,
+      email VARCHAR(180) UNIQUE NOT NULL,
+      username VARCHAR(80) UNIQUE NOT NULL,
+      password_hash TEXT NOT NULL,
+      password_salt TEXT NOT NULL,
+      role VARCHAR(16) NOT NULL DEFAULT 'USER',
+      status VARCHAR(24) NOT NULL DEFAULT 'PENDING',
+      session_version INTEGER NOT NULL DEFAULT 1,
+      failed_attempts INTEGER NOT NULL DEFAULT 0,
+      locked_until BIGINT NULL,
+      approved_at TIMESTAMPTZ NULL,
+      approved_by VARCHAR(180) NULL,
+      last_login_at TIMESTAMPTZ NULL,
+      login_count INTEGER NOT NULL DEFAULT 0,
+      admin_notes TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_gold_users_status ON gold_users(status);
+
+    CREATE TABLE IF NOT EXISTS gold_user_configs (
+      user_id VARCHAR(64) PRIMARY KEY REFERENCES gold_users(id) ON DELETE CASCADE,
+      config_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+      engine_state_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS gold_broker_connections (
+      id VARCHAR(96) PRIMARY KEY,
+      user_id VARCHAR(64) NOT NULL REFERENCES gold_users(id) ON DELETE CASCADE,
+      broker_type VARCHAR(32) NOT NULL,
+      label VARCHAR(120) NOT NULL DEFAULT '',
+      symbol VARCHAR(32) NOT NULL DEFAULT 'XAUUSD',
+      is_demo BOOLEAN NOT NULL DEFAULT TRUE,
+      enabled BOOLEAN NOT NULL DEFAULT FALSE,
+      credentials_enc TEXT NULL,
+      demo_state_json JSONB NULL,
+      last_snapshot_json JSONB NULL,
+      last_sync_at TIMESTAMPTZ NULL,
+      last_error TEXT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_gold_broker_user_type ON gold_broker_connections(user_id, broker_type);
+
+    CREATE TABLE IF NOT EXISTS gold_user_trades (
+      id VARCHAR(96) PRIMARY KEY,
+      user_id VARCHAR(64) NOT NULL REFERENCES gold_users(id) ON DELETE CASCADE,
+      broker_type VARCHAR(32) NOT NULL,
+      ticket_id VARCHAR(64) NOT NULL,
+      symbol VARCHAR(32) NOT NULL DEFAULT 'XAUUSD',
+      side VARCHAR(8) NOT NULL,
+      lots DOUBLE PRECISION NOT NULL DEFAULT 0,
+      entry_price DOUBLE PRECISION NOT NULL DEFAULT 0,
+      exit_price DOUBLE PRECISION NULL,
+      net_pnl DOUBLE PRECISION NOT NULL DEFAULT 0,
+      commission DOUBLE PRECISION NOT NULL DEFAULT 0,
+      strategy VARCHAR(120) NOT NULL DEFAULT '',
+      exit_reason VARCHAR(120) NOT NULL DEFAULT '',
+      forensic_json JSONB NULL,
+      user_note TEXT NOT NULL DEFAULT '',
+      opened_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      closed_at TIMESTAMPTZ NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_gold_user_trades_user_closed ON gold_user_trades(user_id, closed_at DESC);
+
+    CREATE TABLE IF NOT EXISTS gold_user_presets_and_reports (
+      user_id VARCHAR(64) PRIMARY KEY REFERENCES gold_users(id) ON DELETE CASCADE,
+      presets_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+      backtest_reports_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+      telegram_config_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+      news_restrictions_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS gold_admin_audit_logs (
+      id BIGSERIAL PRIMARY KEY,
+      actor_user_id VARCHAR(64) NULL,
+      target_user_id VARCHAR(64) NULL,
+      action VARCHAR(80) NOT NULL,
+      details JSONB NOT NULL DEFAULT '{}'::jsonb,
+      ip VARCHAR(64) NOT NULL DEFAULT '',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_gold_admin_audit_created ON gold_admin_audit_logs(created_at DESC);
   `);
 }
 
-export async function checkConnection(): Promise<{ isPostgres: boolean; message: string }> {
-  if (hasCheckedPostgres && isPostgresAvailable) {
-    return { isPostgres: true, message: "Connected to PostgreSQL database (signal_terminal)" };
-  }
-
+export async function execGoldQuery<T = any>(text: string, values: any[] = []): Promise<T[] | null> {
+  const conn = await checkConnection();
+  if (!conn.isPostgres) return null;
   try {
-    const p = getPool();
-    const client = await p.connect();
-    try {
-      await client.query("SELECT 1");
-      await initPostgresTables(client);
-      isPostgresAvailable = true;
-      hasCheckedPostgres = true;
-      console.log("[DB Engine] Successfully connected to PostgreSQL signal_terminal and verified tables.");
-      return { isPostgres: true, message: "Connected to PostgreSQL database (signal_terminal)" };
-    } finally {
-      client.release();
-    }
+    const res = await getPool().query(text, values);
+    return res.rows as T[];
   } catch (err: any) {
-    isPostgresAvailable = false;
-    hasCheckedPostgres = true;
-    return {
-      isPostgres: false,
-      message: "Operating in resilient local storage mode (PG active when deployed to Coolify)",
-    };
+    console.error("[DB Gold Query] error:", err?.message || err);
+    return null;
   }
+}
+
+export async function checkConnection(force = false): Promise<{ isPostgres: boolean; message: string }> {
+  const now = Date.now();
+  if (!force && hasCheckedPostgres && now - lastPostgresCheckAt < (isPostgresAvailable ? 60_000 : 15_000)) {
+    return isPostgresAvailable
+      ? { isPostgres: true, message: "Connected to PostgreSQL database (signal_terminal)" }
+      : { isPostgres: false, message: "Operating in resilient local storage mode (PG retry cooldown)" };
+  }
+  if (checkInFlight) return checkInFlight;
+
+  checkInFlight = (async () => {
+    try {
+      const p = getPool();
+      const client = await p.connect();
+      try {
+        await client.query("SELECT 1");
+        if (!hasCheckedPostgres || !isPostgresAvailable) {
+          await initPostgresTables(client);
+          console.log("[DB Engine] Successfully connected to PostgreSQL signal_terminal and verified tables.");
+        }
+        isPostgresAvailable = true;
+        hasCheckedPostgres = true;
+        lastPostgresCheckAt = Date.now();
+        return { isPostgres: true, message: "Connected to PostgreSQL database (signal_terminal)" };
+      } finally {
+        client.release();
+      }
+    } catch (err: any) {
+      console.error("[DB Engine] PostgreSQL connection check failed:", err?.message || err);
+      isPostgresAvailable = false;
+      hasCheckedPostgres = true;
+      lastPostgresCheckAt = Date.now();
+      return {
+        isPostgres: false,
+        message: "Operating in resilient local storage mode (PG active when deployed to Coolify)",
+      };
+    } finally {
+      checkInFlight = null;
+    }
+  })();
+
+  return checkInFlight;
 }
 
 // -----------------------------------------------------------------------------
@@ -541,10 +667,10 @@ function mapTradeRow(r: any): Trade {
     exchange: r.exchange || "MANUAL",
     exchange_trade_id: r.exchange_trade_id || null,
     chart_image: r.chart_image || "",
-    tags: typeof r.tags === "string" ? JSON.parse(r.tags || "[]") : r.tags || [],
+    tags: typeof r.tags === "string" ? (() => { try { return JSON.parse(r.tags || "[]"); } catch { return []; } })() : r.tags || [],
     mistake_tags:
       typeof r.mistake_tags === "string"
-        ? JSON.parse(r.mistake_tags || "[]")
+        ? (() => { try { return JSON.parse(r.mistake_tags || "[]"); } catch { return []; } })()
         : Array.isArray(r.mistake_tags)
         ? r.mistake_tags
         : [],

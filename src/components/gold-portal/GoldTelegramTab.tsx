@@ -110,8 +110,8 @@ export default function GoldTelegramTab() {
           cache: "no-store",
         });
         const data = await res.json();
-        if (data?.success) {
-          setConfig((prev: any) => (isPoll && prev ? prev : data.config));
+        if (res.ok && data?.success) {
+          setConfig((prev: any) => (prev ? prev : data.config));
           setActiveSignals(data.activeSignals || []);
           setCompletedSignals(data.completedSignals || []);
           setFailedDeliveries(data.failedDeliveries || []);
@@ -119,9 +119,13 @@ export default function GoldTelegramTab() {
           if (data.accountGrowth) setAccountGrowth(data.accountGrowth);
           setStats(data.stats || null);
           setFormattedReport(data.formattedReport || "");
+        } else if (!isPoll) {
+          setNotice({ ok: false, text: data?.error || `Failed to load Telegram signals (HTTP ${res.status})` });
         }
-      } catch {
-        // silent retry
+      } catch (err: any) {
+        if (!isPoll) {
+          setNotice({ ok: false, text: err?.message || "Failed to load Telegram signals" });
+        }
       } finally {
         setLoading(false);
       }
@@ -254,7 +258,7 @@ export default function GoldTelegramTab() {
               onClick={() => callAction("send_test", { channelId: config.channelId })}
               className="px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 disabled:opacity-50"
             >
-              Send Test
+              {busy === "send_test" ? "Sending..." : "Send Test"}
             </button>
           </div>
 
@@ -446,9 +450,13 @@ export default function GoldTelegramTab() {
               <label className="block text-[10px] text-slate-400">XAUUSD Pip Size ($)</label>
               <input
                 type="number"
+                min="0.01"
                 step="0.01"
                 value={config.pipSize}
-                onChange={(e) => setConfig({ ...config, pipSize: Number(e.target.value) })}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  setConfig({ ...config, pipSize: Number.isFinite(val) && val > 0 ? val : 0.1 });
+                }}
                 className="w-full px-2 py-1 rounded bg-slate-950 border border-slate-700 font-mono"
               />
             </div>
@@ -862,8 +870,9 @@ export default function GoldTelegramTab() {
                     </span>
                   </div>
                   <button
+                    disabled={busy !== null}
                     onClick={() => callAction("cancel_signal", { id: s.id })}
-                    className="p-1 text-slate-400 hover:text-rose-400"
+                    className="p-1 text-slate-400 hover:text-rose-400 disabled:opacity-40"
                     title="Cancel signal"
                   >
                     <Trash2 className="w-3.5 h-3.5" />

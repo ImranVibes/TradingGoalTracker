@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdmin } from "@/lib/session";
+import { requireGoldUser } from "@/lib/goldSession";
 import { fetchPaginatedGoldCandles, SUPPORTED_TIMEFRAMES } from "@/lib/goldData";
 import { ALL_GOLD_STRATEGIES, GoldStrategyId, GoldTimeframe } from "@/lib/goldConstants";
 import { runGoldBacktestAsync, runMultiStrategyScanAsync } from "@/lib/goldBacktester";
@@ -87,7 +87,7 @@ async function runSinglePassComparisons(params: {
 export async function POST(req: NextRequest) {
   const deadlineMs = Date.now() + 55000; // Always finish well before Cloudflare's 100s timeout
   try {
-    const auth = await requireAdmin(req);
+    const auth = await requireGoldUser(req);
     if (!auth.ok) return auth.response;
     const body = await req.json();
     const rawTf = String(body.timeframe || "15m") as GoldTimeframe;
@@ -106,7 +106,7 @@ export async function POST(req: NextRequest) {
         ? body.strategies
         : ["LIQUIDITY_FVG", "SESSION_TRADING", "ASIAN_LONDON_BREAKOUT", "EMA_CROSS_200"];
 
-    const savedCfg = await getGoldPortalConfig();
+    const savedCfg = await getGoldPortalConfig(auth.user.id);
     const configOverrides = {
       skipDeadChop: savedCfg.skipDeadChop,
       dayOfWeekBiasEnabled: savedCfg.dayOfWeekBiasEnabled,

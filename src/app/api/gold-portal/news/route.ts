@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdmin } from "@/lib/session";
+import { requireGoldUser } from "@/lib/goldSession";
 import {
   evaluateNewsLockout,
   fetchEconomicCalendar,
@@ -12,12 +12,12 @@ export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
   try {
-    const auth = await requireAdmin(req);
+    const auth = await requireGoldUser(req);
     if (!auth.ok) return auth.response;
     const [cal, macro, restrictions] = await Promise.all([
       fetchEconomicCalendar(),
       fetchMacroMarketSnapshot(),
-      getNewsRestrictions(),
+      getNewsRestrictions(auth.user.id),
     ]);
 
     const lockout = evaluateNewsLockout(cal.events, restrictions);
@@ -45,10 +45,10 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const auth = await requireAdmin(req);
+    const auth = await requireGoldUser(req);
     if (!auth.ok) return auth.response;
     const body = await req.json();
-    const updated = await saveNewsRestrictions(body);
+    const updated = await saveNewsRestrictions(body, auth.user.id);
     return NextResponse.json({ success: true, restrictions: updated });
   } catch (err: any) {
     return NextResponse.json(

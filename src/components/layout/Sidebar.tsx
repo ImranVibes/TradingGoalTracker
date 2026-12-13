@@ -27,17 +27,15 @@ export const Sidebar: React.FC = () => {
             const isActive = pathname === item.href;
             const Icon = item.icon;
 
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                className={cn(
-                  "flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition-all group",
-                  isActive
-                    ? "bg-slate-800 text-white font-semibold shadow-xs shadow-sky-500/10"
-                    : "text-slate-400 hover:text-slate-200 hover:bg-slate-900/80"
-                )}
-              >
+            const isExternalSso = item.id === "gold-trading";
+            const cls = cn(
+              "flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition-all group",
+              isActive
+                ? "bg-slate-800 text-white font-semibold shadow-xs shadow-sky-500/10"
+                : "text-slate-400 hover:text-slate-200 hover:bg-slate-900/80"
+            );
+            const inner = (
+              <>
                 <div className="flex items-center gap-2.5 min-w-0">
                   <Icon
                     className={cn(
@@ -55,6 +53,16 @@ export const Sidebar: React.FC = () => {
                     Trade
                   </span>
                 )}
+              </>
+            );
+
+            return isExternalSso ? (
+              <a key={item.href} href={item.href} className={cls}>
+                {inner}
+              </a>
+            ) : (
+              <Link key={item.href} href={item.href} className={cls}>
+                {inner}
               </Link>
             );
           })}

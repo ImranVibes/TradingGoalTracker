@@ -9,6 +9,7 @@
  */
 
 import { acquireDistributedLock, getSettingValue, releaseDistributedLock, setSettingValue } from "./db";
+import { goldScopedKey } from "./goldTenant";
 import { evaluateGoldGuards, DEFAULT_GOLD_GUARDS, type GoldExecutionGuards, type GoldGuardInput, type GoldSessionWindow } from "./goldGuards";
 import { evaluateLiveCircuitBreaker } from "./goldRiskGuards";
 import {
@@ -77,8 +78,9 @@ export const DEFAULT_GOLD_RISK: GoldRiskSettings = {
 
 const LEGACY_MIGRATION_FLAG = "__legacyDefaultsMigrated";
 
-export async function getGoldRiskSettings(): Promise<GoldRiskSettings> {
-  const saved = await getSettingValue<Partial<GoldRiskSettings> & Record<string, unknown>>(GOLD_RISK_SETTINGS_KEY);
+export async function getGoldRiskSettings(userId?: string): Promise<GoldRiskSettings> {
+  const key = goldScopedKey(GOLD_RISK_SETTINGS_KEY, userId);
+  const saved = await getSettingValue<Partial<GoldRiskSettings> & Record<string, unknown>>(key);
   if (!saved) return { ...DEFAULT_GOLD_RISK, session: { ...DEFAULT_GOLD_RISK.session } };
 
   // One-time auto-upgrade of legacy broken defaults that blocked even 0.01 lot Gold
@@ -89,7 +91,7 @@ export async function getGoldRiskSettings(): Promise<GoldRiskSettings> {
     if (saved.minFreeMarginPct === 25) saved.minFreeMarginPct = DEFAULT_GOLD_RISK.minFreeMarginPct;
     if (saved.minMarginLevelPct === 300) saved.minMarginLevelPct = DEFAULT_GOLD_RISK.minMarginLevelPct;
     saved[LEGACY_MIGRATION_FLAG] = true;
-    await setSettingValue(GOLD_RISK_SETTINGS_KEY, saved);
+    await setSettingValue(key, saved);
   }
 
   return {
@@ -99,14 +101,14 @@ export async function getGoldRiskSettings(): Promise<GoldRiskSettings> {
   };
 }
 
-export async function saveGoldRiskSettings(patch: Partial<GoldRiskSettings>): Promise<GoldRiskSettings> {
-  const cur = await getGoldRiskSettings();
+export async function saveGoldRiskSettings(patch: Partial<GoldRiskSettings>, userId?: string): Promise<GoldRiskSettings> {
+  const cur = await getGoldRiskSettings(userId);
   const next: GoldRiskSettings = {
     ...cur,
     ...patch,
     session: { ...cur.session, ...((patch.session as GoldSessionWindow) || {}) },
   };
-  await setSettingValue(GOLD_RISK_SETTINGS_KEY, next);
+  await setSettingValue(goldScopedKey(GOLD_RISK_SETTINGS_KEY, userId), next);
   return next;
 }
 
@@ -289,24 +291,25 @@ export interface GoldAuditEntry {
   error?: string;
 }
 
-export async function appendGoldAudit(entry: GoldAuditEntry): Promise<void> {
+export async function appendGoldAudit(entry: GoldAuditEntry, userId?: string): Promise<void> {
   try {
-    const rows = (await getSettingValue<GoldAuditEntry[]>(GOLD_AUDIT_KEY)) || [];
+    const key = goldScopedKey(GOLD_AUDIT_KEY, userId);
+    const rows = (await getSettingValue<GoldAuditEntry[]>(key)) || [];
     rows.unshift(entry);
-    await setSettingValue(GOLD_AUDIT_KEY, rows.slice(0, 500));
+    await setSettingValue(key, rows.slice(0, 500));
   } catch {
     // An audit write must never block a trade or a close.
   }
 }
 
-export async function getGoldAudit(limit = 100): Promise<GoldAuditEntry[]> {
-  const rows = (await getSettingValue<GoldAuditEntry[]>(GOLD_AUDIT_KEY)) || [];
+export async function getGoldAudit(limit = 100, userId?: string): Promise<GoldAuditEntry[]> {
+  const rows = (await getSettingValue<GoldAuditEntry[]>(goldScopedKey(GOLD_AUDIT_KEY, userId))) || [];
   return rows.slice(0, Math.max(1, Math.min(limit, 500)));
 }
 
 /** Consecutive failed submissions since the last success (broker rejects, disabled algo trading). */
-export async function goldRejectStreak(): Promise<{ count: number; lastMs: number | null }> {
-  const rows = await getGoldAudit(200);
+export async function goldRejectStreak(userId?: string): Promise<{ count: number; lastMs: number | null }> {
+  const rows = await getGoldAudit(200, userId);
   let count = 0;
   let lastMs: number | null = null;
   for (const row of rows) {
@@ -324,12 +327,12 @@ interface GoldLock {
 }
 
 /** One order at a time per account: two tabs (or the runner plus the page) must not both fire. */
-export async function acquireGoldLock(owner: string, ttlMs = 25000): Promise<boolean> {
-  return acquireDistributedLock(GOLD_EXEC_LOCK_KEY, owner, ttlMs);
+export async function acquireGoldLock(owner: string, ttlMs = 25000, userId?: string): Promise<boolean> {
+  return acquireDistributedLock(goldScopedKey(GOLD_EXEC_LOCK_KEY, userId), owner, ttlMs);
 }
 
-export async function releaseGoldLock(owner: string): Promise<void> {
-  await releaseDistributedLock(GOLD_EXEC_LOCK_KEY, owner);
+export async function releaseGoldLock(owner: string, userId?: string): Promise<void> {
+  await releaseDistributedLock(goldScopedKey(GOLD_EXEC_LOCK_KEY, userId), owner);
 }
 
 export interface GoldOrderResult {
@@ -344,9 +347,9 @@ export interface GoldOrderResult {
   replayed?: boolean;
 }
 
-export async function getCachedGoldOrder(cid: string): Promise<GoldOrderResult | null> {
+export async function getCachedGoldOrder(cid: string, userId?: string): Promise<GoldOrderResult | null> {
   if (!cid) return null;
-  const cache = (await getSettingValue<Record<string, { ts: number; result: GoldOrderResult }>>(GOLD_ORDER_CACHE_KEY)) || {};
+  const cache = (await getSettingValue<Record<string, { ts: number; result: GoldOrderResult }>>(goldScopedKey(GOLD_ORDER_CACHE_KEY, userId))) || {};
   const hit = cache[cid];
   if (!hit) return null;
   if (Date.now() - hit.ts > 6 * 60 * 60 * 1000) return null;
@@ -354,10 +357,11 @@ export async function getCachedGoldOrder(cid: string): Promise<GoldOrderResult |
 }
 
 /** Remember a fill (and only a fill) so a retried submit returns it instead of opening again. */
-export async function rememberGoldOrder(cid: string, result: GoldOrderResult): Promise<void> {
+export async function rememberGoldOrder(cid: string, result: GoldOrderResult, userId?: string): Promise<void> {
   if (!cid || !result.success) return;
   try {
-    const cache = (await getSettingValue<Record<string, { ts: number; result: GoldOrderResult }>>(GOLD_ORDER_CACHE_KEY)) || {};
+    const key = goldScopedKey(GOLD_ORDER_CACHE_KEY, userId);
+    const cache = (await getSettingValue<Record<string, { ts: number; result: GoldOrderResult }>>(key)) || {};
     cache[cid] = { ts: Date.now(), result };
     const cutoff = Date.now() - 24 * 60 * 60 * 1000;
     const pruned = Object.fromEntries(
@@ -366,7 +370,7 @@ export async function rememberGoldOrder(cid: string, result: GoldOrderResult): P
         .sort((a, b) => b[1].ts - a[1].ts)
         .slice(0, 60)
     );
-    await setSettingValue(GOLD_ORDER_CACHE_KEY, pruned);
+    await setSettingValue(key, pruned);
   } catch {
     // Cache is a convenience; failing to write it must not fail the fill.
   }

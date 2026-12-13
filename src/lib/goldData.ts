@@ -1,9 +1,4 @@
-import {
-  fetchCTraderGoldCandles,
-  getActiveSelection,
-  getValidAccessToken,
-  GoldCandle,
-} from "./ctrader";
+import type { GoldCandle } from "./ctrader";
 
 export type SupportedTimeframe = "1m" | "3m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d";
 
@@ -40,7 +35,7 @@ async function fetchBinanceKlinesBatch(
 ): Promise<GoldCandle[]> {
   const maxBatch = source === "XAUUSDT" ? 1500 : 1000;
   const safeLimit = Math.min(maxBatch, Math.max(1, limit));
-  const cacheKey = `${source}:${timeframe}:${endTimeMs ? Math.floor(endTimeMs / 60000) : "latest"}:${safeLimit}`;
+  const cacheKey = `${source}:${timeframe}:${endTimeMs ?? "latest"}:${safeLimit}`;
   const cached = chunkCache.get(cacheKey);
   if (endTimeMs && cached && Date.now() - cached.cachedAt < 10 * 60 * 1000) {
     return cached.candles;
@@ -59,7 +54,10 @@ async function fetchBinanceKlinesBatch(
     source === "XAUUSDT"
       ? "https://fapi.binance.com/fapi/v1/klines"
       : "https://api.binance.com/api/v3/klines";
-  const res = await fetch(`${base}?${params.toString()}`, { cache: "no-store" });
+  const res = await fetch(`${base}?${params.toString()}`, {
+    cache: "no-store",
+    signal: AbortSignal.timeout(12_000),
+  });
   if (!res.ok) {
     throw new Error(`Binance ${source} HTTP ${res.status}`);
   }
@@ -77,13 +75,33 @@ async function fetchBinanceKlinesBatch(
       close: Number(k[4]),
       volume: Number(k[5]),
     }))
-    .filter((c) => c.time > 0 && Number.isFinite(c.open) && Number.isFinite(c.close));
+    .filter(
+      (c) =>
+        c.time > 0 &&
+        Number.isFinite(c.open) &&
+        c.open > 0 &&
+        Number.isFinite(c.high) &&
+        Number.isFinite(c.low) &&
+        c.high >= c.low &&
+        Number.isFinite(c.close) &&
+        c.close > 0 &&
+        Number.isFinite(c.volume) &&
+        c.volume >= 0
+    );
 
   if (endTimeMs && candles.length > 0) {
-    chunkCache.set(cacheKey, { candles, cachedAt: Date.now() });
+    const nowMs = Date.now();
+    chunkCache.set(cacheKey, { candles, cachedAt: nowMs });
     if (chunkCache.size > 400) {
-      const firstKey = chunkCache.keys().next().value;
-      if (firstKey) chunkCache.delete(firstKey);
+      for (const [k, v] of Array.from(chunkCache.entries())) {
+        if (nowMs - v.cachedAt > 10 * 60 * 1000) chunkCache.delete(k);
+        if (chunkCache.size <= 300) break;
+      }
+      while (chunkCache.size > 400) {
+        const firstKey = chunkCache.keys().next().value;
+        if (!firstKey) break;
+        chunkCache.delete(firstKey);
+      }
     }
   }
   return candles;
@@ -101,6 +119,7 @@ async function fetchYahooGoldDailyMax(): Promise<GoldCandle[]> {
   const res = await fetch(url, {
     headers: { "User-Agent": "Mozilla/5.0" },
     cache: "no-store",
+    signal: AbortSignal.timeout(12_000),
   });
   if (!res.ok) throw new Error(`Yahoo GC=F HTTP ${res.status}`);
   const json = await res.json();
@@ -131,7 +150,6 @@ export interface HistoricalCandlesResult {
   newestTimestamp: number | null;
   hasMoreHistory: boolean;
   source:
-    | "FP Markets cTrader (XAUUSD)"
     | "Binance Futures (XAUUSDT)"
     | "Binance Gold (XAUUSDT + PAXGUSDT 2020-Present)"
     | "Yahoo Finance GC=F (2000-Present)";
@@ -166,33 +184,6 @@ export async function fetchPaginatedGoldCandles(params: {
       }
     } catch {
       // Fall through to Binance
-    }
-  }
-
-  // Try cTrader first only if connected & short window requested
-  const accessToken = await getValidAccessToken();
-  const active = await getActiveSelection();
-  if (accessToken && active && !params.endTimeSec && targetCount <= 1000) {
-    try {
-      const ctCandles = await fetchCTraderGoldCandles(
-        active.ctidTraderAccountId,
-        active.isLive,
-        accessToken,
-        timeframe,
-        targetCount
-      );
-      if (ctCandles.length > 0) {
-        return {
-          candles: ctCandles,
-          totalLoaded: ctCandles.length,
-          oldestTimestamp: ctCandles[0].time,
-          newestTimestamp: ctCandles[ctCandles.length - 1].time,
-          hasMoreHistory: ctCandles.length >= targetCount,
-          source: "FP Markets cTrader (XAUUSD)",
-        };
-      }
-    } catch {
-      // Fall back to Binance XAUUSDT + PAXGUSDT
     }
   }
 

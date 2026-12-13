@@ -280,6 +280,7 @@ export function getWeekdayBiasConfidenceDelta(
 }
 
 let cachedReport: GoldDailySeasonalityReport | null = null;
+let cachedReportMaxBars = 10000;
 const CACHE_TTL_MS = 4 * 60 * 60 * 1000;
 
 async function fetchYahooDailyGold(maxBars = 10000): Promise<GoldCandle[]> {
@@ -289,6 +290,7 @@ async function fetchYahooDailyGold(maxBars = 10000): Promise<GoldCandle[]> {
       {
         headers: { "User-Agent": "Mozilla/5.0" },
         cache: "no-store",
+        signal: AbortSignal.timeout(10_000),
       }
     );
     if (!res.ok) return [];
@@ -332,7 +334,10 @@ async function fetchBinancePaxgDaily(maxBars = 10000): Promise<GoldCandle[]> {
     const qs = new URLSearchParams({ symbol: "PAXGUSDT", interval: "1d", limit: "1000" });
     if (endTime) qs.set("endTime", String(endTime));
     try {
-      const res = await fetch(`https://api.binance.com/api/v3/klines?${qs.toString()}`, { cache: "no-store" });
+      const res = await fetch(`https://api.binance.com/api/v3/klines?${qs.toString()}`, {
+        cache: "no-store",
+        signal: AbortSignal.timeout(10_000),
+      });
       if (!res.ok) break;
       const rows: any[] = await res.json();
       if (!Array.isArray(rows) || rows.length === 0) break;
@@ -361,7 +366,12 @@ export async function getGoldDailySeasonalityReport(
   forceRefresh = false,
   maxBars = 10000
 ): Promise<GoldDailySeasonalityReport> {
-  if (!forceRefresh && cachedReport && Date.now() - cachedReport.fetchedAt < CACHE_TTL_MS) {
+  if (
+    !forceRefresh &&
+    cachedReport &&
+    cachedReportMaxBars === maxBars &&
+    Date.now() - cachedReport.fetchedAt < CACHE_TTL_MS
+  ) {
     return cachedReport;
   }
 
@@ -376,9 +386,16 @@ export async function getGoldDailySeasonalityReport(
     }
   }
 
-  const report = analyzeDailyGoldSeasonality(candles, source);
+  const nowUtc = new Date();
+  const todayStartSec = Math.floor(
+    Date.UTC(nowUtc.getUTCFullYear(), nowUtc.getUTCMonth(), nowUtc.getUTCDate()) / 1000
+  );
+  const closedCandles = candles.filter((c) => c.time < todayStartSec);
+
+  const report = analyzeDailyGoldSeasonality(closedCandles, source);
   if (report.totalBars > 0) {
     cachedReport = report;
+    cachedReportMaxBars = maxBars;
   }
   return report;
 }

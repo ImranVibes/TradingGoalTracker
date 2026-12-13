@@ -1,19 +1,33 @@
 import { NextRequest, NextResponse } from "next/server";
-import { SESSION_COOKIE_NAME, verifySessionToken } from "./lib/auth-edge";
+import {
+  GOLD_SESSION_COOKIE_NAME,
+  SESSION_COOKIE_NAME,
+  verifyGoldSessionToken,
+  verifySessionToken,
+} from "./lib/auth-edge";
 
 const PUBLIC_PATHS = [
   "/login",
   "/register",
+  "/gold-login",
+  "/gold-register",
   "/api/auth/login",
   "/api/auth/logout",
   "/api/auth/register",
   "/api/auth/status",
+  "/api/gold-auth/login",
+  "/api/gold-auth/register",
+  "/api/gold-auth/logout",
+  "/api/gold-auth/sso",
+  "/api/gold-auth/me",
   "/api/health",
 ];
 
 const BINARY_HOST = (process.env.BINARY_APP_HOST || "binary.vibetools.digital").toLowerCase();
+const GOLD_HOST = (process.env.GOLD_APP_HOST || "gold.vibetools.digital").toLowerCase();
 const MAIN_HOST = (process.env.MAIN_APP_HOST || "trading.vibetools.digital").toLowerCase();
 const BINARY_ORIGIN = process.env.BINARY_APP_ORIGIN || `https://${BINARY_HOST}`;
+const GOLD_ORIGIN = process.env.GOLD_APP_ORIGIN || `https://${GOLD_HOST}`;
 const MAIN_ORIGIN = process.env.MAIN_APP_ORIGIN || `https://${MAIN_HOST}`;
 
 function isStaticPath(pathname: string): boolean {
@@ -59,6 +73,31 @@ function isBinarySurface(pathname: string): boolean {
   return isPublicPath(pathname);
 }
 
+/** Paths the gold subdomain is allowed to serve. Never exposes the private journal or binary desk. */
+function isGoldSurface(pathname: string): boolean {
+  if (isStaticPath(pathname)) return true;
+  if (
+    pathname === "/" ||
+    pathname === "/gold-trading" ||
+    pathname.startsWith("/gold-trading/") ||
+    pathname === "/gold-login" ||
+    pathname === "/gold-register" ||
+    pathname === "/gold-profile" ||
+    pathname === "/gold-admin" ||
+    pathname === "/login" ||
+    pathname === "/register" ||
+    pathname === "/profile" ||
+    pathname === "/admin"
+  ) {
+    return true;
+  }
+  if (pathname.startsWith("/api/gold-portal/")) return true;
+  if (pathname.startsWith("/api/gold-auth/") && pathname !== "/api/gold-auth/sso-handoff") return true;
+  if (pathname.startsWith("/api/gold-admin/")) return true;
+  if (pathname === "/api/health") return true;
+  return false;
+}
+
 export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
   const hostname = (req.headers.get("host") || "").split(":")[0].toLowerCase();
@@ -68,6 +107,42 @@ export async function middleware(req: NextRequest) {
   }
 
   const onBinaryHost = hostname === BINARY_HOST || hostname.startsWith("binary.");
+  const onGoldHost = hostname === GOLD_HOST || hostname.startsWith("gold.");
+
+  // Keep Gold subdomain strictly isolated from Trading Journal and Binary Trading
+  if (onGoldHost) {
+    if (!isGoldSurface(pathname)) {
+      if (pathname.startsWith("/api/")) {
+        return applySecurityHeaders(
+          NextResponse.json({ success: false, error: "Not available on Gold Trading host" }, { status: 403 })
+        );
+      }
+      const dest = req.nextUrl.clone();
+      dest.pathname = "/gold-trading";
+      dest.search = "";
+      return applySecurityHeaders(NextResponse.redirect(dest));
+    }
+    if (pathname === "/login") {
+      const dest = req.nextUrl.clone();
+      dest.pathname = "/gold-login";
+      return applySecurityHeaders(NextResponse.redirect(dest));
+    }
+    if (pathname === "/register") {
+      const dest = req.nextUrl.clone();
+      dest.pathname = "/gold-register";
+      return applySecurityHeaders(NextResponse.redirect(dest));
+    }
+    if (pathname === "/profile") {
+      const dest = req.nextUrl.clone();
+      dest.pathname = "/gold-profile";
+      return applySecurityHeaders(NextResponse.redirect(dest));
+    }
+    if (pathname === "/admin") {
+      const dest = req.nextUrl.clone();
+      dest.pathname = "/gold-admin";
+      return applySecurityHeaders(NextResponse.redirect(dest));
+    }
+  }
 
   // The platform is split: keep journal pages off the binary domain.
   if (onBinaryHost && !isBinarySurface(pathname)) {
@@ -80,9 +155,77 @@ export async function middleware(req: NextRequest) {
     return applySecurityHeaders(NextResponse.redirect(new URL("/", BINARY_ORIGIN)));
   }
 
-  const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
-  const { valid, payload } = await verifySessionToken(token);
-  const isAdmin = !payload?.role || payload.role === "ADMIN";
+  // ...and redirect bare /gold-trading on main production host to gold.vibetools.digital
+  if (!onGoldHost && hostname === MAIN_HOST && pathname.startsWith("/gold-trading")) {
+    return applySecurityHeaders(NextResponse.redirect(new URL("/gold-trading", GOLD_ORIGIN)));
+  }
+
+  const journalToken = req.cookies.get(SESSION_COOKIE_NAME)?.value;
+  const goldToken = req.cookies.get(GOLD_SESSION_COOKIE_NAME)?.value;
+  const [journalCheck, goldCheck] = await Promise.all([
+    verifySessionToken(journalToken),
+    verifyGoldSessionToken(goldToken),
+  ]);
+
+  const journalValid = journalCheck.valid;
+  const journalIsAdmin = journalValid && (!journalCheck.payload?.role || journalCheck.payload.role === "ADMIN");
+  const goldValid = goldCheck.valid;
+  const goldIsAdmin = goldValid && goldCheck.payload?.role === "ADMIN";
+  const hasGoldAccess = goldValid || journalIsAdmin;
+  const isGoldAdmin = goldIsAdmin || journalIsAdmin;
+  const valid = journalValid;
+  const isAdmin = journalIsAdmin;
+
+  if ((pathname === "/gold-login" || pathname === "/gold-register") && hasGoldAccess) {
+    const url = req.nextUrl.clone();
+    url.pathname = "/gold-trading";
+    url.search = "";
+    return applySecurityHeaders(NextResponse.redirect(url));
+  }
+
+  if (onGoldHost && pathname === "/") {
+    const url = req.nextUrl.clone();
+    url.pathname = hasGoldAccess ? "/gold-trading" : "/gold-login";
+    url.search = "";
+    return applySecurityHeaders(hasGoldAccess ? NextResponse.rewrite(url) : NextResponse.redirect(url));
+  }
+
+  // Gold routes use Gold auth (or Journal Admin)
+  if (
+    pathname === "/gold-trading" ||
+    pathname.startsWith("/gold-trading/") ||
+    pathname === "/gold-profile" ||
+    pathname === "/gold-admin" ||
+    pathname.startsWith("/api/gold-portal/") ||
+    pathname.startsWith("/api/gold-admin/")
+  ) {
+    if (isPublicPath(pathname)) {
+      return applySecurityHeaders(NextResponse.next());
+    }
+    if (!hasGoldAccess) {
+      if (pathname.startsWith("/api/")) {
+        return applySecurityHeaders(
+          NextResponse.json({ success: false, error: "Authentication required" }, { status: 401 })
+        );
+      }
+      const loginUrl = req.nextUrl.clone();
+      loginUrl.pathname = "/gold-login";
+      loginUrl.search = "";
+      return applySecurityHeaders(NextResponse.redirect(loginUrl));
+    }
+    if ((pathname === "/gold-admin" || pathname.startsWith("/api/gold-admin/")) && !isGoldAdmin) {
+      if (pathname.startsWith("/api/")) {
+        return applySecurityHeaders(
+          NextResponse.json({ success: false, error: "Administrator access required" }, { status: 403 })
+        );
+      }
+      const url = req.nextUrl.clone();
+      url.pathname = "/gold-trading";
+      url.search = "";
+      return applySecurityHeaders(NextResponse.redirect(url));
+    }
+    return applySecurityHeaders(NextResponse.next());
+  }
 
   if (pathname === "/login" && valid) {
     const url = req.nextUrl.clone();

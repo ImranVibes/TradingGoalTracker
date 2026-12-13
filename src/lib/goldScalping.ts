@@ -205,7 +205,7 @@ export function evaluateScalpingStrategies(params: {
 }): ScalpCandidate[] {
   const { candles, m5Candles, atr, adx, vwap, session, scalpSettings, equityUsd, spreadUsd } = params;
   const now = params.now || new Date();
-  if (candles.length < 55 || atr <= 0) return [];
+  if (candles.length < 55 || atr < 0.35) return [];
   if (isDailyRolloverWindow(now)) return [];
   if (spreadUsd !== null && spreadUsd > scalpSettings.maxSpreadUsd) return [];
 
@@ -574,7 +574,47 @@ export function evaluateScalpingStrategies(params: {
     scalpSettings.enabledStrategies && scalpSettings.enabledStrategies.length > 0
       ? new Set(scalpSettings.enabledStrategies)
       : null;
-  const filtered = enabledSet ? out.filter((c) => enabledSet.has(c.strategyId)) : out;
+  let filtered = enabledSet ? out.filter((c) => enabledSet.has(c.strategyId)) : out;
+
+  // 5m Macro-Micro Trend Confirmation for directional trend/breakout scalps
+  if (m5Candles && m5Candles.length >= 50) {
+    const m5Closes = m5Candles.map((c) => c.close);
+    const m5Ema20 = calcEma(m5Closes, 20);
+    const m5Ema50 = calcEma(m5Closes, 50);
+    const m5Fast = m5Ema20[m5Ema20.length - 1];
+    const m5Slow = m5Ema50[m5Ema50.length - 1];
+    const m5Bull = m5Fast > m5Slow + 0.15;
+    const m5Bear = m5Fast < m5Slow - 0.15;
+    const trendScalps = new Set<GoldStrategyId>([
+      "SCALP_COMPRESSION_BREAKOUT",
+      "SCALP_MTF_EMA_PULLBACK",
+      "SCALP_SESSION_ORB",
+      "SCALP_STOCH_PULLBACK",
+      "SCALP_ENGULF_FLOW",
+    ]);
+    filtered = filtered
+      .map((c) => {
+        if (!trendScalps.has(c.strategyId)) return c;
+        const opposes5m = (c.side === "BUY" && m5Bear) || (c.side === "SELL" && m5Bull);
+        const aligns5m = (c.side === "BUY" && m5Bull) || (c.side === "SELL" && m5Bear);
+        if (opposes5m) {
+          return {
+            ...c,
+            confidence: c.confidence - 12,
+            reason: `${c.reason} (counter-5m penalty)`,
+          };
+        }
+        if (aligns5m) {
+          return {
+            ...c,
+            confidence: Math.min(96, c.confidence + 3),
+            reason: `${c.reason} + 5m EMA aligned`,
+          };
+        }
+        return c;
+      })
+      .filter((c) => c.confidence >= 72);
+  }
 
   // Multi-confirmation confluence boost: when 2+ scalp strategies agree on the same side, boost confidence
   const buyCount = filtered.filter((c) => c.side === "BUY").length;

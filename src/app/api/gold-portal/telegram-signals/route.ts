@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdmin } from "@/lib/session";
+import { requireGoldAdmin } from "@/lib/goldSession";
 import {
   computeSignalPnlStats,
   formatTelegramPerformanceReport,
@@ -44,7 +44,7 @@ function buildPeriodRange(period: string, fromDate?: string, toDate?: string) {
 
 export async function GET(req: NextRequest) {
   try {
-    const auth = await requireAdmin(req);
+    const auth = await requireGoldAdmin(req);
     if (!auth.ok) return auth.response;
     const { searchParams } = new URL(req.url);
     const period = searchParams.get("period") || "daily";
@@ -103,7 +103,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const auth = await requireAdmin(req);
+    const auth = await requireGoldAdmin(req);
     if (!auth.ok) return auth.response;
     const body = await req.json();
     const action = String(body?.action || "");

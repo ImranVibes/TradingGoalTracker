@@ -43,6 +43,7 @@ export function detectOppositeFlowEarlyExit(params: {
       ? volSlice.reduce((s, c) => s + Math.max(0, c.volume || 0), 0) / volSlice.length
       : 0;
   const volRatio = avgVol > 0 ? (cLast.volume || 0) / avgVol : 1;
+  const hasVolume = avgVol > 0;
   const range = Math.max(0.05, cLast.high - cLast.low);
   const buyPressure = (cLast.close - cLast.low) / range;
   const sellPressure = (cLast.high - cLast.close) / range;
@@ -50,7 +51,8 @@ export function detectOppositeFlowEarlyExit(params: {
   if (side === "BUY") {
     const recentLow3 = Math.min(...prev3.map((c) => c.low));
     const brokeStruct = cLast.close < recentLow3;
-    if (brokeStruct && volRatio >= 1.5 && sellPressure >= 0.7) {
+    const confirmed = hasVolume ? volRatio >= 1.5 && sellPressure >= 0.7 : sellPressure >= 0.78;
+    if (brokeStruct && confirmed) {
       return {
         shouldExit: true,
         reason: `Opposite-Flow Early Exit: Bearish break below $${recentLow3.toFixed(2)} (${volRatio.toFixed(1)}x vol, ${(sellPressure * 100).toFixed(0)}% sell pressure) at ${unrealizedR.toFixed(2)}R`,
@@ -59,7 +61,8 @@ export function detectOppositeFlowEarlyExit(params: {
   } else {
     const recentHigh3 = Math.max(...prev3.map((c) => c.high));
     const brokeStruct = cLast.close > recentHigh3;
-    if (brokeStruct && volRatio >= 1.5 && buyPressure >= 0.7) {
+    const confirmed = hasVolume ? volRatio >= 1.5 && buyPressure >= 0.7 : buyPressure >= 0.78;
+    if (brokeStruct && confirmed) {
       return {
         shouldExit: true,
         reason: `Opposite-Flow Early Exit: Bullish break above $${recentHigh3.toFixed(2)} (${volRatio.toFixed(1)}x vol, ${(buyPressure * 100).toFixed(0)}% buy pressure) at ${unrealizedR.toFixed(2)}R`,
@@ -87,7 +90,7 @@ export function computeRollingStrategyThrottle(params: {
     const s = String(t.strategy || "").toLowerCase();
     return s === params.strategyLabel.toLowerCase() || s === params.strategyId.toLowerCase();
   });
-  const recent = matching.slice(-windowSize);
+  const recent = matching.slice(0, windowSize);
   const sampleCount = recent.length;
   if (sampleCount < 5) {
     return {
@@ -166,6 +169,9 @@ export function detectWickedOutReentry(params: {
 
   const cLast = candles[candles.length - 2]; // latest confirmed closed bar
   const cPrev = candles[candles.length - 3]; // prior bar that wicked SL
+  if (!cLast || !cPrev || (cLast.time > 1_000_000_000 && cLast.time * 1000 < stopped.stoppedAtMs - 60_000)) {
+    return { shouldReenter: false };
+  }
   const range = Math.max(0.05, cLast.high - cLast.low);
   const buyPressure = (cLast.close - cLast.low) / range;
   const sellPressure = (cLast.high - cLast.close) / range;

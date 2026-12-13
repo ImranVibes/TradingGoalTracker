@@ -1,5 +1,6 @@
 import type { KeyObject } from "node:crypto";
 import { getSettingValue, setSettingValue } from "./db";
+import { goldScopedKey, isGoldAdminId } from "./goldTenant";
 import { decryptSecret, encryptSecret } from "./goldBinance";
 import type { GoldCandle } from "./ctrader";
 import type { Mt5GoldPosition, Mt5GoldSnapshot } from "./goldMt5";
@@ -57,9 +58,11 @@ const TIMEFRAME_MAP: Record<string, string> = {
   D1: "D1",
 };
 
-export async function getGoldExnessConfig(): Promise<StoredGoldExnessConfig | null> {
-  const raw = await getSettingValue(EXNESS_CONFIG_KEY);
+export async function getGoldExnessConfig(userId?: string): Promise<StoredGoldExnessConfig | null> {
+  const key = goldScopedKey(EXNESS_CONFIG_KEY, userId);
+  const raw = await getSettingValue(key);
   if (!raw) {
+    if (!isGoldAdminId(userId)) return null;
     const envKey = (process.env.EXN_API_KEY || "").trim();
     const envSecret = (process.env.EXN_PRIVATE_KEY || "").trim();
     const envAccount = (process.env.EXN_ACCOUNT_ID || "").trim();
@@ -80,7 +83,7 @@ export async function getGoldExnessConfig(): Promise<StoredGoldExnessConfig | nu
         symbol: (process.env.EXN_SYMBOL || "XAUUSD").trim(),
         maxMarginUsagePct: Number(process.env.EXN_MAX_MARGIN_PCT || 35),
       };
-      await setSettingValue(EXNESS_CONFIG_KEY, JSON.stringify(seeded));
+      await setSettingValue(key, JSON.stringify(seeded));
       return seeded;
     } catch {
       return null;
@@ -93,12 +96,13 @@ export async function getGoldExnessConfig(): Promise<StoredGoldExnessConfig | nu
   }
 }
 
-export async function saveGoldExnessConfig(cfg: StoredGoldExnessConfig | null): Promise<void> {
+export async function saveGoldExnessConfig(cfg: StoredGoldExnessConfig | null, userId?: string): Promise<void> {
+  const key = goldScopedKey(EXNESS_CONFIG_KEY, userId);
   if (!cfg) {
-    await setSettingValue(EXNESS_CONFIG_KEY, "");
+    await setSettingValue(key, "");
     return;
   }
-  await setSettingValue(EXNESS_CONFIG_KEY, JSON.stringify(cfg));
+  await setSettingValue(key, JSON.stringify(cfg));
 }
 
 let serverClockOffsetMs = 0;
@@ -281,7 +285,7 @@ async function exnessAccountFetch<T = any>(
   const privateKey = loadExnessSigningKey(secret);
   let accessPoint = await discoverExnessAccessPoint(cfg, secret, false);
 
-  const maxAttempts = method === "GET" ? 3 : 1;
+  const maxAttempts = method === "GET" ? 3 : method === "PATCH" || method === "DELETE" ? 2 : 1;
   let lastErr: any;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
@@ -298,9 +302,14 @@ async function exnessAccountFetch<T = any>(
     } catch (err: any) {
       lastErr = err;
       const status = err?.status;
+      const isNetworkOrTimeout = status === undefined;
       const retryable =
-        method === "GET" &&
-        (status === 401 || status === 429 || status === 502 || status === 503 || status === 504);
+        status === 401 ||
+        status === 429 ||
+        status === 502 ||
+        status === 503 ||
+        status === 504 ||
+        (method === "GET" && isNetworkOrTimeout);
       if (!retryable || attempt >= maxAttempts) {
         throw err;
       }
@@ -310,7 +319,7 @@ async function exnessAccountFetch<T = any>(
         await new Promise((r) => setTimeout(r, 350 * attempt));
         accessPoint = await discoverExnessAccessPoint(cfg, secret, true);
       } else {
-        // 502/503/504 are transient upstream errors: back off WITHOUT re-hitting /access-point
+        // 502/503/504 or transient GET network/timeout: back off WITHOUT re-hitting /access-point
         await new Promise((r) => setTimeout(r, 1000 * attempt));
       }
     }
@@ -526,6 +535,11 @@ async function getExnessGoldLatestQuote(
   const list = data?.candles || [];
   if (list.length === 0) return null;
   const last = list[list.length - 1];
+  const lastTimeMs = Date.parse(last.time || "");
+  if (!Number.isFinite(lastTimeMs) || Date.now() - lastTimeMs > 15 * 60 * 1000) {
+    // Reject stale Friday/closed-market candles so they are never treated as live quotes on Monday open
+    return null;
+  }
   const bid = Number(last.bid?.close ?? last.close ?? 0);
   const ask = Number(last.ask?.close ?? bid);
   if (!Number.isFinite(bid) || bid <= 0) return null;
@@ -759,15 +773,19 @@ export async function amendExnessGoldSLTP(
     const patchBody: Record<string, any> = {};
     if (stopLoss && Number.isFinite(stopLoss)) patchBody.stop_loss_price = stopLoss.toFixed(2);
     if (takeProfit && Number.isFinite(takeProfit)) patchBody.take_profit_price = takeProfit.toFixed(2);
-    const { data: ack } = await exnessAccountFetch<{ operation_id?: string }>(
-      cfg,
-      "PATCH",
-      `/v1/trading/accounts/${cfg.accountId}/orders/${existingSltp.order_id}`,
-      patchBody,
-      `amend-${positionId}-${Date.now()}`
-    );
-    if (ack?.operation_id) await waitForExnessOperation(cfg, ack.operation_id);
-    return { success: true, orderId: existingSltp.order_id };
+    try {
+      const { data: ack } = await exnessAccountFetch<{ operation_id?: string }>(
+        cfg,
+        "PATCH",
+        `/v1/trading/accounts/${cfg.accountId}/orders/${existingSltp.order_id}`,
+        patchBody,
+        `amend-${positionId}-${Date.now()}`
+      );
+      if (ack?.operation_id) await waitForExnessOperation(cfg, ack.operation_id);
+      return { success: true, orderId: existingSltp.order_id };
+    } catch {
+      // Order may have transitioned state mid-flight; fall through to POST /orders
+    }
   }
 
   const newBody: Record<string, any> = {

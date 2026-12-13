@@ -1,18 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdmin } from "@/lib/session";
+import { requireGoldUser } from "@/lib/goldSession";
 import {
   fetchPaginatedGoldCandles,
   SUPPORTED_TIMEFRAMES,
   SupportedTimeframe,
 } from "@/lib/goldData";
-import { fetchGoldFeed } from "@/lib/goldFeed";
+import { fetchSharedGoldFeed } from "@/lib/goldFeed";
 import { getExnessGoldCandlesFresh, getGoldExnessConfig } from "@/lib/goldExness";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
   try {
-    const auth = await requireAdmin(req);
+    const auth = await requireGoldUser(req);
     if (!auth.ok) return auth.response;
     const tfParam = (req.nextUrl.searchParams.get("timeframe") || "5m") as SupportedTimeframe;
     const timeframe = SUPPORTED_TIMEFRAMES.includes(tfParam) ? tfParam : "5m";
@@ -37,7 +37,7 @@ export async function GET(req: NextRequest) {
     // so it always wins on initial load regardless of requested limit. Deep history still comes
     // from fetchPaginatedGoldCandles when scrolling back (endTimeSec) or when no broker feed is active.
     if (!resolvedEndTimeSec) {
-      const feed = await fetchGoldFeed(timeframe, Math.min(targetCount, 1000));
+      const feed = await fetchSharedGoldFeed(timeframe, Math.min(targetCount, 1000));
       const isBrokerFeed = feed.source === "EXNESS_API" || feed.source === "MT5_BROKER";
       if (feed.candles.length > 0 && (targetCount <= 1500 || isBrokerFeed)) {
         return NextResponse.json({
@@ -64,7 +64,7 @@ export async function GET(req: NextRequest) {
     // so we never stitch Binance XAUUSDT candles onto an Exness XAUUSD chart.
     if (resolvedEndTimeSec) {
       try {
-        const exnessCfg = await getGoldExnessConfig();
+        const exnessCfg = await getGoldExnessConfig(auth.user.id);
         if (exnessCfg?.enabled && exnessCfg.apiKey) {
           const { candles } = await getExnessGoldCandlesFresh(
             exnessCfg,
@@ -73,22 +73,31 @@ export async function GET(req: NextRequest) {
             resolvedEndTimeSec
           );
           const older = candles.filter((c) => c.time < resolvedEndTimeSec!);
-          if (older.length > 0) {
-            return NextResponse.json({
-              success: true,
-              timeframe,
-              candles: older,
-              totalLoaded: older.length,
-              oldestTimestamp: older[0]?.time ?? null,
-              newestTimestamp: older[older.length - 1]?.time ?? null,
-              hasMoreHistory: older.length >= 200,
-              source: `Exness API (${exnessCfg.symbol || "XAUUSD"})`,
-              feedSource: "EXNESS_API",
-            });
-          }
+          return NextResponse.json({
+            success: true,
+            timeframe,
+            candles: older,
+            totalLoaded: older.length,
+            oldestTimestamp: older[0]?.time ?? null,
+            newestTimestamp: older[older.length - 1]?.time ?? null,
+            hasMoreHistory: older.length >= 200,
+            source: `Exness API (${exnessCfg.symbol || "XAUUSD"})`,
+            feedSource: "EXNESS_API",
+          });
         }
       } catch {
-        // Fall through to deep historical archive if Exness cannot serve older range
+        // Exness active but could not serve older range; never stitch Binance onto Exness XAUUSD
+        return NextResponse.json({
+          success: true,
+          timeframe,
+          candles: [],
+          totalLoaded: 0,
+          oldestTimestamp: null,
+          newestTimestamp: null,
+          hasMoreHistory: false,
+          source: "Exness API (XAUUSD)",
+          feedSource: "EXNESS_API",
+        });
       }
     }
 
@@ -102,7 +111,7 @@ export async function GET(req: NextRequest) {
       success: true,
       timeframe,
       ...result,
-      feedSource: result.source.includes("cTrader") ? "CTRADER" : "BINANCE_XAUUSDT",
+      feedSource: result.source.includes("Yahoo") ? "YAHOO_GOLD" : "BINANCE_XAUUSDT",
     });
   } catch (err: any) {
     return NextResponse.json(

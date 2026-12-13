@@ -1,4 +1,5 @@
-import { getSettingValue, setSettingValue } from "./db";
+import { getSettingValue, updateSettingValue } from "./db";
+import { goldScopedKey } from "./goldTenant";
 
 const REPORTS_KEY = "gold_portal_backtest_reports";
 const MAX_SAVED_REPORTS = 15;
@@ -19,8 +20,8 @@ export interface SavedBacktestReport {
   autoScan?: any;
 }
 
-export async function listBacktestReports(): Promise<SavedBacktestReport[]> {
-  const raw = await getSettingValue(REPORTS_KEY);
+export async function listBacktestReports(userId?: string): Promise<SavedBacktestReport[]> {
+  const raw = await getSettingValue(goldScopedKey(REPORTS_KEY, userId));
   if (!raw) return [];
   try {
     const parsed = JSON.parse(raw);
@@ -31,23 +32,40 @@ export async function listBacktestReports(): Promise<SavedBacktestReport[]> {
 }
 
 export async function saveBacktestReport(
-  report: Omit<SavedBacktestReport, "id" | "createdAt">
+  report: Omit<SavedBacktestReport, "id" | "createdAt">,
+  userId?: string
 ): Promise<{ reports: SavedBacktestReport[]; saved: SavedBacktestReport }> {
-  const list = await listBacktestReports();
   const now = Date.now();
   const saved: SavedBacktestReport = {
     ...report,
     id: `btrep_${now}_${Math.random().toString(36).slice(2, 7)}`,
     createdAt: now,
   };
-  const next = [saved, ...list].slice(0, MAX_SAVED_REPORTS);
-  await setSettingValue(REPORTS_KEY, JSON.stringify(next));
-  return { reports: next, saved };
+  let reports: SavedBacktestReport[] = [];
+  await updateSettingValue(goldScopedKey(REPORTS_KEY, userId), (raw) => {
+    let list: SavedBacktestReport[] = [];
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) throw new Error("Corrupt backtest reports store");
+      list = parsed;
+    }
+    reports = [saved, ...list].slice(0, MAX_SAVED_REPORTS);
+    return JSON.stringify(reports);
+  });
+  return { reports, saved };
 }
 
-export async function deleteBacktestReport(id: string): Promise<SavedBacktestReport[]> {
-  const list = await listBacktestReports();
-  const next = list.filter((r) => r.id !== id);
-  await setSettingValue(REPORTS_KEY, JSON.stringify(next));
-  return next;
+export async function deleteBacktestReport(id: string, userId?: string): Promise<SavedBacktestReport[]> {
+  let reports: SavedBacktestReport[] = [];
+  await updateSettingValue(goldScopedKey(REPORTS_KEY, userId), (raw) => {
+    let list: SavedBacktestReport[] = [];
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) throw new Error("Corrupt backtest reports store");
+      list = parsed;
+    }
+    reports = list.filter((r) => r.id !== id);
+    return JSON.stringify(reports);
+  });
+  return reports;
 }
