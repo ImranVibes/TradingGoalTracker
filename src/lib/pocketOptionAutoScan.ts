@@ -7,7 +7,7 @@ import {
   getPocketOptionPayouts,
   type PoPayoutItem,
 } from "./binaryPocketOption";
-import { runBinaryBacktest } from "./binaryBacktester";
+import { runBinaryBacktestAsync } from "./binaryBacktester";
 import {
   ALL_BINARY_STRATEGIES,
   gradeStrategy,
@@ -415,24 +415,45 @@ export async function runPocketOptionAutoScan(
         candlesDownloaded: tfCandles.length,
       });
 
-      const bt = runBinaryBacktest({
-        candles: tfCandles,
-        symbol: item.symbol,
-        timeframe: tf,
-        expiryCandles: 1,
-        payoutPct: effectivePayout,
-        startingBalance: 1000,
-        stakeMode: "FIXED",
-        fixedStakeUsd: params.stakeUsd,
-        riskPct: 2,
-        martingaleEnabled: false,
-        martingaleMultiplier: 2.1,
-        martingaleMaxSteps: 3,
-        maxSingleStakeUsd: 25,
-        executionMode: "OR_MODE",
-        minConfidence: params.minConfidence,
-        enabledStrategies: allStratIds,
-      });
+      const bt = await runBinaryBacktestAsync(
+        {
+          candles: tfCandles,
+          symbol: item.symbol,
+          timeframe: tf,
+          expiryCandles: 1,
+          payoutPct: effectivePayout,
+          startingBalance: 1000,
+          stakeMode: "FIXED",
+          fixedStakeUsd: params.stakeUsd,
+          riskPct: 2,
+          martingaleEnabled: false,
+          martingaleMultiplier: 2.1,
+          martingaleMaxSteps: 3,
+          maxSingleStakeUsd: 25,
+          executionMode: "OR_MODE",
+          minConfidence: params.minConfidence,
+          enabledStrategies: allStratIds,
+        },
+        ({ processed, total }) => {
+          if (total > 20000 && processed < total) {
+            const barPct = Math.round((processed / total) * 100);
+            onProgress?.({
+              phase: "BACKTESTING",
+              percent: pct,
+              message: `Scanning ${allStratIds.length} strategies on ${tf} ${item.symbol}: ${barPct}% (${processed.toLocaleString()}/${total.toLocaleString()} bars)...`,
+              currentPair: item.symbol,
+              pairIndex: pairIdx + 1,
+              totalPairs,
+              currentTimeframe: tf,
+              tfIndex: tfIdx + 1,
+              totalTfs,
+              chartsDone,
+              totalCharts,
+              candlesDownloaded: total,
+            });
+          }
+        }
+      );
 
       for (const st of bt.strategyStats) {
         if (st.trades === 0) continue;

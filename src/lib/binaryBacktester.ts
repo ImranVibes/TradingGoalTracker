@@ -231,7 +231,7 @@ export function rankBinaryTimeframes(
     });
 }
 
-export function runBinaryBacktest(params: BinaryBacktestParams): BinaryBacktestResult {
+function createBacktestRunner(params: BinaryBacktestParams) {
   const {
     candles,
     symbol,
@@ -296,12 +296,15 @@ export function runBinaryBacktest(params: BinaryBacktestParams): BinaryBacktestR
     });
   }
 
+  let i = candles.length >= 40 ? 35 : candles.length;
   if (candles.length >= 40) {
     equityCurve.push({ time: candles[35].time, balance });
+  }
 
-    // Step through historical candles non-overlapping by expiry
-    let i = 35;
-    while (i + safeExpiry < candles.length) {
+  const stepChunk = (maxIterations: number): { done: boolean; processed: number; total: number } => {
+    let steps = 0;
+    while (i + safeExpiry < candles.length && steps < maxIterations) {
+      steps += 1;
       const windowSlice = candles.slice(Math.max(0, i - 80), i + 1);
       const sig = analyzeBinarySignal(windowSlice, {
         enabledStrategies,
@@ -419,47 +422,77 @@ export function runBinaryBacktest(params: BinaryBacktestParams): BinaryBacktestR
       equityCurve.push({ time: candles[i + safeExpiry].time, balance });
       i += safeExpiry; // Move past settled contract
     }
-  }
-
-  const decided = wins + losses;
-  const winRatePct = decided > 0 ? Number(((wins / decided) * 100).toFixed(1)) : 0;
-  const netPnlUsd = Number((balance - startingBalance).toFixed(2));
-  const returnPct = startingBalance > 0 ? Number(((netPnlUsd / startingBalance) * 100).toFixed(2)) : 0;
-  const profitFactor = grossLoss > 0 ? Number((grossProfit / grossLoss).toFixed(2)) : grossProfit > 0 ? 99 : 0;
-
-  const strategyStats: BacktestStrategyStat[] = ALL_BINARY_STRATEGIES.map((meta) => {
-    const s = stratMap.get(meta.id)!;
-    const dec = s.wins + s.losses;
     return {
-      strategyId: meta.id,
-      name: meta.name,
-      trades: s.trades,
-      wins: s.wins,
-      losses: s.losses,
-      winRatePct: dec > 0 ? Number(((s.wins / dec) * 100).toFixed(1)) : 0,
-      netPnlUsd: s.netPnl,
-      profitFactor: s.grossLoss > 0 ? Number((s.grossWin / s.grossLoss).toFixed(2)) : s.grossWin > 0 ? 99 : 0,
-      longestLossStreak: s.maxStreak,
+      done: i + safeExpiry >= candles.length,
+      processed: Math.min(i, candles.length),
+      total: candles.length,
     };
-  });
-
-  return {
-    symbol,
-    timeframe,
-    candleCount: candles.length,
-    startingBalance,
-    endingBalance: balance,
-    netPnlUsd,
-    returnPct,
-    totalTrades: allTrades.length,
-    wins,
-    losses,
-    winRatePct,
-    maxDrawdownPct: Number(maxDrawdownPct.toFixed(2)),
-    longestLossStreak,
-    profitFactor,
-    equityCurve: equityCurve.slice(-300),
-    strategyStats,
-    recentTrades: allTrades.slice(-50).reverse(),
   };
+
+  const finalize = (): BinaryBacktestResult => {
+    const decided = wins + losses;
+    const winRatePct = decided > 0 ? Number(((wins / decided) * 100).toFixed(1)) : 0;
+    const netPnlUsd = Number((balance - startingBalance).toFixed(2));
+    const returnPct = startingBalance > 0 ? Number(((netPnlUsd / startingBalance) * 100).toFixed(2)) : 0;
+    const profitFactor = grossLoss > 0 ? Number((grossProfit / grossLoss).toFixed(2)) : grossProfit > 0 ? 99 : 0;
+
+    const strategyStats: BacktestStrategyStat[] = ALL_BINARY_STRATEGIES.map((meta) => {
+      const s = stratMap.get(meta.id)!;
+      const dec = s.wins + s.losses;
+      return {
+        strategyId: meta.id,
+        name: meta.name,
+        trades: s.trades,
+        wins: s.wins,
+        losses: s.losses,
+        winRatePct: dec > 0 ? Number(((s.wins / dec) * 100).toFixed(1)) : 0,
+        netPnlUsd: s.netPnl,
+        profitFactor: s.grossLoss > 0 ? Number((s.grossWin / s.grossLoss).toFixed(2)) : s.grossWin > 0 ? 99 : 0,
+        longestLossStreak: s.maxStreak,
+      };
+    });
+
+    return {
+      symbol,
+      timeframe,
+      candleCount: candles.length,
+      startingBalance,
+      endingBalance: balance,
+      netPnlUsd,
+      returnPct,
+      totalTrades: allTrades.length,
+      wins,
+      losses,
+      winRatePct,
+      maxDrawdownPct: Number(maxDrawdownPct.toFixed(2)),
+      longestLossStreak,
+      profitFactor,
+      equityCurve: equityCurve.slice(-300),
+      strategyStats,
+      recentTrades: allTrades.slice(-50).reverse(),
+    };
+  };
+
+  return { stepChunk, finalize };
+}
+
+export function runBinaryBacktest(params: BinaryBacktestParams): BinaryBacktestResult {
+  const runner = createBacktestRunner(params);
+  runner.stepChunk(Infinity);
+  return runner.finalize();
+}
+
+export async function runBinaryBacktestAsync(
+  params: BinaryBacktestParams,
+  onChunk?: (info: { processed: number; total: number }) => void,
+  chunkSize = 15000
+): Promise<BinaryBacktestResult> {
+  const runner = createBacktestRunner(params);
+  while (true) {
+    const status = runner.stepChunk(chunkSize);
+    onChunk?.({ processed: status.processed, total: status.total });
+    if (status.done) break;
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  return runner.finalize();
 }
