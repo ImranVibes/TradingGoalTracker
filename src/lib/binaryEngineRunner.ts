@@ -829,6 +829,7 @@ export async function executeBinaryTradeNow(params: {
   symbol: string;
   timeframe?: BinaryTimeframe;
   durationMinutes: number;
+  durationSecOverride?: number;
   stakeUsd?: number;
   strategy: string;
   confidence: number;
@@ -913,7 +914,11 @@ export async function executeBinaryTradeNow(params: {
       // Transient payout probe failure should not block execution if bridge can place the order
     }
 
-    const durationSec = Math.max(5, Math.min(Math.round(durationMinutes * 60), 14400));
+    const rawSec =
+      !params.isAuto && typeof params.durationSecOverride === "number" && Number.isFinite(params.durationSecOverride)
+        ? params.durationSecOverride
+        : durationMinutes * 60;
+    const durationSec = Math.max(5, Math.min(Math.round(rawSec), 14400));
     state.aiState = "EXECUTING_ORDER";
     try {
       const res = await placePocketOptionTrade({

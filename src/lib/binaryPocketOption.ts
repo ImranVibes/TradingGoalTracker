@@ -67,22 +67,26 @@ export async function placePocketOptionTrade(params: {
   direction: "CALL" | "PUT";
   durationSec: number;
 }): Promise<{ ok: boolean; orderId?: string; error?: string; expiresAt?: string }> {
-  const res = await callPocketOptionBridge<{ orderId?: string; error?: string; expiresAt?: string } & PoBridgeOrder>(
-    "/trade",
-    {
-      method: "POST",
-      body: JSON.stringify({
-        asset: params.asset,
-        amount: params.amountUsd,
-        direction: params.direction,
-        durationSec: Math.round(params.durationSec),
-      }),
-    }
-  );
-  if (!res.ok) {
+  const res = await callPocketOptionBridge<{
+    orderId?: string;
+    expiresAt?: string;
+    error?: string;
+    order?: PoBridgeOrder;
+  }>("/trade", {
+    method: "POST",
+    body: JSON.stringify({
+      asset: params.asset,
+      amount: params.amountUsd,
+      direction: params.direction,
+      durationSec: Math.round(params.durationSec),
+    }),
+  });
+  const orderId = res.data?.orderId ?? res.data?.order?.orderId;
+  const expiresAt = res.data?.expiresAt ?? res.data?.order?.expiresAt;
+  if (!res.ok || !orderId) {
     return { ok: false, error: res.data?.error || `Pocket Option order rejected (${res.status})` };
   }
-  return { ok: true, orderId: res.data?.orderId, expiresAt: res.data?.expiresAt };
+  return { ok: true, orderId: String(orderId), expiresAt };
 }
 
 /** Full order book (open + settled) from the bridge session. */

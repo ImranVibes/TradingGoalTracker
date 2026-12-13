@@ -453,22 +453,33 @@ async def handle_switch_mode(request: web.Request) -> web.Response:
         return web.json_response({"error": str(exc), **STATE.snapshot()}, status=400)
 
 
+_FX_CCY = r"(?:USD|EUR|GBP|JPY|AUD|CAD|CHF|NZD)"
+_FX_PAIR_RE = re.compile(rf"^{_FX_CCY}{_FX_CCY}$")
+
+
+def classify_po_asset(sym: str) -> tuple[str, bool]:
+    is_otc = "_otc" in sym.lower()
+    base = re.sub(r"_otc$", "", sym, flags=re.IGNORECASE)
+    if sym.startswith("#"):
+        return "STOCK", is_otc
+    if is_otc:
+        return "OTC", True
+    if _FX_PAIR_RE.match(base.upper()):
+        return "FOREX", False
+    if any(k in sym for k in ("BTC", "ETH", "DASH", "BCH", "DOT", "LNK")):
+        return "CRYPTO", False
+    if any(k in sym for k in ("XAU", "XAG", "Brent", "Crude", "XNG", "XPT", "XPD")):
+        return "COMMODITY", False
+    if any(k in sym for k in ("SP500", "NAS", "DJI", "JPN", "EUR", "GBP", "AUS", "CAC", "AEX", "SMI", "H33")):
+        return "INDEX", False
+    return "FOREX", False
+
+
 async def handle_assets(_request: web.Request) -> web.Response:
     items = []
     for sym, aid in ASSETS.items():
-        if sym.startswith("#"):
-            cat = "STOCK"
-        elif "_otc" in sym:
-            cat = "OTC"
-        elif any(k in sym for k in ("BTC", "ETH", "DASH", "BCH", "DOT", "LNK")):
-            cat = "CRYPTO"
-        elif any(k in sym for k in ("XAU", "XAG", "Brent", "Crude", "XNG", "XPT", "XPD")):
-            cat = "COMMODITY"
-        elif any(k in sym for k in ("SP500", "NAS", "DJI", "JPN", "EUR", "GBP", "AUS", "CAC", "AEX", "SMI", "H33")) and len(sym) <= 6 and not sym.endswith("USD") and not sym.endswith("JPY"):
-            cat = "INDEX"
-        else:
-            cat = "FOREX"
-        items.append({"symbol": sym, "id": aid, "category": cat, "isOtc": "_otc" in sym})
+        cat, is_otc = classify_po_asset(sym)
+        items.append({"symbol": sym, "id": aid, "category": cat, "isOtc": is_otc})
     return web.json_response({"assets": items})
 
 
@@ -563,7 +574,13 @@ async def handle_trade(request: web.Request) -> web.Response:
         except Exception:
             pass
 
-        return web.json_response({"ok": True, "order": record, "balance": STATE.balance})
+        return web.json_response({
+            "ok": True,
+            "orderId": order_id,
+            "expiresAt": record["expiresAt"],
+            "order": record,
+            "balance": STATE.balance,
+        })
     except Exception as exc:
         STATE.add_log("ERROR", f"Order failed ({asset} {direction_raw}): {exc}")
         return web.json_response({"error": str(exc)}, status=500)
@@ -581,19 +598,7 @@ async def handle_payouts(_request: web.Request) -> web.Response:
     items = list(STATE.payouts.values())
     if not items:
         for sym, aid in ASSETS.items():
-            is_otc = "_otc" in sym.lower()
-            if sym.startswith("#"):
-                cat = "STOCK"
-            elif is_otc:
-                cat = "OTC"
-            elif any(k in sym for k in ("BTC", "ETH", "DASH", "BCH", "DOT", "LNK")):
-                cat = "CRYPTO"
-            elif any(k in sym for k in ("XAU", "XAG", "Brent", "Crude", "XNG", "XPT", "XPD")):
-                cat = "COMMODITY"
-            elif any(k in sym for k in ("SP500", "NAS", "DJI", "JPN", "EUR", "GBP", "AUS", "CAC", "AEX", "SMI", "H33")) and len(sym) <= 6 and not sym.endswith("USD") and not sym.endswith("JPY"):
-                cat = "INDEX"
-            else:
-                cat = "FOREX"
+            cat, is_otc = classify_po_asset(sym)
             items.append({
                 "symbol": sym,
                 "id": aid,
