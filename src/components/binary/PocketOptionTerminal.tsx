@@ -2342,21 +2342,46 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
                     className="w-full px-3 py-2 rounded-xl bg-[#07090E] border border-white/10 text-xs font-mono text-white"
                   />
                 </div>
-                <button
-                  onClick={() =>
-                    updateBotConfig(
-                      {
-                        telegramEnabled: tgEnabledIn,
-                        ...(tgTokenIn.trim() ? { telegramBotToken: tgTokenIn.trim() } : {}),
-                        telegramChatId: tgChatIdIn.trim(),
-                      },
-                      "Telegram settings saved"
-                    )
-                  }
-                  className="px-4 py-2 rounded-xl bg-amber-500 text-slate-950 text-xs font-bold"
-                >
-                  Save Telegram Settings
-                </button>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    onClick={() =>
+                      updateBotConfig(
+                        {
+                          telegramEnabled: tgEnabledIn,
+                          ...(tgTokenIn.trim() ? { telegramBotToken: tgTokenIn.trim() } : {}),
+                          telegramChatId: tgChatIdIn.trim(),
+                        },
+                        "Telegram settings saved"
+                      )
+                    }
+                    className="px-4 py-2 rounded-xl bg-amber-500 text-slate-950 text-xs font-bold"
+                  >
+                    Save Telegram Settings
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const res = await fetch("/api/binary/config?desk=pocket_option", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ action: "test_telegram" }),
+                        });
+                        const d = await res.json();
+                        if (res.ok && d.success) {
+                          showToast("ok", "Test Telegram alert sent");
+                        } else {
+                          showToast("err", d.error || "Test Telegram alert failed");
+                        }
+                      } catch {
+                        showToast("err", "Failed to send test Telegram alert");
+                      }
+                    }}
+                    className="px-4 py-2 rounded-xl bg-cyan-500/20 border border-cyan-400/40 text-cyan-200 text-xs font-bold"
+                  >
+                    Test Telegram Alert
+                  </button>
+                </div>
               </div>
             )}
           </div>

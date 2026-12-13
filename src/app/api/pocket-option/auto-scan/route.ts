@@ -29,6 +29,7 @@ const AutoScanPostSchema = z.discriminatedUnion("action", [
     minWinRatePct: z.number().min(45).max(95).default(55),
     minTrades: z.number().int().min(1).max(500).default(5),
     maxPairs: z.number().int().min(1).max(50).default(40),
+    targetPairs: z.array(z.string().min(2).max(32)).optional(),
     onlyStrategyId: z.string().optional(),
   }),
   z.object({

@@ -194,6 +194,7 @@ export async function runPocketOptionAutoScan(
     minWinRatePct: number;
     minTrades: number;
     maxPairs?: number;
+    targetPairs?: string[];
     onlyStrategyId?: BinaryStrategyId;
   },
   onProgress?: (ev: PoAutoScanProgress) => void
@@ -229,7 +230,13 @@ export async function runPocketOptionAutoScan(
     }
   }
 
+  const targetSet =
+    Array.isArray(params.targetPairs) && params.targetPairs.length > 0
+      ? new Set(params.targetPairs.map((s) => s.trim().toUpperCase()))
+      : null;
+
   const qualifying: PoPayoutItem[] = Array.from(payoutBySym.values())
+    .filter((p) => !targetSet || targetSet.has(p.symbol.toUpperCase()))
     .sort((a, b) => b.payoutPct - a.payoutPct)
     .slice(0, params.maxPairs ?? 40);
 

@@ -81,6 +81,8 @@ export function PocketOptionAutoScanPanel({
   const [minWinRatePct, setMinWinRatePct] = useState(55);
   const [minTrades, setMinTrades] = useState(5);
   const [onlyStrategyId, setOnlyStrategyId] = useState<string>("ALL");
+  const [scanPairScope, setScanPairScope] = useState<"ALL" | "MAJORS" | "CUSTOM">("ALL");
+  const [customPairs, setCustomPairs] = useState<string[]>(["EURUSD", "GBPUSD", "USDJPY"]);
   const [expandedPairs, setExpandedPairs] = useState<Set<string>>(new Set());
 
   const [payoutsLoading, setPayoutsLoading] = useState(false);
@@ -180,6 +182,11 @@ export function PocketOptionAutoScanPanel({
           minWinRatePct,
           minTrades,
           maxPairs: 40,
+          ...(scanPairScope === "MAJORS"
+            ? { targetPairs: ["EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCAD", "USDCHF", "NZDUSD"] }
+            : scanPairScope === "CUSTOM" && customPairs.length > 0
+            ? { targetPairs: customPairs }
+            : {}),
           ...(onlyStrategyId !== "ALL" ? { onlyStrategyId } : {}),
         }),
       });
@@ -512,28 +519,64 @@ export function PocketOptionAutoScanPanel({
           </div>
 
           <div>
-            <div className="text-[11px] text-slate-400 mb-1.5">
-              Available Pairs ({livePayouts.length}) — Auto-Scan tests all Forex pairs
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+              <div className="text-[11px] text-slate-400">
+                Pairs to Scan ({scanPairScope === "MAJORS" ? "7 Majors" : scanPairScope === "CUSTOM" ? `${customPairs.length} Custom` : `All ${livePayouts.length || 28} Forex`})
+              </div>
+              <div className="flex items-center gap-1">
+                {(["ALL", "MAJORS", "CUSTOM"] as const).map((sc) => (
+                  <button
+                    key={sc}
+                    type="button"
+                    onClick={() => setScanPairScope(sc)}
+                    className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border ${
+                      scanPairScope === sc
+                        ? "bg-cyan-500/20 border-cyan-400/50 text-cyan-200"
+                        : "bg-[#07090E] border-white/10 text-slate-400"
+                    }`}
+                  >
+                    {sc === "ALL" ? "All Forex" : sc === "MAJORS" ? "7 Majors" : "Custom"}
+                  </button>
+                ))}
+              </div>
             </div>
             <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
               {livePayouts.length === 0 ? (
                 <span className="text-xs text-slate-500">
                   {isWeekend && !includeOtc
-                    ? "Weekend: Real Forex pairs closed."
+                    ? "Weekend: Real Forex pairs closed (Auto-Scan still uses historical data)."
                     : "Connect Pocket Option SSID to load live payout %."}
                 </span>
               ) : (
-                livePayouts.slice(0, 24).map((p) => (
-                  <span
-                    key={p.symbol}
-                    className="px-2 py-1 rounded-lg bg-[#07090E] border border-white/10 text-[11px] font-mono text-white"
-                  >
-                    {p.symbol}{" "}
-                    <span className="text-emerald-400 font-bold">
-                      {p.livePayoutKnown && p.payoutPct > 0 ? `${p.payoutPct}%` : "Forex"}
-                    </span>
-                  </span>
-                ))
+                livePayouts.slice(0, 28).map((p) => {
+                  const isPicked = scanPairScope === "CUSTOM" && customPairs.includes(p.symbol);
+                  return (
+                    <button
+                      key={p.symbol}
+                      type="button"
+                      onClick={() => {
+                        setScanPairScope("CUSTOM");
+                        setCustomPairs((prev) =>
+                          prev.includes(p.symbol)
+                            ? prev.length > 1
+                              ? prev.filter((x) => x !== p.symbol)
+                              : prev
+                            : [...prev, p.symbol]
+                        );
+                      }}
+                      className={`px-2 py-1 rounded-lg border text-[11px] font-mono ${
+                        isPicked
+                          ? "bg-cyan-500/20 border-cyan-400/50 text-cyan-200"
+                          : "bg-[#07090E] border-white/10 text-white"
+                      }`}
+                    >
+                      {p.symbol}{" "}
+                      <span className="text-emerald-400 font-bold">
+                        {p.livePayoutKnown && p.payoutPct > 0 ? `${p.payoutPct}%` : "Forex"}
+                      </span>
+                    </button>
+                  );
+                })
               )}
             </div>
           </div>

@@ -69,6 +69,11 @@ import {
   getPocketOptionPayouts,
   placePocketOptionTrade,
 } from "./binaryPocketOption";
+import {
+  callPocketOptionBridge,
+  getSsidForMode,
+  loadPocketOptionConfigAsync,
+} from "./pocketOptionBridge";
 
 export const BINARY_CONFIG_KEY = "binary_bot_config_v2";
 export const BINARY_STATE_KEY = "binary_engine_state_v2";
@@ -79,6 +84,7 @@ export const BINARY_STATE_KEY = "binary_engine_state_v2";
  * Settings — anything not in this list is scanned normally if it matches a saved symbol.
  */
 const PO_DEFAULT_ASSETS = ["EURUSD", "GBPUSD", "USDJPY", "EURUSD_otc", "GBPUSD_otc", "USDJPY_otc"];
+let lastPoAutoReconnectAt = 0;
 
 export type TradingSessionName = "ASIA" | "LONDON" | "NEW_YORK";
 
@@ -1859,7 +1865,26 @@ export async function runBinaryEngineCycle(
     // balance into engine state so risk sizing uses the real PO bankroll, not the local paper one.
     if (isPoMode) {
       try {
-        const poBal = await getPocketOptionBalance();
+        let poBal = await getPocketOptionBalance();
+        if (!poBal?.connected && config.autoTradeEnabled && Date.now() - lastPoAutoReconnectAt > 60_000) {
+          lastPoAutoReconnectAt = Date.now();
+          const poCfg = await loadPocketOptionConfigAsync().catch(() => null);
+          const savedSsid = poCfg ? getSsidForMode(poCfg) : "";
+          if (poCfg && savedSsid) {
+            const re = await callPocketOptionBridge("/connect", {
+              method: "POST",
+              body: JSON.stringify({
+                ssid: savedSsid,
+                accountMode: poCfg.accountMode,
+                tournamentId: poCfg.tournamentId || undefined,
+              }),
+            }).catch(() => null);
+            if (re?.ok) {
+              appendLog(state, "INFO", `[POCKET_OPTION] Auto-reconnected bridge (${poCfg.accountMode})`);
+              poBal = await getPocketOptionBalance();
+            }
+          }
+        }
         if (poBal?.connected) {
           state.poBalance = poBal.balance;
           state.poBalanceCurrency = poBal.currency;
