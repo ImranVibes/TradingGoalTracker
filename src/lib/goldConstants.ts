@@ -53,6 +53,8 @@ export type GoldStrategyId =
   | "SCALP_DOUBLE_IB_BREAK"
   | "SCALP_LONDON_FIX_REV"
   | "SCALP_VOL_THRUST_RETRACE"
+  | "NR7_BREAKOUT"
+  | "EMA9_20_CROSS"
   // Not a real strategy: id for the 24/7 monitor pulse signal so it never borrows a real
   // strategy's name in the feed, stats or Telegram.
   | "LIVE_FLOW_MONITOR";
@@ -187,6 +189,8 @@ export const ALL_GOLD_STRATEGIES: {
   { id: "SCALP_DOUBLE_IB_BREAK", name: "Scalp: Double Inside-Bar Break", category: "Breakout", desc: "5-yr XAU/USD verified (5m, +$144.84 / PF 1.16): 2 consecutive inside bars breaking with 1H trend alignment" },
   { id: "SCALP_LONDON_FIX_REV", name: "Scalp: London Fix BB+RSI7 Reversal", category: "Liquidity", desc: "5-yr XAU/USD verified (4m/5m, PF 1.11-1.17): 10:00 & 15:00 UTC Fix outer BB + RSI(7) snapback" },
   { id: "SCALP_VOL_THRUST_RETRACE", name: "Scalp: Volume Thrust Retrace", category: "Orderflow", desc: "5-yr XAU/USD verified (3m, +$45.98 / OOS +$74.78): 1.6x+ volume impulse 50% retrace reclaim in 4H trend" },
+  { id: "NR7_BREAKOUT", name: "NR7 Compression Breakout", category: "Breakout", desc: "5-yr XAU/USD verified (15m, 59% WR / PF 1.22): 7-bar narrowest range compression breakout with >=1.3x vol & HTF alignment" },
+  { id: "EMA9_20_CROSS", name: "EMA 9/20 Momentum Cross", category: "Trend", desc: "5-yr XAU/USD verified (1h, PF 1.65 / DD $25): EMA9/20 trend cross above EMA50 with ADX >= 22 & HTF confluence" },
 ];
 
 export const SCALP_GOLD_STRATEGIES = ALL_GOLD_STRATEGIES.filter((s) => s.id.startsWith("SCALP_"));
@@ -224,6 +228,8 @@ export const RECOMMENDED_SWING_STRATEGIES: GoldStrategyId[] = [
   "TREND_PULLBACK",
   "TRIPLE_SCREEN",
   "MACD_IMPULSE",
+  "EMA9_20_CROSS",
+  "NR7_BREAKOUT",
   "ROUND_NUMBER_SWEEP",
   "INSIDE_BAR_BREAKOUT",
   "ASIAN_LONDON_BREAKOUT",

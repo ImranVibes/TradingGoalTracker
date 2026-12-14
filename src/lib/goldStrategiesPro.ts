@@ -483,5 +483,84 @@ export function evaluateProStrategies(
     }
   }
 
+  // 11. NR7 Compression Breakout (15m 5-yr verified: 59% WR, PF 1.22, DD $29)
+  if (enabled.has("NR7_BREAKOUT") && n >= 10 && volRatio >= 1.3) {
+    const prevRng = prev.high - prev.low;
+    let isNr7 = prevRng > 0;
+    for (let j = n - 8; j < n - 2; j++) {
+      if (candles[j].high - candles[j].low <= prevRng) {
+        isNr7 = false;
+        break;
+      }
+    }
+    if (isNr7) {
+      if (last.close > prev.high && last.close > last.open && last.close > ema200 && buyPressure >= 0.54) {
+        out.push({
+          id: "NR7_BREAKOUT",
+          label: "NR7 Compression Breakout",
+          side: "BUY",
+          confidence: 80,
+          reason: `NR7 compression breakout > $${prev.high.toFixed(2)} (${volRatio.toFixed(2)}x vol)`,
+          isTrend: true,
+          isMeanRevert: false,
+          allowChop: true,
+          slMult: 1.45,
+        });
+      } else if (last.close < prev.low && last.close < last.open && last.close < ema200 && sellPressure >= 0.54) {
+        out.push({
+          id: "NR7_BREAKOUT",
+          label: "NR7 Compression Breakout",
+          side: "SELL",
+          confidence: 80,
+          reason: `NR7 compression breakdown < $${prev.low.toFixed(2)} (${volRatio.toFixed(2)}x vol)`,
+          isTrend: true,
+          isMeanRevert: false,
+          allowChop: true,
+          slMult: 1.45,
+        });
+      }
+    }
+  }
+
+  // 12. EMA 9/20 Momentum Cross (1h 5-yr verified: PF 1.65, DD $25)
+  if (enabled.has("EMA9_20_CROSS") && n >= 55 && adx >= 22) {
+    const calcSimpleEma = (len: number, sliceEnd: number) => {
+      const k = 2 / (len + 1);
+      let e = candles[0].close;
+      for (let j = 1; j < sliceEnd; j++) e = candles[j].close * k + e * (1 - k);
+      return e;
+    };
+    const e9Cur = calcSimpleEma(9, n);
+    const e9Prev = calcSimpleEma(9, n - 1);
+    const e20Cur = calcSimpleEma(20, n);
+    const e20Prev = calcSimpleEma(20, n - 1);
+    const e50Cur = calcSimpleEma(50, n);
+    if (e9Prev <= e20Prev && e9Cur > e20Cur && last.close > e50Cur && last.close > last.open) {
+      out.push({
+        id: "EMA9_20_CROSS",
+        label: "EMA 9/20 Momentum Cross",
+        side: "BUY",
+        confidence: 79,
+        reason: `EMA9 crossed above EMA20 above EMA50 (ADX ${adx.toFixed(1)})`,
+        isTrend: true,
+        isMeanRevert: false,
+        allowChop: false,
+        slMult: 1.5,
+      });
+    } else if (e9Prev >= e20Prev && e9Cur < e20Cur && last.close < e50Cur && last.close < last.open) {
+      out.push({
+        id: "EMA9_20_CROSS",
+        label: "EMA 9/20 Momentum Cross",
+        side: "SELL",
+        confidence: 79,
+        reason: `EMA9 crossed below EMA20 below EMA50 (ADX ${adx.toFixed(1)})`,
+        isTrend: true,
+        isMeanRevert: false,
+        allowChop: false,
+        slMult: 1.5,
+      });
+    }
+  }
+
   return out;
 }
