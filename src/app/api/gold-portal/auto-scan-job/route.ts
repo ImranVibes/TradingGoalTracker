@@ -10,7 +10,7 @@ export async function GET(req: NextRequest) {
   try {
     const auth = await requireGoldUser(req);
     if (!auth.ok) return auth.response;
-    const job = await getAutoScanJobState();
+    const job = await getAutoScanJobState(auth.user.id);
     return NextResponse.json({ success: true, job });
   } catch (err: any) {
     return NextResponse.json(
@@ -28,7 +28,7 @@ export async function POST(req: NextRequest) {
     const action = String(body?.action || "start");
 
     if (action === "stop") {
-      const job = await stopAutoScanJob();
+      const job = await stopAutoScanJob(auth.user.id);
       return NextResponse.json({ success: true, job });
     }
 
@@ -55,7 +55,7 @@ export async function POST(req: NextRequest) {
         commissionPerLot:
           body?.commissionPerLot !== undefined ? Number(body.commissionPerLot) : undefined,
         slippageUsd: body?.slippageUsd !== undefined ? Number(body.slippageUsd) : undefined,
-      });
+      }, auth.user.id);
 
       return NextResponse.json({ success: true, job });
     }

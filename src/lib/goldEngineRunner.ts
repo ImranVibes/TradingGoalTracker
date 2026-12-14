@@ -269,15 +269,17 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
     let candles: GoldCandle[] = [];
 
     if (exnessCfg?.enabled && exnessCfg.apiKey && exnessCfg.accountId) {
-      const gSync = globalThis as unknown as { __exnessSyncFailCount?: number };
+      const gSync = globalThis as unknown as { __exnessSyncFailCountByUser?: Map<string, number> };
+      if (!gSync.__exnessSyncFailCountByUser) gSync.__exnessSyncFailCountByUser = new Map();
       try {
         exnessSnap = await getExnessGoldSnapshot(exnessCfg);
-        gSync.__exnessSyncFailCount = 0;
+        gSync.__exnessSyncFailCountByUser.set(userId, 0);
       } catch (err: any) {
-        gSync.__exnessSyncFailCount = (gSync.__exnessSyncFailCount || 0) + 1;
+        const nextFails = (gSync.__exnessSyncFailCountByUser.get(userId) || 0) + 1;
+        gSync.__exnessSyncFailCountByUser.set(userId, nextFails);
         const msg = err?.message || "Failed to fetch Exness snapshot";
         const isTransient = msg.includes("503") || msg.includes("429") || msg.includes("RATE_LIMIT");
-        if (!isTransient || gSync.__exnessSyncFailCount >= 3) {
+        if (!isTransient || nextFails >= 3) {
           void tgError({
             accountMode: exnessCfg.isDemo ? `${exnessCfg.label} (Exness Demo)` : exnessCfg.label,
             action: "Account Sync (Exness API)",
@@ -290,16 +292,18 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
     }
 
     if (mt5Cfg?.enabled && mt5Cfg.login && mt5Cfg.server) {
-      const gMt5 = globalThis as unknown as { __mt5SyncFailCount?: number };
+      const gMt5 = globalThis as unknown as { __mt5SyncFailCountByUser?: Map<string, number> };
+      if (!gMt5.__mt5SyncFailCountByUser) gMt5.__mt5SyncFailCountByUser = new Map();
       try {
         await ensureMt5Connected(mt5Cfg).catch((err) => logBrokerFailure("MT5 reconnect", err));
         mt5Snap = await getMt5GoldSnapshot(mt5Cfg);
-        gMt5.__mt5SyncFailCount = 0;
+        gMt5.__mt5SyncFailCountByUser.set(userId, 0);
       } catch (err: any) {
-        gMt5.__mt5SyncFailCount = (gMt5.__mt5SyncFailCount || 0) + 1;
+        const nextFails = (gMt5.__mt5SyncFailCountByUser.get(userId) || 0) + 1;
+        gMt5.__mt5SyncFailCountByUser.set(userId, nextFails);
         const msg = err?.message || "Failed to fetch MT5 snapshot";
         const isTransient = msg.includes("503") || msg.includes("not connected") || msg.includes("timeout");
-        if (!isTransient || gMt5.__mt5SyncFailCount >= 3) {
+        if (!isTransient || nextFails >= 3) {
           void tgError({
             accountMode: mt5Cfg.isDemo ? `${mt5Cfg.label} (MT5 Demo)` : mt5Cfg.label,
             action: "Account Sync (MT5)",
@@ -1657,11 +1661,13 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
               type: "RISK_GUARD",
               message: `${isExnessLive ? "Exness" : "MT5"} auto-order failed: ${errMsg}`,
             });
-            const gMargin = globalThis as unknown as { __lastMarginAlertAt?: number };
+            const gMargin = globalThis as unknown as { __lastMarginAlertAtByUser?: Map<string, number> };
+            if (!gMargin.__lastMarginAlertAtByUser) gMargin.__lastMarginAlertAtByUser = new Map();
+            const lastMarginAt = gMargin.__lastMarginAlertAtByUser.get(userId) || 0;
             const shouldNotify =
-              !isMarginErr || !gMargin.__lastMarginAlertAt || now - gMargin.__lastMarginAlertAt > 15 * 60_000;
+              !isMarginErr || !lastMarginAt || now - lastMarginAt > 15 * 60_000;
             if (shouldNotify) {
-              if (isMarginErr) gMargin.__lastMarginAlertAt = now;
+              if (isMarginErr) gMargin.__lastMarginAlertAtByUser.set(userId, now);
               void tgError({
                 accountMode: brokerModeTag,
                 action: `Auto-Order ${topSignal.side} ${activeBrokerSnap.symbol}`,
@@ -1822,7 +1828,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
             reason: topSignal.reason,
           });
           const demoLockOwner = `auto:demo-${topSignal.id}-${now}`;
-          if (await acquireGoldLock(demoLockOwner)) {
+          if (await acquireGoldLock(demoLockOwner, 25000, userId)) {
             try {
               openLocalDemoMarketOrder(localDemo, {
                 side: topSignal.side,
@@ -1840,7 +1846,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
                 entryEnv,
               });
             } finally {
-              await releaseGoldLock(demoLockOwner);
+              await releaseGoldLock(demoLockOwner, userId);
             }
             topSignal.status = "EXECUTED";
           state.lastAutoOrderAt = now;
