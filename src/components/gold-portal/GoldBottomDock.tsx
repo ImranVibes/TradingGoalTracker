@@ -956,7 +956,32 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                               </td>
                               <td className="py-2 pr-3">{Number(d.lots).toFixed(3)}</td>
                               <td className="py-2 pr-3 font-sans text-slate-200 whitespace-nowrap">
-                                {d.strategy || (mt5Active ? "MT5 Live" : "Binance Live")}
+                                <div className="flex items-center gap-1.5">
+                                  {(() => {
+                                    const label = String(d.strategy || "");
+                                    const st =
+                                      d.style ||
+                                      (/scalp/i.test(label)
+                                        ? "SCALPING"
+                                        : !label || /manual|live/i.test(label)
+                                        ? "MANUAL"
+                                        : "INTRADAY");
+                                    return (
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase ${
+                                          st === "SCALPING"
+                                            ? "bg-sky-500/15 text-sky-300 border border-sky-500/30"
+                                            : st === "MANUAL"
+                                            ? "bg-slate-700/50 text-slate-300 border border-slate-600/40"
+                                            : "bg-amber-500/15 text-amber-300 border border-amber-500/30"
+                                        }`}
+                                      >
+                                        {st}
+                                      </span>
+                                    );
+                                  })()}
+                                  <span>{d.strategy || (mt5Active ? "MT5 Live" : "Binance Live")}</span>
+                                </div>
                               </td>
                               <td className="py-2 pr-3 whitespace-nowrap">
                                 ${Number(d.entryPrice ?? d.executionPrice).toFixed(2)} → ${Number(d.exitPrice ?? d.executionPrice).toFixed(2)}
@@ -1164,7 +1189,34 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                               <td className="py-2 pr-3 text-slate-400 whitespace-nowrap">{new Date(t.exitTime).toLocaleString()}</td>
                               <td className={`py-2 pr-3 font-bold ${t.side === "BUY" ? "text-emerald-400" : "text-rose-400"}`}>{t.side}</td>
                               <td className="py-2 pr-3">{Number(t.lots).toFixed(2)}</td>
-                              <td className="py-2 pr-3 font-sans text-slate-200">{t.strategy}</td>
+                              <td className="py-2 pr-3 font-sans text-slate-200">
+                                <div className="flex items-center gap-1.5">
+                                  {(() => {
+                                    const label = String(t.strategy || "");
+                                    const st =
+                                      (t as any).style ||
+                                      (/scalp/i.test(label)
+                                        ? "SCALPING"
+                                        : !label || /^manual$/i.test(label)
+                                        ? "MANUAL"
+                                        : "INTRADAY");
+                                    return (
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase ${
+                                          st === "SCALPING"
+                                            ? "bg-sky-500/15 text-sky-300 border border-sky-500/30"
+                                            : st === "MANUAL"
+                                            ? "bg-slate-700/50 text-slate-300 border border-slate-600/40"
+                                            : "bg-amber-500/15 text-amber-300 border border-amber-500/30"
+                                        }`}
+                                      >
+                                        {st}
+                                      </span>
+                                    );
+                                  })()}
+                                  <span>{t.strategy}</span>
+                                </div>
+                              </td>
                               <td className="py-2 pr-3 whitespace-nowrap">${t.entryPrice.toFixed(2)} → ${t.exitPrice.toFixed(2)}</td>
                               <td className="py-2 pr-3 font-sans text-slate-300 max-w-xs truncate" title={t.forensicDiagnosis || t.exitReason}>
                                 {t.forensicDiagnosis || t.exitReason}

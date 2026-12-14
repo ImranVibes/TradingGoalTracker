@@ -198,3 +198,51 @@ export function detectWickedOutReentry(params: {
 
   return { shouldReenter: false };
 }
+
+export interface BalanceRecoveryPlan {
+  inRecovery: boolean;
+  drawdownUsd: number;
+  minConfidenceBoost: number;
+  tpRrMultiplier: number;
+  sizeMultiplier: number;
+  reason: string;
+}
+
+/**
+ * Balance-aware loss-recovery discipline:
+ * When the account is below peak equity or in daily/streak loss, require higher-accuracy setups
+ * and target a wider reward-to-risk ratio instead of risking larger lot sizes.
+ */
+export function computeBalanceRecoveryMode(params: {
+  balance: number;
+  peakEquity?: number;
+  dailyPnl: number;
+  consecutiveLosses: number;
+}): BalanceRecoveryPlan {
+  const balance = Math.max(0, Number(params.balance) || 0);
+  const peak = Math.max(balance, Number(params.peakEquity ?? balance) || balance);
+  const drawdownUsd = Number(Math.max(0, peak - balance).toFixed(2));
+  const dailyLoss = Number(params.dailyPnl || 0) < -0.5;
+  const streak = Math.max(0, Number(params.consecutiveLosses) || 0);
+
+  if (!dailyLoss && streak === 0 && drawdownUsd < Math.max(1.5, balance * 0.005)) {
+    return {
+      inRecovery: false,
+      drawdownUsd,
+      minConfidenceBoost: 0,
+      tpRrMultiplier: 1.0,
+      sizeMultiplier: 1.0,
+      reason: "Normal equity",
+    };
+  }
+
+  const severe = streak >= 2 || drawdownUsd >= Math.max(4, balance * 0.03);
+  return {
+    inRecovery: true,
+    drawdownUsd,
+    minConfidenceBoost: severe ? 6 : 4,
+    tpRrMultiplier: severe ? 1.35 : 1.2,
+    sizeMultiplier: severe ? 0.75 : 1.0,
+    reason: `Recovery mode (DD $${drawdownUsd.toFixed(2)}, streak ${streak}): +${severe ? 6 : 4}% accuracy gate & ${severe ? "1.35x" : "1.20x"} TP R:R`,
+  };
+}

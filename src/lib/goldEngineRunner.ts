@@ -91,6 +91,7 @@ import {
 import { checkPostCloseReentry } from "@/lib/goldReentryGuard";
 import { getGoldDailySeasonalityReport } from "@/lib/goldSeasonality";
 import {
+  computeBalanceRecoveryMode,
   computeProgressiveTrailDistance,
   computeRollingStrategyThrottle,
   detectOppositeFlowEarlyExit,
@@ -1370,6 +1371,33 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
 
         if (!blockReason && throttle.paused) {
           blockReason = `Strategy Auto-Throttled: ${throttle.statusLabel}`;
+        }
+
+        // Balance Sense / Loss-Recovery mode: require higher accuracy and higher TP R:R when in loss
+        const recoveryBalance = isSpotBrokerLive && activeBrokerSnap
+          ? activeBrokerSnap.balance
+          : isBinanceLive && binanceSnap
+          ? binanceSnap.balance
+          : localDemo.balance;
+        const recoveryDailyPnl = isSpotBrokerLive || isBinanceLive ? 0 : demoPreMetrics.dailyPnl;
+        const recoveryStreak = isSpotBrokerLive || isBinanceLive ? 0 : demoPreMetrics.consecutiveLosses;
+        const balanceRecovery = computeBalanceRecoveryMode({
+          balance: recoveryBalance,
+          peakEquity: isSpotBrokerLive || isBinanceLive ? recoveryBalance : localDemo.peakEquity,
+          dailyPnl: recoveryDailyPnl,
+          consecutiveLosses: recoveryStreak,
+        });
+        if (!blockReason && balanceRecovery.inRecovery) {
+          const minConfRequired = 74 + balanceRecovery.minConfidenceBoost;
+          if (topSignal.confidence < minConfRequired) {
+            blockReason = `${balanceRecovery.reason} (signal ${topSignal.confidence}% < ${minConfRequired}%)`;
+          } else if (balanceRecovery.tpRrMultiplier > 1.0) {
+            const boostDist = Number((topSignal.tpDistance * balanceRecovery.tpRrMultiplier).toFixed(2));
+            const dir = topSignal.side === "BUY" ? 1 : -1;
+            topSignal.tpDistance = boostDist;
+            topSignal.tp2 = Number((topSignal.entryPrice + dir * boostDist).toFixed(2));
+            topSignal.takeProfit = topSignal.tp2;
+          }
         }
 
         // Execution guards: spread, quote age, session, rollover, exposure and risk caps.

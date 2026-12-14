@@ -339,16 +339,15 @@ export function evaluateScalpingStrategies(params: {
   const m5Bull = m5Ema20[m5Ema20.length - 1] > m5Ema50[m5Ema50.length - 1];
   const m5Bear = m5Ema20[m5Ema20.length - 1] < m5Ema50[m5Ema50.length - 1];
 
-  if (atrHealthy && session !== "ASIAN" && adx >= 22 && volRatio >= 1.25 && lastBodyRatio >= 0.45) {
+  if (atrHealthy && adx >= 19 && volRatio >= 1.05 && lastBodyRatio >= 0.4) {
     if (
       m5Bull &&
       e9 > e20 &&
       e20 > e50 &&
       last.close > e200 &&
       !atResistance &&
-      rsi14 < 64 &&
-      lowerWickRatio >= 0.2 &&
-      last.low <= e9 + 0.3 &&
+      rsi14 < 66 &&
+      last.low <= e9 + 0.35 &&
       last.close > e9 &&
       last.close > last.open
     ) {
@@ -370,9 +369,8 @@ export function evaluateScalpingStrategies(params: {
       e20 < e50 &&
       last.close < e200 &&
       !atSupport &&
-      rsi14 > 36 &&
-      upperWickRatio >= 0.2 &&
-      last.high >= e9 - 0.3 &&
+      rsi14 > 34 &&
+      last.high >= e9 - 0.35 &&
       last.close < e9 &&
       last.close < last.open
     ) {
@@ -578,7 +576,7 @@ export function evaluateScalpingStrategies(params: {
   const pHi = Math.max(...prevWin.map((c) => c.high));
   const pLo = Math.min(...prevWin.map((c) => c.low));
   const prevStochK = pHi > pLo ? ((prev.close - pLo) / (pHi - pLo)) * 100 : 50;
-  if (session !== "ASIAN" && adx >= 22 && volRatio >= 1.2 && lastBodyRatio >= 0.48) {
+  if (adx >= 19 && volRatio >= 1.05 && lastBodyRatio >= 0.4) {
     if (m5Bull && last.close > e200 && e9 > e20 && !atResistance && prevStochK <= 25 && stochK > 25 && last.close > last.open) {
       const slDist = Math.min(maxSlDist, Math.max(1.4, atr * 1.15));
       out.push({
