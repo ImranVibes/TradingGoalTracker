@@ -48,13 +48,13 @@ export const DEFAULT_SCALP_SETTINGS: ScalpSettingsConfig = {
     "SCALP_VOL_THRUST_RETRACE",
   ],
   riskPct: 2.0,
-  maxSlUsd: 5.0,
-  tp1Pips: 15, // $1.50 per 0.01 lot
-  tp2Pips: 25, // $2.50 per 0.01 lot
-  tp3Pips: 45, // $4.50 per 0.01 lot
+  maxSlUsd: 4.0,
+  tp1Pips: 25, // $2.50 per 0.01 lot
+  tp2Pips: 45, // $4.50 per 0.01 lot
+  tp3Pips: 80, // $8.00 per 0.01 lot
   maxSpreadUsd: 0.45,
-  commissionPer001Lot: 0.2, // $0.20 round-trip per 0.01 lot on Exness
-  beExtraProfitUsd: 0.15, // +$0.15 net profit AFTER covering spread + commission
+  commissionPer001Lot: 0, // $0 commission; spread-only ($0.20)
+  beExtraProfitUsd: 0.25, // +$0.25 net profit AFTER covering spread
   maxPositions: 2,
   cooldownMinutes: 3,
 };
