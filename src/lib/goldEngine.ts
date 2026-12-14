@@ -1094,16 +1094,44 @@ export function analyzeGoldSignals(params: {
     const slDistance = Number(Math.max(1.3, Math.min(atr * 2.1, Math.max(atrSl, structDist * 0.85))).toFixed(2));
 
     // Setup-Adaptive & Structural Reaching-Zone TP Targeting (NOT fixed 1:2!)
+    // Also detect multi-touch S/R clusters on the active chart so TP2 snaps to the nearest opposing S/R magnet
+    // instead of blindly targeting $80-$100 through multiple support/resistance floors.
     const frontRun = Math.min(0.6, atr * 0.2);
+    const srWindow = candles.slice(-180);
+    const srClusterLevels: number[] = [];
+    if (srWindow.length >= 25) {
+      const pivots: number[] = [];
+      for (let idx = 4; idx < srWindow.length - 4; idx++) {
+        const cur = srWindow[idx];
+        const slice = srWindow.slice(idx - 4, idx + 5);
+        if (slice.every((x) => x.high <= cur.high)) pivots.push(cur.high);
+        if (slice.every((x) => x.low >= cur.low)) pivots.push(cur.low);
+      }
+      const clusters: { price: number; count: number }[] = [];
+      const tol = Math.max(1.5, evalPrice * 0.0014);
+      for (const p of pivots) {
+        const match = clusters.find((cl) => Math.abs(cl.price - p) <= tol);
+        if (match) {
+          match.price = (match.price * match.count + p) / (match.count + 1);
+          match.count += 1;
+        } else {
+          clusters.push({ price: p, count: 1 });
+        }
+      }
+      for (const cl of clusters) {
+        if (cl.count >= 2) srClusterLevels.push(cl.price);
+      }
+    }
+
     const rawTargets =
       side === "BUY"
-        ? [...htfResistances, recentSwingHigh, ...(vwap > evalPrice ? [vwap] : [])]
+        ? [...htfResistances, ...srClusterLevels.filter((l) => l > evalPrice), recentSwingHigh, ...(vwap > evalPrice ? [vwap] : [])]
             .map((lvl) => Number((lvl - frontRun - evalPrice).toFixed(2)))
-            .filter((d) => d >= slDistance * 0.9 && d <= slDistance * 5.0)
+            .filter((d) => d >= slDistance * 0.9 && d <= Math.min(45.0, slDistance * 5.0))
             .sort((a, b) => a - b)
-        : [...htfSupports, recentSwingLow, ...(vwap < evalPrice ? [vwap] : [])]
+        : [...htfSupports, ...srClusterLevels.filter((l) => l < evalPrice), recentSwingLow, ...(vwap < evalPrice ? [vwap] : [])]
             .map((lvl) => Number((evalPrice - (lvl + frontRun)).toFixed(2)))
-            .filter((d) => d >= slDistance * 0.9 && d <= slDistance * 5.0)
+            .filter((d) => d >= slDistance * 0.9 && d <= Math.min(45.0, slDistance * 5.0))
             .sort((a, b) => a - b);
 
     const isStrongAlignedTrend =
@@ -1124,13 +1152,19 @@ export function analyzeGoldSignals(params: {
     }
 
     const tp1Zone = rawTargets.find((d) => d >= slDistance * 0.75 && d <= slDistance * 1.35);
-    const tp2Zone = rawTargets.find((d) => d >= slDistance * 1.4 && d <= slDistance * 3.8);
-    const tp3Zone = rawTargets.find((d) => d >= slDistance * 2.4 && d <= slDistance * 5.0 && (!tp2Zone || d > tp2Zone + atr * 0.5));
+    const tp2Zone = rawTargets.find((d) => d >= slDistance * 1.25 && d <= Math.min(35.0, slDistance * 3.5));
+    const tp3Zone = rawTargets.find(
+      (d) => d >= slDistance * 2.2 && d <= Math.min(55.0, slDistance * 4.5) && (!tp2Zone || d > tp2Zone + atr * 0.5)
+    );
 
-    const tp1Dist = Number((tp1Zone ?? slDistance * 0.85).toFixed(2));
-    const tp2Dist = Number((tp2Zone ?? slDistance * adaptiveRr).toFixed(2));
+    // Cap TP2 at nearest opposing S/R magnet if one sits closer than the blind adaptive R:R target,
+    // and enforce a hard $35 intraday TP2 / $55 TP3 ceiling so gold never waits for an $80-$100 move.
+    const maxTp2Cap = Math.min(35.0, slDistance * 3.5);
+    const rawTp2Dist = tp2Zone !== undefined ? Math.min(tp2Zone, slDistance * adaptiveRr) : slDistance * adaptiveRr;
+    const tp1Dist = Number(Math.min(20.0, tp1Zone ?? slDistance * 0.85).toFixed(2));
+    const tp2Dist = Number(Math.max(slDistance * 1.15, Math.min(maxTp2Cap, rawTp2Dist)).toFixed(2));
     const tp3Dist = Number(
-      (tp3Zone ?? Math.max(tp2Dist * 1.55, slDistance * Math.max(3.0, adaptiveRr * 1.5))).toFixed(2)
+      Math.min(55.0, tp3Zone ?? Math.max(tp2Dist * 1.4, slDistance * Math.min(4.2, adaptiveRr * 1.4))).toFixed(2)
     );
 
     const stopLoss = Number((side === "BUY" ? evalPrice - slDistance : evalPrice + slDistance).toFixed(2));

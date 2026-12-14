@@ -1417,7 +1417,8 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
           if (topSignal.confidence < minConfRequired) {
             blockReason = `${balanceRecovery.reason} (signal ${topSignal.confidence}% < ${minConfRequired}%)`;
           } else if (balanceRecovery.tpRrMultiplier > 1.0) {
-            const boostDist = Number((topSignal.tpDistance * balanceRecovery.tpRrMultiplier).toFixed(2));
+            const maxSensibleTp = Math.min(35.0, topSignal.slDistance * 3.5);
+            const boostDist = Number(Math.min(maxSensibleTp, topSignal.tpDistance * balanceRecovery.tpRrMultiplier).toFixed(2));
             const dir = topSignal.side === "BUY" ? 1 : -1;
             topSignal.tpDistance = boostDist;
             topSignal.tp2 = Number((topSignal.entryPrice + dir * boostDist).toFixed(2));
