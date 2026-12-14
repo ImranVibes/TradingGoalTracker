@@ -26,6 +26,7 @@ const SymbolConfigSchema = z.object({
   expiryCandlesOverride: z.number().int().min(0).max(15).optional(),
   enabledStrategies: z.array(z.string()),
   strategiesByTimeframe: z.record(z.string(), z.array(z.string())).optional(),
+  bypassPayoutFilter: z.boolean().optional(),
 });
 
 const ConfigUpdateSchema = z.object({

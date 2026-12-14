@@ -82,12 +82,8 @@ export async function POST(req: NextRequest) {
             candles = resampled.slice(-p.candleCount);
           }
         }
-        if (candles.length < 40) {
-          const derivSym =
-            config.accountMode === "POCKET_OPTION" && !p.symbol.endsWith("_otc") && /^[A-Z]{6}$/i.test(p.symbol)
-              ? `frx${p.symbol.toUpperCase()}`
-              : p.symbol;
-          candles = await fetchDerivCandles(config.derivAppId, derivSym, gran, p.candleCount).catch(() => []);
+        if (candles.length < 40 && config.accountMode !== "POCKET_OPTION") {
+          candles = await fetchDerivCandles(config.derivAppId, p.symbol, gran, p.candleCount).catch(() => []);
         }
         if (candles.length < 40) {
           return { timeframe: tf, error: `Insufficient candles (${candles.length})`, result: null };

@@ -1,6 +1,6 @@
 import fs from "fs";
 import path from "path";
-import { fetchDeepDerivCandles, type DerivCandle } from "./derivClient";
+import type { DerivCandle } from "./derivClient";
 import { clearHistDataCache, fetchHistData1mCandles } from "./histDataClient";
 import {
   fetchPocketOption1mHistory,
@@ -41,7 +41,7 @@ export interface PoAutoScanPairSummary {
   symbol: string;
   payoutPct: number;
   candles1mCount: number;
-  source: "HISTDATA" | "PO" | "DERIV_FOREX" | "PO+DERIV";
+  source: "HISTDATA" | "PO";
   bestTimeframe: BinaryTimeframe | null;
   bestStrategyId: BinaryStrategyId | null;
   bestWinRatePct: number;
@@ -152,35 +152,6 @@ function getHistCacheDir(): string {
     if (!fs.existsSync(tmp)) fs.mkdirSync(tmp, { recursive: true });
     return tmp;
   }
-}
-
-async function getCachedOrFetchForexCandles(
-  derivSym: string,
-  granularitySec: number,
-  lookbackDays: number,
-  onChunk?: (info: { loaded: number; chunk: number; oldestEpoch: number }) => void
-): Promise<DerivCandle[]> {
-  const effectiveDays = Math.min(Math.max(lookbackDays, 1), 365);
-  const cacheFile = path.join(getHistCacheDir(), `${derivSym}_${granularitySec}_${effectiveDays}.json`);
-  try {
-    if (fs.existsSync(cacheFile)) {
-      const stat = fs.statSync(cacheFile);
-      // Reuse static historical cache for 24 hours so repeat/single-strategy scans are instant
-      if (Date.now() - stat.mtimeMs < 24 * 60 * 60 * 1000) {
-        const parsed = JSON.parse(fs.readFileSync(cacheFile, "utf-8"));
-        if (Array.isArray(parsed) && parsed.length >= 60) return parsed;
-      }
-    }
-  } catch {}
-
-  const candles = await fetchDeepDerivCandles(derivSym, granularitySec, effectiveDays, onChunk).catch(() => []);
-
-  if (candles.length >= 60) {
-    try {
-      fs.writeFileSync(cacheFile, JSON.stringify(candles), "utf-8");
-    } catch {}
-  }
-  return candles;
 }
 
 export async function runPocketOptionAutoScan(
@@ -311,40 +282,10 @@ export async function runPocketOptionAutoScan(
       }
     }
 
-    // Fallback for OTC pairs or exotic pairs not listed on HistData
+    // Fallback for OTC pairs or exotic pairs via Pocket Option bridge only
     if (candles1m.length < 60) {
       candles1m = await fetchPocketOption1mHistory(item.symbol, Math.min(params.lookbackDays, 30), 40).catch(() => []);
       source = "PO";
-    }
-    if (!item.isOtc && candles1m.length < 600) {
-      const derivSym = toDerivForexSymbol(item.symbol);
-      if (derivSym) {
-        const derivCandles = await getCachedOrFetchForexCandles(
-          derivSym,
-          60,
-          params.lookbackDays,
-          ({ loaded, chunk, oldestEpoch }) => {
-            const sinceDate = Number.isFinite(oldestEpoch)
-              ? new Date(oldestEpoch * 1000).toISOString().slice(0, 10)
-              : "";
-            onProgress?.({
-              phase: "DOWNLOADING",
-              percent: basePct + 1,
-              message: `Fallback feed ${item.symbol} 1m: ${loaded.toLocaleString()} bars (chunk ${chunk}${sinceDate ? `, since ${sinceDate}` : ""})...`,
-              currentPair: item.symbol,
-              pairIndex: pairIdx + 1,
-              totalPairs,
-              chartsDone,
-              totalCharts,
-              candlesDownloaded: loaded,
-            });
-          }
-        );
-        if (derivCandles.length > candles1m.length) {
-          candles1m = derivCandles;
-          source = "DERIV_FOREX";
-        }
-      }
     }
 
     onProgress?.({

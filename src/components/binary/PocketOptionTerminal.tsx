@@ -56,6 +56,9 @@ import { BinaryTradeCalendar } from "@/components/binary/BinaryTradeCalendar";
 import { BinaryAccountMenu } from "@/components/binary/BinaryAccountMenu";
 import { NumericInput } from "@/components/binary/NumericInput";
 import { PocketOptionAutoScanPanel } from "@/components/binary/PocketOptionAutoScanPanel";
+import type { PoPayoutItem } from "@/lib/binaryPocketOption";
+import type { PoAutoScanReport } from "@/lib/pocketOptionAutoScan";
+import { ALL_BINARY_STRATEGIES } from "@/lib/binaryStrategy";
 import type { DerivCandle, DerivMarketSymbol } from "@/lib/derivClient";
 import {
   ALL_TIMEFRAMES,
@@ -315,6 +318,12 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
   >("radar");
   const [settingsSubTab, setSettingsSubTab] = useState<"accounts" | "risk" | "notifications">("risk");
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [fxModalOpen, setFxModalOpen] = useState(false);
+  const [fxPayouts, setFxPayouts] = useState<PoPayoutItem[]>([]);
+  const [fxScanReport, setFxScanReport] = useState<PoAutoScanReport | null>(null);
+  const [fxLoading, setFxLoading] = useState(false);
+  const [fxSelected, setFxSelected] = useState<Set<string>>(new Set());
+  const [fxAdding, setFxAdding] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [scanningNow, setScanningNow] = useState(false);
@@ -886,10 +895,10 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
             <button
               onClick={onExitPocketOption}
               className="px-3 py-2 rounded-xl bg-[#07090E] border border-white/10 text-slate-300 hover:text-[#00F0FF] hover:border-[#00F0FF]/40 transition-colors flex items-center gap-1.5 text-xs font-semibold"
-              title="Return to Deriv Binary Desk"
+              title="Return to Binary Desk"
             >
               <ArrowLeft className="w-4 h-4" />
-              Deriv Desk
+              Binary Desk
             </button>
 
             <Link
@@ -1050,6 +1059,38 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
                   </button>
                 ))}
               </div>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  setFxModalOpen(true);
+                  setFxLoading(true);
+                  try {
+                    const [pRes, sRes] = await Promise.all([
+                      fetch("/api/pocket-option/payouts?desk=pocket_option&minPayout=0&includeOtc=0", { cache: "no-store" }),
+                      fetch("/api/pocket-option/auto-scan?desk=pocket_option", { cache: "no-store" }),
+                    ]);
+                    const [pData, sData] = await Promise.all([pRes.json(), sRes.json()]);
+                    if (pData?.success && Array.isArray(pData.payouts)) {
+                      const onlyFx = (pData.payouts as PoPayoutItem[])
+                        .filter((p) => !p.isOtc && p.category === "FOREX" && /^[A-Z]{6}$/i.test(p.symbol))
+                        .sort((a, b) => b.payoutPct - a.payoutPct);
+                      setFxPayouts(onlyFx);
+                    }
+                    if (sData?.success && sData.report) {
+                      setFxScanReport(sData.report as PoAutoScanReport);
+                    }
+                  } catch {
+                    showToast("err", "Failed to load live Forex payouts");
+                  } finally {
+                    setFxLoading(false);
+                  }
+                }}
+                className="px-3 py-2 rounded-xl bg-[#07090E] border border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/10 text-xs font-semibold flex items-center gap-1.5"
+              >
+                <Zap className="w-3.5 h-3.5" />
+                Live Forex Payouts &amp; Add
+              </button>
 
               <button
                 onClick={handleScanNow}
@@ -1315,21 +1356,33 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
               </div>
 
               {/* AI OPPORTUNITY RADAR */}
+              {(() => {
+                const totalCharts = (botConfig?.symbolConfigs || []).reduce(
+                  (sum, sc) => sum + (sc.timeframes?.length || 0),
+                  0
+                );
+                const sortedRadar = [...radar].sort((a, b) => {
+                  const aAct = a.direction !== "NEUTRAL" ? 1 : 0;
+                  const bAct = b.direction !== "NEUTRAL" ? 1 : 0;
+                  if (aAct !== bAct) return bAct - aAct;
+                  return b.confidence - a.confidence;
+                });
+                return (
               <div className="bg-[#0D111A]/90 border border-white/10 rounded-2xl p-4">
-                <div className="flex items-center justify-between mb-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                   <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
                     <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                    AI Signal Radar ({radar.length})
+                    AI Signal Radar ({sortedRadar.length} signals • {totalCharts} simultaneous charts)
                   </h3>
-                  <span className="text-[11px] text-slate-400 font-mono">Click CALL/PUT to execute immediately</span>
+                  <span className="text-[11px] text-slate-400 font-mono">Sorted by signal probability • Click CALL/PUT to execute</span>
                 </div>
-                {radar.length === 0 ? (
+                {sortedRadar.length === 0 ? (
                   <div className="text-xs text-slate-500 py-6 text-center">
-                    No radar signals yet — click <b>Scan Now</b> or engage AI Autopilot.
+                    No radar signals yet — add Forex pairs or click <b>Scan Now</b> / engage AI Autopilot.
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                    {radar.slice(0, 8).map((r) => (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-[420px] overflow-y-auto pr-1">
+                    {sortedRadar.map((r) => (
                       <div
                         key={`${r.symbol}:${r.timeframe}:${r.strategyUsed}`}
                         className="p-3 rounded-xl bg-[#07090E] border border-white/10 flex items-center justify-between gap-2"
@@ -1373,6 +1426,8 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
                   </div>
                 )}
               </div>
+                );
+              })()}
 
               {/* ORDERS & LOGS */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -2733,6 +2788,200 @@ export function PocketOptionTerminal({ onExitPocketOption }: PocketOptionTermina
           );
         })()}
       </main>
+
+      {/* LIVE FOREX PAYOUTS & MANUAL ADD MODAL */}
+      {fxModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-3xl bg-[#0D111A] border border-emerald-500/30 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh]">
+            <div className="p-4 border-b border-white/10 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                  <Zap className="w-4 h-4 text-emerald-400" />
+                  Live Pocket Option Forex Pairs &amp; Payout Ratios
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Shows real Forex pairs only with live broker payout %. Select pairs manually to scan all their profitable timeframes simultaneously — even if payout is below {botConfig?.minPayoutPct ?? 80}%.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFxModalOpen(false)}
+                className="px-2.5 py-1 rounded-lg bg-white/5 text-slate-300 text-xs hover:bg-white/10"
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="p-4 overflow-y-auto space-y-2 flex-1">
+              {fxLoading ? (
+                <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-400">
+                  <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
+                  Loading live Forex payouts...
+                </div>
+              ) : fxPayouts.length === 0 ? (
+                <div className="py-8 text-center text-xs text-slate-500">
+                  No Forex payout data available yet — connect your Pocket Option SSID first.
+                </div>
+              ) : (
+                fxPayouts.map((p) => {
+                  const profCells = (fxScanReport?.cells || []).filter(
+                    (c) => c.symbol === p.symbol && c.profitable
+                  );
+                  const profTfs = Array.from(new Set(profCells.map((c) => c.timeframe)));
+                  const isAlreadyActive = Boolean(
+                    botConfig?.symbolConfigs.some((sc) => sc.symbol === p.symbol)
+                  );
+                  const isChecked = fxSelected.has(p.symbol);
+                  const minRequired = botConfig?.minPayoutPct ?? 80;
+                  return (
+                    <div
+                      key={p.symbol}
+                      onClick={() =>
+                        setFxSelected((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(p.symbol)) next.delete(p.symbol);
+                          else next.add(p.symbol);
+                          return next;
+                        })
+                      }
+                      className={`p-3 rounded-xl border cursor-pointer flex flex-wrap items-center justify-between gap-3 transition-all ${
+                        isChecked
+                          ? "bg-emerald-500/10 border-emerald-400/50"
+                          : "bg-[#07090E] border-white/10 hover:border-white/25"
+                      }`}
+                    >
+                      <div className="flex items-center gap-3">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => {}}
+                          className="accent-emerald-400"
+                        />
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-mono font-bold text-white">{p.symbol}</span>
+                            <span
+                              className={`px-2 py-0.5 rounded text-[11px] font-mono font-bold ${
+                                !p.livePayoutKnown
+                                  ? "bg-white/5 text-slate-400"
+                                  : p.payoutPct >= minRequired
+                                  ? "bg-emerald-500/20 text-emerald-300"
+                                  : "bg-amber-500/20 text-amber-300"
+                              }`}
+                            >
+                              {p.livePayoutKnown && p.payoutPct > 0 ? `${p.payoutPct}%` : "N/A"}
+                            </span>
+                            {!p.isOpen && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 font-mono">
+                                Closed
+                              </span>
+                            )}
+                            {isAlreadyActive && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 font-mono">
+                                Active
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-400 mt-0.5 font-mono">
+                            {profTfs.length > 0
+                              ? `${profTfs.length} profitable TF(s): ${profTfs.join(", ")}`
+                              : `Uses active TFs (${(botConfig?.allowedTimeframes || ["1m", "2m", "3m", "5m"]).join(", ")})`}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="p-4 border-t border-white/10 flex flex-wrap items-center justify-between gap-3 bg-[#07090E]">
+              <span className="text-xs text-slate-400 font-mono">
+                {fxSelected.size} pair(s) selected
+              </span>
+              <button
+                type="button"
+                disabled={fxAdding || fxSelected.size === 0 || !botConfig}
+                onClick={async () => {
+                  if (!botConfig || fxSelected.size === 0) return;
+                  setFxAdding(true);
+                  try {
+                    const existingMap = new Map(
+                      botConfig.symbolConfigs.map((sc) => [sc.symbol, sc])
+                    );
+                    const allStratIds = ALL_BINARY_STRATEGIES.map((s) => s.id);
+                    const fallbackTfs: BinaryTimeframe[] =
+                      botConfig.allowedTimeframes && botConfig.allowedTimeframes.length > 0
+                        ? botConfig.allowedTimeframes
+                        : ["1m", "2m", "3m", "5m"];
+                    const unionTfs = new Set<BinaryTimeframe>(fallbackTfs);
+
+                    fxSelected.forEach((sym) => {
+                      const profCells = (fxScanReport?.cells || []).filter(
+                        (c) => c.symbol === sym && c.profitable
+                      );
+                      if (profCells.length > 0) {
+                        const byTf: Partial<Record<BinaryTimeframe, BinaryStrategyId[]>> = {};
+                        const tfSet = new Set<BinaryTimeframe>();
+                        const stratSet = new Set<BinaryStrategyId>();
+                        for (const c of profCells) {
+                          tfSet.add(c.timeframe);
+                          unionTfs.add(c.timeframe);
+                          stratSet.add(c.strategyId);
+                          byTf[c.timeframe] = byTf[c.timeframe] || [];
+                          if (!byTf[c.timeframe]!.includes(c.strategyId)) {
+                            byTf[c.timeframe]!.push(c.strategyId);
+                          }
+                        }
+                        existingMap.set(sym, {
+                          symbol: sym,
+                          label: sym,
+                          timeframes: Array.from(tfSet),
+                          enabledStrategies: Array.from(stratSet),
+                          strategiesByTimeframe: byTf,
+                          bypassPayoutFilter: true,
+                        });
+                      } else {
+                        existingMap.set(sym, {
+                          symbol: sym,
+                          label: sym,
+                          timeframes: fallbackTfs,
+                          enabledStrategies: allStratIds,
+                          bypassPayoutFilter: true,
+                        });
+                      }
+                    });
+
+                    const nextConfigs = Array.from(existingMap.values());
+                    const totalCharts = nextConfigs.reduce(
+                      (s, c) => s + (c.timeframes?.length || 0),
+                      0
+                    );
+                    await updateBotConfig(
+                      {
+                        accountMode: "POCKET_OPTION",
+                        symbolConfigs: nextConfigs,
+                        allowedTimeframes: Array.from(unionTfs),
+                        tradeMarketScope: "FOREX",
+                      },
+                      `Added ${fxSelected.size} Forex pair(s) (${totalCharts} simultaneous charts)`
+                    );
+                    setFxSelected(new Set());
+                    setFxModalOpen(false);
+                    await handleScanNow();
+                  } finally {
+                    setFxAdding(false);
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-bold text-xs flex items-center gap-1.5"
+              >
+                {fxAdding ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Zap className="w-3.5 h-3.5" />}
+                Add &amp; Scan All Charts Simultaneously
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* MARKET PICKER MODAL */}
       {botConfig && (

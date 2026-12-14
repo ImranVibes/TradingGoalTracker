@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { withBinaryTenant } from "@/lib/binaryAuth";
 import { callPocketOptionBridge } from "@/lib/pocketOptionBridge";
-import { fetchDerivCandles } from "@/lib/derivClient";
+import { fetchHistData1mCandles } from "@/lib/histDataClient";
+import { resampleCandlesFrom1m } from "@/lib/pocketOptionAutoScan";
 
 export const dynamic = "force-dynamic";
 
@@ -29,13 +30,16 @@ export async function GET(req: NextRequest) {
       return NextResponse.json(bridge.data, { status: 200 });
     }
 
-    // Fallback for real Forex pairs when bridge is disconnected or weekend market is closed
+    // Fallback for real Forex pairs when bridge is disconnected or weekend market is closed (HistData, no Deriv)
     if (!asset.endsWith("_otc") && /^[A-Z]{6}$/i.test(asset)) {
-      const fallback = await fetchDerivCandles(undefined, `frx${asset.toUpperCase()}`, granSec, countNum).catch(
-        () => []
-      );
-      if (fallback.length >= 10) {
-        return NextResponse.json({ candles: fallback, source: "FALLBACK" }, { status: 200 });
+      const mins = Math.max(1, Math.round(granSec / 60));
+      const days = Math.min(60, Math.max(7, Math.ceil((countNum * mins) / 900) + 5));
+      const hist1m = await fetchHistData1mCandles(asset.toUpperCase(), days).catch(() => []);
+      if (hist1m.length >= 40) {
+        const resampled = resampleCandlesFrom1m(hist1m, mins).slice(-countNum);
+        if (resampled.length >= 10) {
+          return NextResponse.json({ candles: resampled, source: "HISTDATA" }, { status: 200 });
+        }
       }
     }
 

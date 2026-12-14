@@ -137,6 +137,7 @@ export interface SymbolBinaryConfig {
   expiryCandlesOverride?: number; // 0 or undefined = use strategy default
   enabledStrategies: BinaryStrategyId[];
   strategiesByTimeframe?: Partial<Record<BinaryTimeframe, BinaryStrategyId[]>>;
+  bypassPayoutFilter?: boolean;
 }
 
 export interface BinaryBotConfig {
@@ -911,6 +912,8 @@ export async function executeBinaryTradeNow(params: {
       };
     }
     const minRequiredPayout = config.minPayoutPct ?? 80;
+    const symbolCfg = config.symbolConfigs.find((sc) => sc.symbol === params.symbol);
+    const bypassPayout = Boolean(symbolCfg?.bypassPayoutFilter);
     let liveMatchedPayoutPct: number | undefined;
     try {
       const poPayoutData = await getPocketOptionPayouts();
@@ -925,7 +928,7 @@ export async function executeBinaryTradeNow(params: {
             error: `${params.symbol} is currently closed on Pocket Option.`,
           };
         }
-        if (matched.livePayoutKnown && matched.payoutPct < minRequiredPayout) {
+        if (matched.livePayoutKnown && matched.payoutPct < minRequiredPayout && !bypassPayout) {
           return {
             ok: false,
             error: `${params.symbol} live payout is ${matched.payoutPct}%, below your ${minRequiredPayout}% minimum requirement.`,
