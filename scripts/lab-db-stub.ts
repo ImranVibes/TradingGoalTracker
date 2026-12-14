@@ -6,3 +6,6 @@ export async function getSettingValue<T = unknown>(): Promise<T | null> {
 export async function setSettingValue(): Promise<void> {
   return;
 }
+export async function updateSettingValue<T = unknown>(_k: string, fn: (cur: T | null) => T): Promise<T> {
+  return fn(null);
+}

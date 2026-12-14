@@ -56,6 +56,10 @@ export type GoldStrategyId =
   | "NR7_BREAKOUT"
   | "EMA9_20_CROSS"
   | "SCALP_SILVER_BULLET_NY"
+  | "UT_BOT_EMA_ADX"
+  | "MACD_PULLBACK_PRO"
+  | "SWING_MIGRATION"
+  | "OVERNIGHT_RANGE_BREAK"
   // Not a real strategy: id for the 24/7 monitor pulse signal so it never borrows a real
   // strategy's name in the feed, stats or Telegram.
   | "LIVE_FLOW_MONITOR";
@@ -193,6 +197,10 @@ export const ALL_GOLD_STRATEGIES: {
   { id: "NR7_BREAKOUT", name: "NR7 Compression Breakout", category: "Breakout", desc: "5-yr XAU/USD verified (15m, 59% WR / PF 1.22): 7-bar narrowest range compression breakout with >=1.3x vol & HTF alignment" },
   { id: "EMA9_20_CROSS", name: "EMA 9/20 Momentum Cross", category: "Trend", desc: "5-yr XAU/USD verified (1h, PF 1.65 / DD $25): EMA9/20 trend cross above EMA50 with ADX >= 22 & HTF confluence" },
   { id: "SCALP_SILVER_BULLET_NY", name: "Scalp: NY Silver Bullet FVG", category: "ICT / SMC", desc: "5-yr XAU/USD verified (1m, 61.4% WR, +$154.97 ex-news): 14:00 UTC (10-11 AM EST) FVG retest + 4H trend" },
+  { id: "UT_BOT_EMA_ADX", name: "UT Bot + EMA200 + ADX", category: "Trend", desc: "Blind-verified (5m/15m/1h, 60-68% WR, PF 1.61-1.67): UT Bot ATR trailing flip + EMA200 + ADX >= 20" },
+  { id: "MACD_PULLBACK_PRO", name: "MACD Regime Pullback", category: "Orderflow", desc: "Blind-verified (30m/1h, PF 1.49-1.80): Slow MACD(24,52) regime + Fast MACD(12,26) release + EMA200" },
+  { id: "SWING_MIGRATION", name: "Structural Swing Migration", category: "ICT / SMC", desc: "Blind-verified (1h, +$294.95 / PF 1.32): Strict pivot HH+HL / LH+LL migration (>= 0.25 ATR)" },
+  { id: "OVERNIGHT_RANGE_BREAK", name: "Overnight Range Breakout", category: "Breakout", desc: "Blind-verified (5m/15m, +$77-$130 / PF 1.82-2.40): 00:00-07:00 UTC range breakout with orderflow" },
 ];
 
 export const SCALP_GOLD_STRATEGIES = ALL_GOLD_STRATEGIES.filter((s) => s.id.startsWith("SCALP_"));
@@ -286,6 +294,10 @@ export const VERIFIED_STRATEGY_BADGES: Partial<Record<GoldStrategyId, string>> =
   SCALP_BB_RSI_SNAPBACK: "4m: 54.7% WR • PF 1.20",
   SCALP_H1_M15_CONFLUENCE: "3m: +$111 • OOS +$162",
   SCALP_VOL_THRUST_RETRACE: "3m: +$46 • OOS +$75",
+  UT_BOT_EMA_ADX: "5m/15m/1h: 60–68% WR • PF 1.61–1.67",
+  OVERNIGHT_RANGE_BREAK: "5m/15m: +$77–$130 • PF 1.82–2.40",
+  MACD_PULLBACK_PRO: "30m/1h: PF 1.49–1.80 • OOS +",
+  SWING_MIGRATION: "1h: +$295 • PF 1.32 • OOS +$28",
 };
 
 export function getEffectiveStrategiesForTimeframe(

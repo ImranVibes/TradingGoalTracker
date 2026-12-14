@@ -562,5 +562,206 @@ export function evaluateProStrategies(
     }
   }
 
+  // 13. UT Bot + EMA200 + ADX (ported from ut_bot_ema_adx.mq5, closed-bar non-repainting)
+  if (enabled.has("UT_BOT_EMA_ADX") && n >= 60 && adx >= 20) {
+    const keyMult = 1.5;
+    const nLoss = keyMult * atr;
+    let trail = candles[0].close;
+    let trailPrev = trail;
+    for (let j = 1; j < n; j++) {
+      trailPrev = trail;
+      const c = candles[j].close;
+      const cp = candles[j - 1].close;
+      if (c > trail && cp > trail) trail = Math.max(trail, c - nLoss);
+      else if (c < trail && cp < trail) trail = Math.min(trail, c + nLoss);
+      else if (c > trail) trail = c - nLoss;
+      else trail = c + nLoss;
+    }
+    if (prev.close <= trailPrev && last.close > trail && last.close > ema200) {
+      out.push({
+        id: "UT_BOT_EMA_ADX",
+        label: "UT Bot + EMA200 + ADX",
+        side: "BUY",
+        confidence: 78,
+        reason: `UT Bot bullish flip > $${trail.toFixed(2)} above EMA200 (ADX ${adx.toFixed(1)})`,
+        isTrend: true,
+        isMeanRevert: false,
+        allowChop: false,
+        slMult: 1.5,
+      });
+    } else if (prev.close >= trailPrev && last.close < trail && last.close < ema200) {
+      out.push({
+        id: "UT_BOT_EMA_ADX",
+        label: "UT Bot + EMA200 + ADX",
+        side: "SELL",
+        confidence: 78,
+        reason: `UT Bot bearish flip < $${trail.toFixed(2)} below EMA200 (ADX ${adx.toFixed(1)})`,
+        isTrend: true,
+        isMeanRevert: false,
+        allowChop: false,
+        slMult: 1.5,
+      });
+    }
+  }
+
+  // 14. MACD Regime Pullback (ported from arrow_macd_pullback.mq5, closed-bar non-repainting)
+  if (enabled.has("MACD_PULLBACK_PRO") && n >= 80) {
+    const emaSeries = (len: number) => {
+      const k = 2 / (len + 1);
+      const arr = new Array<number>(n);
+      arr[0] = candles[0].close;
+      for (let j = 1; j < n; j++) arr[j] = candles[j].close * k + arr[j - 1] * (1 - k);
+      return arr;
+    };
+    const emaArr = (vals: number[], len: number) => {
+      const k = 2 / (len + 1);
+      const arr = new Array<number>(vals.length);
+      arr[0] = vals[0];
+      for (let j = 1; j < vals.length; j++) arr[j] = vals[j] * k + arr[j - 1] * (1 - k);
+      return arr;
+    };
+    const e12 = emaSeries(12);
+    const e26 = emaSeries(26);
+    const e24 = emaSeries(24);
+    const e52 = emaSeries(52);
+    const fastMacd = e12.map((v, j) => v - e26[j]);
+    const fastSig = emaArr(fastMacd, 9);
+    const slowMacd = e24.map((v, j) => v - e52[j]);
+    const sm = slowMacd[n - 1];
+    const fm = fastMacd[n - 1];
+    const fs = fastSig[n - 1];
+    const fmPrev = fastMacd[n - 2];
+    const fsPrev = fastSig[n - 2];
+    const dippedNeg = fastMacd.slice(Math.max(0, n - 12), n - 1).some((v) => v < 0);
+    const poppedPos = fastMacd.slice(Math.max(0, n - 12), n - 1).some((v) => v > 0);
+    if (sm > 0 && dippedNeg && fmPrev <= fsPrev && fm > fs && last.close > ema200 && buyPressure >= 0.54) {
+      out.push({
+        id: "MACD_PULLBACK_PRO",
+        label: "MACD Regime Pullback",
+        side: "BUY",
+        confidence: 77,
+        reason: `Slow MACD bullish regime + Fast MACD pullback cross up`,
+        isTrend: true,
+        isMeanRevert: false,
+        allowChop: false,
+        slMult: 1.5,
+      });
+    } else if (sm < 0 && poppedPos && fmPrev >= fsPrev && fm < fs && last.close < ema200 && sellPressure >= 0.54) {
+      out.push({
+        id: "MACD_PULLBACK_PRO",
+        label: "MACD Regime Pullback",
+        side: "SELL",
+        confidence: 77,
+        reason: `Slow MACD bearish regime + Fast MACD pullback cross down`,
+        isTrend: true,
+        isMeanRevert: false,
+        allowChop: false,
+        slMult: 1.5,
+      });
+    }
+  }
+
+  // 15. Structural Swing Migration (ported from Structural_Swing_Migration_BUY_v1_01.mq5 + symmetric SELL)
+  if (enabled.has("SWING_MIGRATION") && n >= 60) {
+    const wing = 4;
+    const highsIdx: number[] = [];
+    const lowsIdx: number[] = [];
+    const startIdx = Math.max(wing, n - 45);
+    for (let j = startIdx; j <= n - 1 - wing; j++) {
+      let isH = true;
+      let isL = true;
+      for (let q = j - wing; q <= j + wing; q++) {
+        if (q === j) continue;
+        if (candles[j].high <= candles[q].high) isH = false;
+        if (candles[j].low >= candles[q].low) isL = false;
+      }
+      if (isH) highsIdx.push(j);
+      if (isL) lowsIdx.push(j);
+    }
+    if (highsIdx.length >= 2 && lowsIdx.length >= 2) {
+      const hp = candles[highsIdx[highsIdx.length - 2]].high;
+      const hn = candles[highsIdx[highsIdx.length - 1]].high;
+      const lp = candles[lowsIdx[lowsIdx.length - 2]].low;
+      const ln = candles[lowsIdx[lowsIdx.length - 1]].low;
+      const mig = 0.25 * atr;
+      const bullCloseLoc = range > 0 ? (last.close - last.low) / range : 0.5;
+      const bearCloseLoc = range > 0 ? (last.high - last.close) / range : 0.5;
+      if (hn - hp >= mig && ln - lp >= mig && last.close > last.open && bullCloseLoc >= 0.7 && last.close > ema200) {
+        out.push({
+          id: "SWING_MIGRATION",
+          label: "Structural Swing Migration",
+          side: "BUY",
+          confidence: 78,
+          reason: `Bullish swing migration (HH +$${(hn - hp).toFixed(1)}, HL +$${(ln - lp).toFixed(1)})`,
+          isTrend: true,
+          isMeanRevert: false,
+          allowChop: false,
+          slMult: 1.5,
+        });
+      } else if (hp - hn >= mig && lp - ln >= mig && last.close < last.open && bearCloseLoc >= 0.7 && last.close < ema200) {
+        out.push({
+          id: "SWING_MIGRATION",
+          label: "Structural Swing Migration",
+          side: "SELL",
+          confidence: 78,
+          reason: `Bearish swing migration (LH -$${(hp - hn).toFixed(1)}, LL -$${(lp - ln).toFixed(1)})`,
+          isTrend: true,
+          isMeanRevert: false,
+          allowChop: false,
+          slMult: 1.5,
+        });
+      }
+    }
+  }
+
+  // 17. Overnight Range Breakout (ported from Gold Breakout 15M [WillyAlgoTrader], closed-bar non-repainting)
+  if (enabled.has("OVERNIGHT_RANGE_BREAK") && n >= 40) {
+    const lastDt = new Date(last.time * 1000);
+    const dayKey = `${lastDt.getUTCFullYear()}-${lastDt.getUTCMonth()}-${lastDt.getUTCDate()}`;
+    const hr = lastDt.getUTCHours();
+    if (hr >= 7 && hr < 20) {
+      let rHigh = -Infinity;
+      let rLow = Infinity;
+      let rCount = 0;
+      for (let j = Math.max(0, n - 120); j < n - 1; j++) {
+        const dt = new Date(candles[j].time * 1000);
+        const dk = `${dt.getUTCFullYear()}-${dt.getUTCMonth()}-${dt.getUTCDate()}`;
+        const h = dt.getUTCHours();
+        if (dk === dayKey && h >= 0 && h < 7) {
+          if (candles[j].high > rHigh) rHigh = candles[j].high;
+          if (candles[j].low < rLow) rLow = candles[j].low;
+          rCount++;
+        }
+      }
+      if (rCount >= 4 && Number.isFinite(rHigh) && Number.isFinite(rLow) && rHigh > rLow) {
+        if (prev.close <= rHigh && last.close > rHigh && buyPressure >= 0.54) {
+          out.push({
+            id: "OVERNIGHT_RANGE_BREAK",
+            label: "Overnight Range Breakout",
+            side: "BUY",
+            confidence: 78,
+            reason: `Overnight range (00-07 UTC) breakout > $${rHigh.toFixed(2)}`,
+            isTrend: true,
+            isMeanRevert: false,
+            allowChop: true,
+            slMult: 1.6,
+          });
+        } else if (prev.close >= rLow && last.close < rLow && sellPressure >= 0.54) {
+          out.push({
+            id: "OVERNIGHT_RANGE_BREAK",
+            label: "Overnight Range Breakout",
+            side: "SELL",
+            confidence: 78,
+            reason: `Overnight range (00-07 UTC) breakdown < $${rLow.toFixed(2)}`,
+            isTrend: true,
+            isMeanRevert: false,
+            allowChop: true,
+            slMult: 1.6,
+          });
+        }
+      }
+    }
+  }
+
   return out;
 }
