@@ -601,7 +601,16 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
       );
     }
 
+    const liveMark =
+      (liveMarkPriceProp && Number.isFinite(liveMarkPriceProp) ? liveMarkPriceProp : undefined) ??
+      candles[candles.length - 1]?.close;
     for (const pos of positions) {
+      const mark = liveMark ?? pos.entryPrice;
+      const livePnl =
+        typeof pos.unrealizedPnl === "number" && Number.isFinite(pos.unrealizedPnl)
+          ? pos.unrealizedPnl
+          : Number(((pos.side === "BUY" ? mark - pos.entryPrice : pos.entryPrice - mark) * pos.lots * contractSize).toFixed(2));
+      const pnlTag = `${livePnl >= 0 ? "+" : "-"}$${Math.abs(livePnl).toFixed(2)}`;
       priceLinesRef.current.push(
         candleSeriesRef.current.createPriceLine({
           price: pos.entryPrice,
@@ -609,10 +618,11 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
           lineWidth: 2,
           lineStyle: LineStyle.Solid,
           axisLabelVisible: true,
-          title: `${pos.side} ${pos.lots}`,
+          title: `${pos.side} ${pos.lots} • ${pnlTag}`,
         })
       );
       if (pos.stopLoss) {
+        const slUsd = (pos.side === "BUY" ? pos.stopLoss - pos.entryPrice : pos.entryPrice - pos.stopLoss) * pos.lots * contractSize;
         priceLinesRef.current.push(
           candleSeriesRef.current.createPriceLine({
             price: pos.stopLoss,
@@ -620,11 +630,12 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
             lineWidth: 1,
             lineStyle: LineStyle.Dotted,
             axisLabelVisible: true,
-            title: "SL",
+            title: `SL ${slUsd >= 0 ? "+" : "-"}$${Math.abs(slUsd).toFixed(2)}`,
           })
         );
       }
       if (pos.takeProfit) {
+        const tpUsd = (pos.side === "BUY" ? pos.takeProfit - pos.entryPrice : pos.entryPrice - pos.takeProfit) * pos.lots * contractSize;
         priceLinesRef.current.push(
           candleSeriesRef.current.createPriceLine({
             price: pos.takeProfit,
@@ -632,14 +643,14 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
             lineWidth: 1,
             lineStyle: LineStyle.Dotted,
             axisLabelVisible: true,
-            title: "TP",
+            title: `TP ${tpUsd >= 0 ? "+" : "-"}$${Math.abs(tpUsd).toFixed(2)}`,
           })
         );
       }
     }
 
     setSvgTick((t) => t + 1);
-  }, [candles, positions, signals, indicators, mode, timeframe, focusTimestamp]);
+  }, [candles, positions, signals, indicators, mode, timeframe, focusTimestamp, liveMarkPriceProp, contractSize]);
 
   // Jump to selected date if requested
   useEffect(() => {
@@ -963,11 +974,9 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
                       {isDragging && dragLevel?.invalid ? (
                         <span className="text-[9px] text-amber-300">Crosses Market</span>
                       ) : (
-                        isDragging && (
-                          <span className="text-[9px] opacity-90">
-                            ({diffUsd >= 0 ? "+" : ""}${diffUsd})
-                          </span>
-                        )
+                        <span className="text-[9px] opacity-95">
+                          ({diffUsd >= 0 ? "+" : "-"}${Math.abs(diffUsd).toFixed(2)})
+                        </span>
                       )}
                       <span className="opacity-70">{lockLevels ? "🔒" : "⇅"}</span>
                     </button>
