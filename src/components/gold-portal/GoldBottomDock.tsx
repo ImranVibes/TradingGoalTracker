@@ -994,7 +994,27 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                               </td>
                               <td className="py-2 pr-3 text-slate-400">${Number(d.commission).toFixed(4)}</td>
                               <td className={`py-2 text-right font-bold whitespace-nowrap ${Number(d.netPnl) >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
-                                {Number(d.netPnl) >= 0 ? "+" : ""}${Number(d.netPnl).toFixed(2)}
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  {(() => {
+                                    const net = Number(d.netPnl || 0);
+                                    const r = String((d as any).exitReason || (d as any).forensicDiagnosis || "").toUpperCase();
+                                    const isBe = r.includes("BREAKEVEN") || /\bBE\b/.test(r) || (Math.abs(net) < 0.02 && !r.includes("SL") && !r.includes("STOP"));
+                                    const isSl = r.includes("SL") || r.includes("STOP LOSS") || r.includes("STOPPED") || (!r.includes("TP") && net < 0);
+                                    const tag = isBe ? "BE" : isSl ? "SL" : "TP";
+                                    const cls =
+                                      tag === "SL"
+                                        ? "bg-rose-500/15 text-rose-300 border border-rose-500/30"
+                                        : tag === "BE"
+                                        ? "bg-teal-500/15 text-teal-300 border border-teal-500/30"
+                                        : "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30";
+                                    return (
+                                      <span className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase ${cls}`}>
+                                        {tag}
+                                      </span>
+                                    );
+                                  })()}
+                                  <span>{Number(d.netPnl) >= 0 ? "+" : ""}${Number(d.netPnl).toFixed(2)}</span>
+                                </div>
                               </td>
                             </tr>
                             {isOpen && (
@@ -1222,7 +1242,27 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                                 {t.forensicDiagnosis || t.exitReason}
                               </td>
                               <td className={`py-2 text-right font-bold whitespace-nowrap ${t.netPnl >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
-                                {t.netPnl >= 0 ? "+" : ""}${t.netPnl.toFixed(2)}
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  {(() => {
+                                    const net = Number(t.netPnl || 0);
+                                    const r = String(t.exitReason || t.forensicDiagnosis || "").toUpperCase();
+                                    const isBe = r.includes("BREAKEVEN") || /\bBE\b/.test(r) || (Math.abs(net) < 0.02 && !r.includes("SL") && !r.includes("STOP"));
+                                    const isSl = r.includes("SL") || r.includes("STOP LOSS") || r.includes("STOPPED") || (!r.includes("TP") && net < 0);
+                                    const tag = isBe ? "BE" : isSl ? "SL" : "TP";
+                                    const cls =
+                                      tag === "SL"
+                                        ? "bg-rose-500/15 text-rose-300 border border-rose-500/30"
+                                        : tag === "BE"
+                                        ? "bg-teal-500/15 text-teal-300 border border-teal-500/30"
+                                        : "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30";
+                                    return (
+                                      <span className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase ${cls}`}>
+                                        {tag}
+                                      </span>
+                                    );
+                                  })()}
+                                  <span>{t.netPnl >= 0 ? "+" : ""}${t.netPnl.toFixed(2)}</span>
+                                </div>
                               </td>
                             </tr>
                             {isOpen && (

@@ -75,12 +75,19 @@ export async function POST(req: NextRequest) {
     if (body.action === "reset") {
       const startBal = Number(body.startingBalance || state.settings.startingBalance || DEFAULT_LOCAL_DEMO_SETTINGS.startingBalance);
       state.settings.startingBalance = startBal;
+      state.settings.streakResetAtMs = Date.now();
       state.balance = startBal;
       state.peakEquity = startBal;
       state.positions = [];
       state.pendingOrders = [];
       state.closedTrades = [];
       await saveLocalDemoAccount(state, userId);
+      const { updateGoldEngineState } = await import("@/lib/goldEngine");
+      await updateGoldEngineState((s) => ({
+        ...s,
+        lastSignalId: undefined,
+        lastAutoOrderAt: 0,
+      }), userId);
       return NextResponse.json({ success: true, reset: true });
     }
 

@@ -17,29 +17,48 @@ export async function sendGoldTelegramMessage(htmlText: string): Promise<boolean
   const chatId = (process.env.TELEGRAM_CHAT_ID || "").trim();
   if (!token || !chatId) return false;
 
-  try {
-    const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        chat_id: chatId,
-        text: htmlText,
-        parse_mode: "HTML",
-        disable_web_page_preview: true,
-      }),
-      cache: "no-store",
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!res.ok) {
-      const errBody = await res.text().catch(() => "");
-      console.warn(`[goldTelegram] sendMessage failed HTTP ${res.status}: ${errBody.slice(0, 200)}`);
+  const maxAttempts = 3;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text: htmlText,
+          parse_mode: "HTML",
+          disable_web_page_preview: true,
+        }),
+        cache: "no-store",
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (res.ok) return true;
+      const rawText = await res.text().catch(() => "");
+      let retryAfterSec = 0;
+      try {
+        const parsed = JSON.parse(rawText);
+        retryAfterSec = Number(parsed?.parameters?.retry_after || 0);
+      } catch {
+        // ignore non-JSON body
+      }
+      const isRetryable = res.status === 429 || res.status >= 500;
+      if (isRetryable && attempt < maxAttempts) {
+        const delayMs = retryAfterSec > 0 ? Math.min(10_000, retryAfterSec * 1000) : 500 * attempt * attempt;
+        await new Promise((r) => setTimeout(r, delayMs));
+        continue;
+      }
+      console.warn(`[goldTelegram] sendMessage failed HTTP ${res.status}: ${rawText.slice(0, 200)}`);
+      return false;
+    } catch (err) {
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 500 * attempt * attempt));
+        continue;
+      }
+      console.warn(`[goldTelegram] sendMessage network error: ${err instanceof Error ? err.message : String(err)}`);
       return false;
     }
-    return true;
-  } catch (err) {
-    console.warn(`[goldTelegram] sendMessage network error: ${err instanceof Error ? err.message : String(err)}`);
-    return false;
   }
+  return false;
 }
 
 const recentErrorSent = new Map<string, number>();

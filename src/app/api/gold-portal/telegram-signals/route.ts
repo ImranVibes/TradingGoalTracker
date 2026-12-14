@@ -153,16 +153,26 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: res.ok, ...res });
     }
 
-    if (action === "reset_balance") {
+    if (action === "reset_balance" || action === "reset_all") {
       const nextInitial = Math.max(10, Number(body?.initialBalanceUsd || 1000));
+      const clearHistory = action === "reset_all" || Boolean(body?.clearHistory);
       const nextCfg = await saveGoldTelegramSignalConfig({ initialBalanceUsd: nextInitial });
       const state = await getGoldTelegramSignalState();
       state.currentBalanceUsd = nextInitial;
       state.peakBalanceUsd = nextInitial;
       state.lastMilestonePct = 0;
+      state.lastPublishedAt = 0;
+      state.dailyPublishedCount = 0;
+      if (clearHistory) {
+        state.activeSignals = [];
+        state.completedSignals = [];
+        state.shadowSignals = [];
+        state.failedDeliveries = [];
+      }
       await saveGoldTelegramSignalState(state);
       return NextResponse.json({
         success: true,
+        clearedHistory: clearHistory,
         config: nextCfg,
         accountGrowth: {
           initialBalanceUsd: nextInitial,

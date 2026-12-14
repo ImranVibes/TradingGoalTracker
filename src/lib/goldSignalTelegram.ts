@@ -333,6 +333,44 @@ export function decodeEscapedUnicode(text: string): string {
     .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
 }
 
+async function fetchTelegramWithRetry(
+  url: string,
+  buildInit: () => RequestInit,
+  maxAttempts = 3
+): Promise<{ res: Response | null; data: any; error?: string }> {
+  let lastErr = "Telegram network error";
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const init = buildInit();
+      const res = await fetch(url, {
+        ...init,
+        cache: "no-store",
+        signal: AbortSignal.timeout(12_000),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.ok) {
+        return { res, data };
+      }
+      const retryAfterSec = Number(data?.parameters?.retry_after || 0);
+      const isRetryable = res.status === 429 || res.status >= 500;
+      lastErr = String(data?.description || `Telegram HTTP ${res.status}`);
+      if (isRetryable && attempt < maxAttempts) {
+        const delayMs = retryAfterSec > 0 ? Math.min(10_000, retryAfterSec * 1000) : 500 * attempt * attempt;
+        await new Promise((r) => setTimeout(r, delayMs));
+        continue;
+      }
+      return { res, data, error: lastErr };
+    } catch (err: any) {
+      lastErr = err?.message || "Telegram network error";
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 500 * attempt * attempt));
+        continue;
+      }
+    }
+  }
+  return { res: null, data: {}, error: lastErr };
+}
+
 export async function sendChannelTelegramRaw(params: {
   channelId: string;
   text: string;
@@ -358,28 +396,25 @@ export async function sendChannelTelegramRaw(params: {
     payload.allow_sending_without_reply = true;
   }
 
-  try {
-    const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/${endpoint}`, {
+  const { res, data, error } = await fetchTelegramWithRetry(
+    `https://api.telegram.org/bot${encodeURIComponent(token)}/${endpoint}`,
+    () => ({
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
-      cache: "no-store",
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data?.ok) {
-      return {
-        ok: false,
-        messageId: null,
-        error: String(data?.description || `Telegram HTTP ${res.status}`),
-      };
-    }
+    })
+  );
+  if (!res || !res.ok || !data?.ok) {
     return {
-      ok: true,
-      messageId: Number(data?.result?.message_id || params.editMessageId || 0) || null,
+      ok: false,
+      messageId: null,
+      error: error || String(data?.description || `Telegram HTTP ${res?.status || 0}`),
     };
-  } catch (err: any) {
-    return { ok: false, messageId: null, error: err?.message || "Telegram network error" };
   }
+  return {
+    ok: true,
+    messageId: Number(data?.result?.message_id || params.editMessageId || 0) || null,
+  };
 }
 
 export async function sendChannelTelegramPhoto(params: {
@@ -394,37 +429,36 @@ export async function sendChannelTelegramPhoto(params: {
   if (!token) {
     return { ok: false, messageId: null, error: "TELEGRAM_BOT_TOKEN is not configured" };
   }
-  try {
-    const form = new FormData();
-    form.append("chat_id", chatId);
-    if (params.caption)
-      form.append("caption", Array.from(decodeEscapedUnicode(params.caption)).slice(0, 1024).join(""));
-    if (params.replyToMessageId) {
-      form.append("reply_to_message_id", String(params.replyToMessageId));
-      form.append("allow_sending_without_reply", "true");
-    }
-    const blob = new Blob([new Uint8Array(params.pngBuffer)], { type: "image/png" });
-    form.append("photo", blob, params.filename || "xauusd-chart.png");
-    const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/sendPhoto`, {
-      method: "POST",
-      body: form,
-      cache: "no-store",
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data?.ok) {
+  const { res, data, error } = await fetchTelegramWithRetry(
+    `https://api.telegram.org/bot${encodeURIComponent(token)}/sendPhoto`,
+    () => {
+      const form = new FormData();
+      form.append("chat_id", chatId);
+      if (params.caption)
+        form.append("caption", Array.from(decodeEscapedUnicode(params.caption)).slice(0, 1024).join(""));
+      if (params.replyToMessageId) {
+        form.append("reply_to_message_id", String(params.replyToMessageId));
+        form.append("allow_sending_without_reply", "true");
+      }
+      const blob = new Blob([new Uint8Array(params.pngBuffer)], { type: "image/png" });
+      form.append("photo", blob, params.filename || "xauusd-chart.png");
       return {
-        ok: false,
-        messageId: null,
-        error: String(data?.description || `Telegram HTTP ${res.status}`),
+        method: "POST",
+        body: form,
       };
     }
+  );
+  if (!res || !res.ok || !data?.ok) {
     return {
-      ok: true,
-      messageId: Number(data?.result?.message_id || 0) || null,
+      ok: false,
+      messageId: null,
+      error: error || String(data?.description || `Telegram HTTP ${res?.status || 0}`),
     };
-  } catch (err: any) {
-    return { ok: false, messageId: null, error: err?.message || "Telegram photo network error" };
   }
+  return {
+    ok: true,
+    messageId: Number(data?.result?.message_id || 0) || null,
+  };
 }
 
 export async function pinChannelTelegramMessage(channelId: string, messageId: number | null): Promise<void> {
@@ -485,34 +519,35 @@ export async function verifyTelegramChannelPermissions(channelId: string): Promi
   if (!token) return { ok: false, error: "TELEGRAM_BOT_TOKEN is not configured" };
 
   try {
-    const meRes = await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/getMe`, {
-      cache: "no-store",
-    });
-    const meData = await meRes.json();
-    if (!meRes.ok || !meData?.ok) {
-      return { ok: false, error: meData?.description || "Bot token invalid" };
+    const me = await fetchTelegramWithRetry(
+      `https://api.telegram.org/bot${encodeURIComponent(token)}/getMe`,
+      () => ({ method: "GET" })
+    );
+    const meData = me.data;
+    if (!me.res || !me.res.ok || !meData?.ok) {
+      return { ok: false, error: me.error || meData?.description || "Bot token invalid" };
     }
     const botId = meData.result.id;
 
-    const chatRes = await fetch(
+    const chat = await fetchTelegramWithRetry(
       `https://api.telegram.org/bot${encodeURIComponent(token)}/getChat?chat_id=${encodeURIComponent(chatId)}`,
-      { cache: "no-store" }
+      () => ({ method: "GET" })
     );
-    const chatData = await chatRes.json();
-    if (!chatRes.ok || !chatData?.ok) {
-      return { ok: false, error: chatData?.description || "Channel not reachable" };
+    const chatData = chat.data;
+    if (!chat.res || !chat.res.ok || !chatData?.ok) {
+      return { ok: false, error: chat.error || chatData?.description || "Channel not reachable" };
     }
 
-    const memberRes = await fetch(
+    const member = await fetchTelegramWithRetry(
       `https://api.telegram.org/bot${encodeURIComponent(token)}/getChatMember?chat_id=${encodeURIComponent(chatId)}&user_id=${botId}`,
-      { cache: "no-store" }
+      () => ({ method: "GET" })
     );
-    const memberData = await memberRes.json();
-    if (!memberRes.ok || !memberData?.ok) {
+    const memberData = member.data;
+    if (!member.res || !member.res.ok || !memberData?.ok) {
       return {
         ok: false,
         chatTitle: chatData.result?.title,
-        error: memberData?.description || "Unable to verify bot membership",
+        error: member.error || memberData?.description || "Unable to verify bot membership",
       };
     }
 

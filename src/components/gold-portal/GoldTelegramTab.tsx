@@ -649,18 +649,34 @@ export default function GoldTelegramTab() {
                   />
                 )}
               </div>
-              <button
-                type="button"
-                disabled={busy === "reset_balance"}
-                onClick={() =>
-                  void callAction("reset_balance", {
-                    initialBalanceUsd: config.initialBalanceUsd || 1000,
-                  })
-                }
-                className="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-amber-300"
-              >
-                {busy === "reset_balance" ? "Resetting..." : "Set / Reset Balance"}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={busy === "reset_balance" || busy === "reset_all"}
+                  onClick={() =>
+                    void callAction("reset_balance", {
+                      initialBalanceUsd: config.initialBalanceUsd || 1000,
+                    })
+                  }
+                  className="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-amber-300"
+                >
+                  {busy === "reset_balance" ? "Resetting..." : "Set / Reset Balance"}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy === "reset_balance" || busy === "reset_all"}
+                  onClick={() =>
+                    void callAction("reset_all", {
+                      initialBalanceUsd: config.initialBalanceUsd || 1000,
+                      clearHistory: true,
+                    })
+                  }
+                  className="px-2.5 py-1.5 rounded bg-rose-950/60 hover:bg-rose-900/70 border border-rose-700/50 text-[11px] font-semibold text-rose-200"
+                  title="Resets virtual balance AND wipes all completed signals, pips won/lost, and cooldowns"
+                >
+                  {busy === "reset_all" ? "Clearing..." : "Reset Balance & Pips"}
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
