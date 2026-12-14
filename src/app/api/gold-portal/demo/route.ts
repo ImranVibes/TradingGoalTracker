@@ -66,6 +66,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, settings: state.settings });
     }
 
+    if (body.action === "reset_streak") {
+      state.settings.streakResetAtMs = Date.now();
+      await saveLocalDemoAccount(state, userId);
+      return NextResponse.json({ success: true, streakResetAtMs: state.settings.streakResetAtMs });
+    }
+
     if (body.action === "reset") {
       const startBal = Number(body.startingBalance || state.settings.startingBalance || DEFAULT_LOCAL_DEMO_SETTINGS.startingBalance);
       state.settings.startingBalance = startBal;

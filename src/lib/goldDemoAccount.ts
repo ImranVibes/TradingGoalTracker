@@ -18,6 +18,7 @@ export interface LocalDemoSettings {
   maxDrawdownPct: number;
   maxConsecutiveLosses: number;
   maxMarginUsagePct: number;
+  streakResetAtMs?: number;
 }
 
 export interface TradeForensicEntryEnv {
@@ -205,7 +206,9 @@ export function computeDemoAccountMetrics(state: LocalDemoAccountState, midPrice
     .reduce((s, t) => s + t.netPnl, 0);
 
   let consecutiveLosses = 0;
+  const resetAfter = state.settings.streakResetAtMs || 0;
   for (const t of state.closedTrades) {
+    if (resetAfter > 0 && t.exitTime <= resetAfter) break;
     if (t.netPnl < 0) consecutiveLosses++;
     else break;
   }
@@ -513,12 +516,14 @@ export function processLocalDemoTick(
       const origRisk = Math.abs(posFinal.entryPrice - posFinal.origStopLoss);
       const favMove = posFinal.side === "BUY" ? exitRef - posFinal.entryPrice : posFinal.entryPrice - exitRef;
 
-      if (opts.autoBreakeven && origRisk > 0.2 && favMove >= origRisk * 0.7) {
+      const isScalpPos = (posFinal.strategy || "").toLowerCase().includes("scalp");
+      const beTriggerR = isScalpPos ? 0.6 : 0.7;
+      if (opts.autoBreakeven && origRisk > 0.2 && favMove >= origRisk * beTriggerR) {
         const beBuffer = Math.max(0.2, origRisk * 0.1);
         const be = Number((posFinal.side === "BUY" ? posFinal.entryPrice + beBuffer : posFinal.entryPrice - beBuffer).toFixed(2));
         if (!posFinal.stopLoss || (posFinal.side === "BUY" ? posFinal.stopLoss < posFinal.entryPrice : posFinal.stopLoss > posFinal.entryPrice)) {
           posFinal.stopLoss = be;
-          events.push(`Moved #${pid} SL to Breakeven+ ($${be}) at 0.7R`);
+          events.push(`Moved #${pid} SL to Breakeven+ ($${be}) at ${beTriggerR}R`);
         }
       }
 

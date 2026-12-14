@@ -218,6 +218,10 @@ export function evaluateScalpingStrategies(params: {
   const e9 = ema9[ema9.length - 1];
   const e20 = ema20[ema20.length - 1];
   const e50 = ema50[ema50.length - 1];
+  const ema200 = closes.length >= 200 ? calcEma(closes, 200) : ema50;
+  const e200 = ema200[ema200.length - 1];
+  const strongBullTrend = last.close > e200 && e9 > e20 && e20 > e50;
+  const strongBearTrend = last.close < e200 && e9 < e20 && e20 < e50;
   const rsi7 = calcRsi(closes, 7);
   const rsi14 = calcRsi(closes, 14);
   const bb = calcBollinger(closes, 20, 2.0);
@@ -444,11 +448,11 @@ export function evaluateScalpingStrategies(params: {
     }
   }
 
-  // 7. Micro Liquidity Sweep & Reclaim (10-bar swing wick sweep + volume)
+  // 7. Micro Liquidity Sweep & Reclaim (10-bar swing wick sweep + volume, never counter-trend vs strong EMA200 trend)
   const sweepWindow = candles.slice(-11, -1);
   const swHi = Math.max(...sweepWindow.map((c) => c.high));
   const swLo = Math.min(...sweepWindow.map((c) => c.low));
-  if (last.low < swLo - 0.15 && last.close > swLo && last.close > last.open && volRatio >= 1.15) {
+  if (!strongBearTrend && last.low < swLo - 0.15 && last.close > swLo && last.close > last.open && volRatio >= 1.25) {
     out.push({
       strategyId: "SCALP_SWEEP_RECLAIM",
       strategyLabel: "Liquidity Sweep Reclaim",
@@ -460,7 +464,7 @@ export function evaluateScalpingStrategies(params: {
       tp3Dist,
       reason: `Swept 10-bar low $${swLo.toFixed(2)} and reclaimed on ${volRatio.toFixed(1)}x vol`,
     });
-  } else if (last.high > swHi + 0.15 && last.close < swHi && last.close < last.open && volRatio >= 1.15) {
+  } else if (!strongBullTrend && last.high > swHi + 0.15 && last.close < swHi && last.close < last.open && volRatio >= 1.25) {
     out.push({
       strategyId: "SCALP_SWEEP_RECLAIM",
       strategyLabel: "Liquidity Sweep Reclaim",

@@ -1774,12 +1774,39 @@ export default function GoldTradingPortalPage() {
                 <strong>TRADE BLOCKED:</strong> {latest.message}
               </span>
             </div>
-            <button
-              onClick={() => setDismissedGuardId(latest.id)}
-              className="text-[11px] text-amber-300 hover:text-white shrink-0 underline"
-            >
-              Dismiss
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {/consecutive/i.test(latest.message || "") && (
+                <button
+                  onClick={async () => {
+                    try {
+                      const res = await fetch("/api/gold-portal/demo", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ action: "reset_streak" }),
+                      });
+                      if (res.ok) {
+                        setDismissedGuardId(latest.id);
+                        showToast("ok", "Loss streak counter reset — trading resumed.");
+                        refreshPortal(selectedTf);
+                      } else {
+                        showToast("err", "Failed to reset loss streak.");
+                      }
+                    } catch {
+                      showToast("err", "Failed to reset loss streak.");
+                    }
+                  }}
+                  className="px-2 py-0.5 rounded bg-amber-500 text-slate-950 font-bold text-[11px] hover:bg-amber-400 transition"
+                >
+                  Reset Loss Streak
+                </button>
+              )}
+              <button
+                onClick={() => setDismissedGuardId(latest.id)}
+                className="text-[11px] text-amber-300 hover:text-white shrink-0 underline"
+              >
+                Dismiss
+              </button>
+            </div>
           </div>
         );
       })()}
@@ -2536,6 +2563,7 @@ export default function GoldTradingPortalPage() {
                       { k: "commissionPerLot", label: "Comm ($/lot)" },
                       { k: "slippageUsd", label: "Slippage ($)" },
                       { k: "maxDrawdownPct", label: "Max Drawdown %" },
+                      { k: "maxConsecutiveLosses", label: "Max Consec. Losses (0=Off)" },
                     ].map((f) => (
                       <div key={f.k}>
                         <label className="block text-[10px] text-slate-400 mb-0.5">{f.label}</label>

@@ -1068,7 +1068,11 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
 
           let curSl = pos.stopLoss;
           const slIsLoss = pos.side === "BUY" ? curSl < pos.entryPrice : curSl > pos.entryPrice;
-          if (config.autoBreakeven && curR >= 1.0 && slIsLoss) {
+          const isScalpLive =
+            /scalp/i.test(pos.strategy || (pos as { comment?: string }).comment || "") ||
+            config.tradingStyle === "SCALPING";
+          const liveBeTriggerR = isScalpLive ? 0.6 : 0.85;
+          if (config.autoBreakeven && curR >= liveBeTriggerR && slIsLoss) {
             const beBuffer = Math.max(0.25, (activeBrokerSnap.spot?.spread ?? 0.25) * 1.2);
             const beSl = Number((pos.side === "BUY" ? pos.entryPrice + beBuffer : pos.entryPrice - beBuffer).toFixed(2));
             try {
@@ -1296,7 +1300,10 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
             blockReason = `Daily loss limit (${config.maxDailyLossPct}%) reached`;
           } else if (demoPreMetrics.drawdownPct >= localDemo.settings.maxDrawdownPct) {
             blockReason = `Max drawdown (${localDemo.settings.maxDrawdownPct}%) reached`;
-          } else if (demoPreMetrics.consecutiveLosses >= localDemo.settings.maxConsecutiveLosses) {
+          } else if (
+            localDemo.settings.maxConsecutiveLosses > 0 &&
+            demoPreMetrics.consecutiveLosses >= localDemo.settings.maxConsecutiveLosses
+          ) {
             blockReason = `Max consecutive losses (${localDemo.settings.maxConsecutiveLosses}) reached`;
           } else if (demoPreMetrics.marginUsagePct >= localDemo.settings.maxMarginUsagePct) {
             blockReason = `Margin usage (${demoPreMetrics.marginUsagePct}%) exceeds cap`;
