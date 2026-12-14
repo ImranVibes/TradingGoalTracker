@@ -22,7 +22,7 @@ import type {
   DailyBehaviorItem,
 } from "./types";
 import { DEFAULT_CHECKLIST_SEED, DEFAULT_DOS_DONTS_TEMPLATES } from "./tradingMetrics";
-import { BinanceClient, BybitClient, ExchangeSyncResult } from "./exchanges";
+import { BinanceClient, BybitClient, type ExchangeSyncResult } from "./exchanges";
 
 const DATA_DIR = path.join(process.cwd(), "data");
 const LOCAL_STORE_FILE = path.join(DATA_DIR, "tracker_store.json");
