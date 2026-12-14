@@ -1201,12 +1201,36 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
           Boolean(recentHighNews) &&
           lastRange > analysis.overview.atr * 2.2;
 
+        const preForensic = buildEntryForensicEnv({
+          candles,
+          overview: analysis.overview,
+          side: topSignal.side,
+          confidence: topSignal.confidence,
+          reason: topSignal.reason,
+        });
+        const hasRealTickVol = candles.slice(-15).some((c) => (c.volume || 0) > 1);
+        const htfHardConflict =
+          (topSignal.side === "BUY" &&
+            analysis.overview.h1 === "BEARISH" &&
+            analysis.overview.h4 === "BEARISH") ||
+          (topSignal.side === "SELL" &&
+            analysis.overview.h1 === "BULLISH" &&
+            analysis.overview.h4 === "BULLISH");
+
         let blockReason: string | null = null;
         let reentryGuard: { blocked: boolean; reason: string } = { blocked: false, reason: "" };
         if (newsLockout.isLocked) blockReason = newsLockout.reason;
         else if (postNewsSpike)
           blockReason = `Post-news volatility cooling down (${recentHighNews!.title}: range $${lastRange.toFixed(1)} > 2.2x ATR)`;
         else if (!sessionAllowed) blockReason = `Session (${session}) disabled in settings`;
+        else if (!preForensic.trendAligned && preForensic.adx >= 22)
+          blockReason = `Counter-Trend vs EMA200 blocked (ADX ${preForensic.adx.toFixed(1)})`;
+        else if (preForensic.orderflowPct < 35)
+          blockReason = `Weak directional orderflow (${preForensic.orderflowPct}% < 35%)`;
+        else if (hasRealTickVol && config.frequency !== "AGGRESSIVE" && preForensic.volRatio < 1.05)
+          blockReason = `Weak volume (${preForensic.volRatio}x < 1.05x avg)`;
+        else if (htfHardConflict)
+          blockReason = `HTF conflict (1H=${analysis.overview.h1} & 4H=${analysis.overview.h4} oppose ${topSignal.side})`;
         else if (openCount >= config.maxOpenPositions)
           blockReason = `Max open positions (${config.maxOpenPositions}) reached`;
         else if (spread > config.maxSpreadUsd)
