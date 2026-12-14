@@ -1800,9 +1800,12 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
                 : topSignal.confidence >= 75
                 ? 1.0
                 : 0.65) * throttle.sizeMultiplier;
+            const baseScaledDemoLots = config.autoEquityLotScalingEnabled
+              ? Math.max(0.01, Math.min(config.maxLots, Math.floor(Math.max(50, demoPreMetrics.equity) / 100) * 0.01))
+              : topSignal.suggestedLots;
           const adjLots = Math.max(
             0.01,
-            Math.min(config.maxLots, Number((topSignal.suggestedLots * dynMult).toFixed(2)))
+            Math.min(config.maxLots, Number((baseScaledDemoLots * dynMult).toFixed(2)))
           );
           const entryEnv = buildEntryForensicEnv({
             candles,

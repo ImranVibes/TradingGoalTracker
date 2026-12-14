@@ -323,6 +323,14 @@ export async function getGoldPortalConfig(userId?: string): Promise<GoldPortalCo
         }
         merged.strategiesByTimeframe = byTf;
       }
+    } else if (savedVersion < 7) {
+      merged.enabledStrategies = [...RECOMMENDED_SWING_STRATEGIES];
+      merged.strategiesByTimeframe = { ...DEFAULT_GOLD_CONFIG.strategiesByTimeframe };
+      merged.scalpSettings = { ...DEFAULT_SCALP_SETTINGS };
+      merged.defaultRrRatio = DEFAULT_GOLD_CONFIG.defaultRrRatio;
+      merged.partialTpEnabled = true;
+      merged.partialTp1Pct = 70;
+      merged.partialTp2Pct = 30;
     } else if (Array.isArray(merged.enabledStrategies)) {
       // A hand-picked list keeps its picks, minus the rules that lost money every sample.
       const kept = merged.enabledStrategies.filter((id) => !RETIRED_STRATEGIES.includes(id));

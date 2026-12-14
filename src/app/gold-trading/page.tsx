@@ -2670,6 +2670,7 @@ export default function GoldTradingPortalPage() {
                                 settings: { [f.k]: Number(e.target.value) },
                               }),
                             });
+                            showToast("ok", `Demo ${f.label} saved.`);
                             refreshPortal(selectedTf);
                           }}
                           className="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1 font-mono text-white"
@@ -2724,6 +2725,7 @@ export default function GoldTradingPortalPage() {
                                 body: JSON.stringify({ [f.k]: Number(e.target.value) }),
                               });
                               if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                              showToast("ok", `${f.label} lockout saved.`);
                               fetchFullNews();
                             } catch (err: any) {
                               showToast("err", err?.message || "Failed to update news lockout window");
