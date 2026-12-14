@@ -185,6 +185,7 @@ class BridgeState:
         self.orders: List[Dict[str, Any]] = []
         self.logs: List[Dict[str, Any]] = []
         self.payouts: Dict[str, Dict[str, Any]] = {}
+        self.candle_cache: Dict[tuple[str, str], tuple[float, List[Dict[str, Any]]]] = {}
         self._lock = asyncio.Lock()
 
     def _on_payout_update(self, info: Dict[str, Any]) -> None:
@@ -194,19 +195,7 @@ class BridgeState:
                 return
             payout = float(info.get("payout") or 0)
             asset_type = str(info.get("type") or "").lower()
-            is_otc = "_otc" in sym.lower()
-            if sym.startswith("#"):
-                cat = "STOCK"
-            elif is_otc:
-                cat = "OTC"
-            elif asset_type in ("cryptocurrency", "crypto") or any(k in sym for k in ("BTC", "ETH", "DASH", "BCH", "DOT", "LNK")):
-                cat = "CRYPTO"
-            elif asset_type in ("commodity", "commodities") or any(k in sym for k in ("XAU", "XAG", "Brent", "Crude", "XNG", "XPT", "XPD")):
-                cat = "COMMODITY"
-            elif asset_type in ("currency", "forex"):
-                cat = "FOREX"
-            else:
-                cat = asset_type.upper() or "FOREX"
+            cat, is_otc = classify_po_asset(sym)
             self.payouts[sym] = {
                 "symbol": sym,
                 "name": str(info.get("name") or sym),
@@ -215,6 +204,7 @@ class BridgeState:
                 "isOtc": is_otc,
                 "payoutPct": payout,
                 "isOpen": payout > 0,
+                "livePayoutKnown": True,
                 "updatedAt": time.time(),
             }
         except Exception:
@@ -283,6 +273,11 @@ class BridgeState:
                 )
                 try:
                     client.add_event_callback("payout_update", self._on_payout_update)
+                    ws = getattr(client, "_websocket", None)
+                    if ws is not None and hasattr(ws, "add_event_handler"):
+                        async def _ws_payout_handler(info: Dict[str, Any]) -> None:
+                            self._on_payout_update(info)
+                        ws.add_event_handler("payout_update", _ws_payout_handler)
                 except Exception:
                     pass
                 ok = await asyncio.wait_for(client.connect(), timeout=16.0)
@@ -490,6 +485,10 @@ async def handle_candles(request: web.Request) -> web.Response:
     asset = request.query.get("asset", "EURUSD")
     tf_raw = request.query.get("timeframe", "60")
     count = min(300, max(10, int(request.query.get("count", "100"))))
+    cache_key = (asset, str(tf_raw))
+    cached = STATE.candle_cache.get(cache_key)
+    if cached and (time.time() - cached[0]) < 2.0 and len(cached[1]) >= min(count, 10):
+        return web.json_response({"asset": asset, "candles": cached[1][-count:], "cached": True})
     try:
         timeframe: Any = int(tf_raw)
     except ValueError:
@@ -508,6 +507,8 @@ async def handle_candles(request: web.Request) -> web.Response:
             }
             for c in (candles or [])
         ]
+        if formatted:
+            STATE.candle_cache[cache_key] = (time.time(), formatted)
         return web.json_response({"asset": asset, "candles": formatted})
     except Exception as exc:
         return web.json_response({"error": str(exc), "candles": []}, status=500)

@@ -74,6 +74,7 @@ import {
   getSsidForMode,
   loadPocketOptionConfigAsync,
 } from "./pocketOptionBridge";
+import { resampleCandlesFrom1m } from "./pocketOptionAutoScan";
 
 export const BINARY_CONFIG_KEY = "binary_bot_config_v2";
 export const BINARY_STATE_KEY = "binary_engine_state_v2";
@@ -2093,7 +2094,32 @@ export async function runBinaryEngineCycle(
       matrixMarkets = m.markets || {};
     } catch {}
 
-    // Fetch candles concurrently in batches of 10
+    // Fetch candles concurrently in batches of 10.
+    // In Pocket Option mode, fetch 1m candles ONCE per symbol and resample all 1m..15m TFs
+    // locally so every timeframe (2m, 3m, 4m, 6m, 7m, 8m, 9m, 10m...) works with minimal latency.
+    const po1mBySymbol: Record<string, DerivCandle[]> = {};
+    if (isPoMode) {
+      const uniquePoSymbols = Array.from(new Set(chartTargets.map((t) => t.symbol)));
+      for (let i = 0; i < uniquePoSymbols.length; i += 6) {
+        const symBatch = uniquePoSymbols.slice(i, i + 6);
+        await Promise.allSettled(
+          symBatch.map(async (sym) => {
+            try {
+              const c1m = await fetchPocketOptionCandles(sym, 60, 300);
+              if (c1m.length > 0) {
+                po1mBySymbol[sym] = c1m;
+                state.lastCandlesByKey[`${sym}:1m`] = c1m;
+              }
+            } catch {
+              if (state.lastCandlesByKey[`${sym}:1m`]?.length) {
+                po1mBySymbol[sym] = state.lastCandlesByKey[`${sym}:1m`];
+              }
+            }
+          })
+        );
+      }
+    }
+
     const radar: RadarOpportunity[] = [];
     const latestPriceBySymbol: Record<string, number> = {};
 
@@ -2107,11 +2133,16 @@ export async function runBinaryEngineCycle(
           const isActiveChart = target.symbol === activeSym && target.timeframe === activeTf;
           const candleCount = isActiveChart ? ACTIVE_CHART_BARS : 110;
           try {
-            // Pocket Option mode trades PO assets through the local bridge; everything else
-            // (Deriv demo/real, local paper) reads Deriv candles. Same engine either way.
-            candles = isPoMode
-              ? await fetchPocketOptionCandles(target.symbol, gran, candleCount)
-              : await fetchDerivCandles(config.derivAppId, target.symbol, gran, candleCount);
+            if (isPoMode) {
+              const base1m = po1mBySymbol[target.symbol];
+              if (base1m && base1m.length > 0) {
+                candles = resampleCandlesFrom1m(base1m, timeframeToMinutes(target.timeframe));
+              } else {
+                candles = await fetchPocketOptionCandles(target.symbol, gran, candleCount);
+              }
+            } else {
+              candles = await fetchDerivCandles(config.derivAppId, target.symbol, gran, candleCount);
+            }
             if (candles.length > 0) {
               state.lastCandlesByKey[key] = candles;
               if (isActiveChart) {
