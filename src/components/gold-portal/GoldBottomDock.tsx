@@ -152,6 +152,36 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
   mt5Trades = [],
   mt5Forensics = null,
 }) => {
+  const renderExitBadge = (reason?: string | null, netPnl?: number) => {
+    const net = Number(netPnl || 0);
+    const r = String(reason || "").toUpperCase();
+    const isTp =
+      r.includes("TAKE PROFIT") || r.includes("TP1") || r.includes("TP2") || r.includes("TP3") || /\bTP\b/.test(r);
+    const isTrailSl = r.includes("TRAIL") && net >= 0;
+    const isBe =
+      r.includes("BREAKEVEN") ||
+      /\bBE\b/.test(r) ||
+      (!isTp && !isTrailSl && net >= 0 && Math.abs(net) <= 0.35);
+    const isSl =
+      net < 0 ||
+      r.includes("STOP LOSS") ||
+      r.includes("STOPPED") ||
+      (!isTp && !isTrailSl && /\bSL\b/.test(r));
+    const tag = isBe ? "BE" : isTrailSl ? "TRAIL SL" : isSl ? "SL" : isTp ? "TP" : "PROFIT";
+    const cls =
+      tag === "SL"
+        ? "bg-rose-500/15 text-rose-300 border border-rose-500/30"
+        : tag === "TRAIL SL"
+        ? "bg-amber-500/15 text-amber-300 border border-amber-500/30"
+        : tag === "BE"
+        ? "bg-teal-500/15 text-teal-300 border border-teal-500/30"
+        : "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30";
+    return (
+      <span className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase ${cls}`}>
+        {tag}
+      </span>
+    );
+  };
   const [btMode, setBtMode] = useState<"combined" | "progressive_scan" | "auto_scan" | "compare_suite">("combined");
   const [btFreq, setBtFreq] = useState<"BALANCED" | "AGGRESSIVE" | "CONSERVATIVE">("BALANCED");
   const [btConfluence, setBtConfluence] = useState<number>(1);
@@ -1037,24 +1067,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                               <td className="py-2 pr-3 text-slate-400">${Number(d.commission).toFixed(4)}</td>
                               <td className={`py-2 text-right font-bold whitespace-nowrap ${Number(d.netPnl) >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
                                 <div className="inline-flex items-center justify-end gap-1.5">
-                                  {(() => {
-                                    const net = Number(d.netPnl || 0);
-                                    const r = String((d as any).exitReason || (d as any).forensicDiagnosis || "").toUpperCase();
-                                    const isBe = r.includes("BREAKEVEN") || /\bBE\b/.test(r) || (Math.abs(net) < 0.02 && !r.includes("SL") && !r.includes("STOP"));
-                                    const isSl = r.includes("SL") || r.includes("STOP LOSS") || r.includes("STOPPED") || (!r.includes("TP") && net < 0);
-                                    const tag = isBe ? "BE" : isSl ? "SL" : "TP";
-                                    const cls =
-                                      tag === "SL"
-                                        ? "bg-rose-500/15 text-rose-300 border border-rose-500/30"
-                                        : tag === "BE"
-                                        ? "bg-teal-500/15 text-teal-300 border border-teal-500/30"
-                                        : "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30";
-                                    return (
-                                      <span className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase ${cls}`}>
-                                        {tag}
-                                      </span>
-                                    );
-                                  })()}
+                                  {renderExitBadge((d as any).exitReason || (d as any).forensicDiagnosis, Number(d.netPnl))}
                                   <span>{Number(d.netPnl) >= 0 ? "+" : ""}${Number(d.netPnl).toFixed(2)}</span>
                                 </div>
                               </td>
@@ -1285,24 +1298,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                               </td>
                               <td className={`py-2 text-right font-bold whitespace-nowrap ${t.netPnl >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
                                 <div className="inline-flex items-center justify-end gap-1.5">
-                                  {(() => {
-                                    const net = Number(t.netPnl || 0);
-                                    const r = String(t.exitReason || t.forensicDiagnosis || "").toUpperCase();
-                                    const isBe = r.includes("BREAKEVEN") || /\bBE\b/.test(r) || (Math.abs(net) < 0.02 && !r.includes("SL") && !r.includes("STOP"));
-                                    const isSl = r.includes("SL") || r.includes("STOP LOSS") || r.includes("STOPPED") || (!r.includes("TP") && net < 0);
-                                    const tag = isBe ? "BE" : isSl ? "SL" : "TP";
-                                    const cls =
-                                      tag === "SL"
-                                        ? "bg-rose-500/15 text-rose-300 border border-rose-500/30"
-                                        : tag === "BE"
-                                        ? "bg-teal-500/15 text-teal-300 border border-teal-500/30"
-                                        : "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30";
-                                    return (
-                                      <span className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase ${cls}`}>
-                                        {tag}
-                                      </span>
-                                    );
-                                  })()}
+                                  {renderExitBadge(t.exitReason || t.forensicDiagnosis, t.netPnl)}
                                   <span>{t.netPnl >= 0 ? "+" : ""}${t.netPnl.toFixed(2)}</span>
                                 </div>
                               </td>

@@ -1964,11 +1964,14 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
           const rMultiple = origRiskUsd > 0 ? Number((bt.netPnl / origRiskUsd).toFixed(2)) : 0;
           const mfeR = Number((matched.mfeR ?? 0).toFixed(2));
           const maeR = Number((matched.maeR ?? 0).toFixed(2));
-          let exitReason = bt.netPnl > 0 ? "Take Profit / Closed in Profit" : "Stop Loss / Reversal";
+          const priceMove = Math.abs(bt.exitPrice - bt.entryPrice);
+          let exitReason = bt.netPnl > 0 ? (priceMove <= 0.6 ? "Breakeven / Trailed SL" : "Trailed SL / Closed in Profit") : "Stop Loss / Reversal";
           if (matched.origSl && Math.abs(bt.exitPrice - matched.origSl) <= 1.2 && bt.netPnl <= 0) {
             exitReason = "Stop Loss Hit";
           } else if (matched.origTp && Math.abs(bt.exitPrice - matched.origTp) <= 1.5 && bt.netPnl > 0) {
             exitReason = "Take Profit Hit";
+          } else if (bt.netPnl > 0 && matched.origTp && priceMove > 0.6) {
+            exitReason = "Trailed SL (Locked Profit)";
           }
           const { forensicDiagnosis, lossCauses } = diagnoseTradeForensics({
             side: bt.side,
