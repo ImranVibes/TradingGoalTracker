@@ -1257,6 +1257,18 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
           livePrice >= srHigh - srPad &&
           livePrice < srHigh + srAtr * 0.4;
 
+        // Anti-Chase Extension Guard: never SELL at the bottom of an over-extended dump
+        // or BUY at the top of an over-extended pump (> 1.8x ATR away from EMA20); wait for the pullback.
+        const emaSlice = candles.slice(-60);
+        let ema20Val = emaSlice.length > 0 ? emaSlice[0].close : livePrice;
+        const emaK = 2 / 21;
+        for (let ei = 1; ei < emaSlice.length; ei++) {
+          ema20Val = emaSlice[ei].close * emaK + ema20Val * (1 - emaK);
+        }
+        const chaseThreshold = Math.max(srAtr * 1.8, 3.0);
+        const chasingDumpSell = topSignal.side === "SELL" && ema20Val - livePrice > chaseThreshold;
+        const chasingPumpBuy = topSignal.side === "BUY" && livePrice - ema20Val > chaseThreshold;
+
         let blockReason: string | null = null;
         let reentryGuard: { blocked: boolean; reason: string } = { blocked: false, reason: "" };
         if (newsLockout.isLocked) blockReason = newsLockout.reason;
@@ -1267,6 +1279,10 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
           blockReason = `Blocked SELL into major Support zone ($${srLow.toFixed(2)}–$${(srLow + srPad).toFixed(2)})`;
         else if (buyingIntoResistance)
           blockReason = `Blocked BUY into major Resistance zone ($${(srHigh - srPad).toFixed(2)}–$${srHigh.toFixed(2)})`;
+        else if (chasingDumpSell)
+          blockReason = `Over-extended $${(ema20Val - livePrice).toFixed(2)} below EMA20 — waiting for pull-up before SELL`;
+        else if (chasingPumpBuy)
+          blockReason = `Over-extended $${(livePrice - ema20Val).toFixed(2)} above EMA20 — waiting for pullback before BUY`;
         else if (!preForensic.trendAligned && preForensic.adx >= 22)
           blockReason = `Counter-Trend vs EMA200 blocked (ADX ${preForensic.adx.toFixed(1)})`;
         else if (preForensic.orderflowPct < 35)
