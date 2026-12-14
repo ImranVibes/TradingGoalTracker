@@ -174,7 +174,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
         : tag === "TRAIL SL"
         ? "bg-amber-500/15 text-amber-300 border border-amber-500/30"
         : tag === "BE"
-        ? "bg-teal-500/15 text-teal-300 border border-teal-500/30"
+        ? "bg-blue-500/20 text-blue-300 border border-blue-500/40"
         : "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30";
     return (
       <span className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase ${cls}`}>
@@ -198,6 +198,128 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
   const [noteError, setNoteError] = useState<string | null>(null);
   const [savedNotesMap, setSavedNotesMap] = useState<Record<number, string>>({});
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [histPage, setHistPage] = useState(1);
+  const [selectedTradeKeys, setSelectedTradeKeys] = useState<Set<string>>(() => new Set());
+  const [copyToast, setCopyToast] = useState<string | null>(null);
+  const HIST_PAGE_SIZE = 50;
+
+  useEffect(() => {
+    setHistPage(1);
+  }, [histDirFilter, histResFilter, histSearch, histSortKey, histSortAsc, mt5Trades.length, binanceTrades.length]);
+
+  const toggleTradeSelect = (key: string) => {
+    setSelectedTradeKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const copySelectedTrades = async (rows: any[], isBroker: boolean) => {
+    const picked = rows.filter((row: any) =>
+      selectedTradeKeys.has(String(isBroker ? row.dealId : row.tradeId))
+    );
+    if (picked.length === 0) return;
+    const formatted = picked
+      .map((item: any, idx: number) => {
+        const key = String(isBroker ? item.dealId : item.tradeId);
+        const closedMs = isBroker ? item.timestamp : item.exitTime;
+        const entryMs = item.entryTime;
+        const side = item.side === "BUY" ? "LONG (BUY)" : item.side === "SELL" ? "SHORT (SELL)" : String(item.side || "");
+        const net = Number(item.netPnl || 0);
+        const env = item.entryEnv;
+        const confluences = Array.isArray(env?.confluences) && env.confluences.length > 0
+          ? env.confluences.join(", ")
+          : "None recorded";
+        const slTxt = item.origSl ?? item.stopLoss ? `$${Number(item.origSl ?? item.stopLoss).toFixed(2)}` : "N/A";
+        const tpTxt = item.origTp ?? item.takeProfit ? `$${Number(item.origTp ?? item.takeProfit).toFixed(2)}` : "N/A";
+        const note = savedNotesMap[isBroker ? item.dealId : item.tradeId] ?? item.userNotes ?? "";
+        return [
+          `=== Trade #${idx + 1} (${key}) ===`,
+          `Result: ${net >= 0 ? "WIN" : "LOSS"} (${net >= 0 ? "+" : ""}$${net.toFixed(2)}) | Fees: $${Number(item.commission || 0).toFixed(4)}`,
+          `Position: ${side} | Lots: ${Number(item.lots || 0).toFixed(3)}`,
+          `Strategy: ${item.strategy || "Manual"} (${item.style || (/scalp/i.test(String(item.strategy || "")) ? "SCALPING" : "INTRADAY")})`,
+          `Entry -> Exit: $${Number(item.entryPrice ?? item.executionPrice ?? 0).toFixed(2)} -> $${Number(item.exitPrice ?? item.executionPrice ?? 0).toFixed(2)}`,
+          `SL / TP: SL ${slTxt} | TP ${tpTxt}`,
+          `Entry Time: ${entryMs ? new Date(entryMs).toLocaleString() : "N/A"} | Closed Time: ${closedMs ? new Date(closedMs).toLocaleString() : "N/A"}`,
+          `Excursion: R=${item.rMultiple ?? 0}R | MFE=+${item.mfeR ?? 0}R | MAE=${item.maeR ?? 0}R`,
+          `Session & Regime: ${env?.session || "N/A"} • ${env?.marketCondition || item.marketCondition || "N/A"}`,
+          `Momentum & Flow: ADX ${env?.adx ?? "N/A"} | RSI ${env?.rsi ?? "N/A"} | Vol ${env?.volRatio ?? "N/A"}x | Orderflow ${env?.orderflowPct ?? "N/A"}%`,
+          `HTF & EMA200: ${env?.htfBias || "N/A"} | EMA200 ${env?.trendAligned === true ? "Aligned" : env?.trendAligned === false ? "Counter-Trend" : "N/A"}`,
+          `Entry Confluences (${env?.confidence ?? "N/A"}%): ${confluences}`,
+          `Exit Reason: ${item.exitReason || "N/A"}`,
+          `Why Won / Lost (Forensic Diagnosis): ${item.forensicDiagnosis || item.exitReason || "N/A"}`,
+          ...(note ? [`Trader Note: ${note}`] : []),
+        ].join("\n");
+      })
+      .join("\n\n");
+    try {
+      await navigator.clipboard.writeText(formatted);
+      setCopyToast(`Copied ${picked.length} trade dossier${picked.length > 1 ? "s" : ""}!`);
+    } catch {
+      setCopyToast("Clipboard blocked — check browser permissions");
+    }
+    setTimeout(() => setCopyToast(null), 3000);
+  };
+
+  const renderPaginationBar = (totalCount: number) => {
+    const totalPages = Math.max(1, Math.ceil(totalCount / HIST_PAGE_SIZE));
+    const safePage = Math.min(histPage, totalPages);
+    const startIdx = totalCount === 0 ? 0 : (safePage - 1) * HIST_PAGE_SIZE + 1;
+    const endIdx = Math.min(totalCount, safePage * HIST_PAGE_SIZE);
+    const pageNums: (number | "...")[] = [];
+    for (let p = 1; p <= totalPages; p++) {
+      if (p === 1 || p === totalPages || Math.abs(p - safePage) <= 1) {
+        pageNums.push(p);
+      } else if (pageNums[pageNums.length - 1] !== "...") {
+        pageNums.push("...");
+      }
+    }
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/70 text-xs font-mono">
+        <span className="text-slate-400">
+          Showing {startIdx}–{endIdx} of {totalCount} trades (50/page)
+        </span>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            disabled={safePage <= 1}
+            onClick={() => setHistPage((p) => Math.max(1, p - 1))}
+            className="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 disabled:opacity-40"
+          >
+            Previous
+          </button>
+          {pageNums.map((p, i) =>
+            p === "..." ? (
+              <span key={`dots_${i}`} className="px-1.5 text-slate-500">...</span>
+            ) : (
+              <button
+                key={`pg_${p}`}
+                type="button"
+                onClick={() => setHistPage(p)}
+                className={`px-2.5 py-1 rounded border ${
+                  p === safePage
+                    ? "bg-amber-500/20 border-amber-500/50 text-amber-300 font-bold"
+                    : "bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-300"
+                }`}
+              >
+                {p}
+              </button>
+            )
+          )}
+          <button
+            type="button"
+            disabled={safePage >= totalPages}
+            onClick={() => setHistPage((p) => Math.min(totalPages, p + 1))}
+            className="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 disabled:opacity-40"
+          >
+            Next
+          </button>
+        </div>
+      </div>
+    );
+  };
 
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 1000);
@@ -991,10 +1113,58 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                   </div>
                 )}
 
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {selectedTradeKeys.size > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void copySelectedTrades(liveBridgeTrades, true)}
+                          className="px-3 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-sky-200 text-xs font-semibold transition"
+                        >
+                          Copy Selected ({selectedTradeKeys.size})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedTradeKeys(new Set())}
+                          className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs transition"
+                        >
+                          Clear
+                        </button>
+                      </>
+                    )}
+                    {copyToast && (
+                      <span className="text-xs font-mono text-emerald-300">{copyToast}</span>
+                    )}
+                  </div>
+                </div>
+
                 <div className="overflow-x-auto">
                   <table className="w-full text-xs">
                     <thead>
                       <tr className="text-slate-400 border-b border-slate-800 text-left">
+                        <th className="py-2 pr-2 w-7">
+                          <input
+                            type="checkbox"
+                            aria-label="Select all trades on page"
+                            checked={(() => {
+                              const pageRows = liveBridgeTrades.slice((Math.min(histPage, Math.max(1, Math.ceil(liveBridgeTrades.length / HIST_PAGE_SIZE))) - 1) * HIST_PAGE_SIZE, Math.min(histPage, Math.max(1, Math.ceil(liveBridgeTrades.length / HIST_PAGE_SIZE))) * HIST_PAGE_SIZE);
+                              return pageRows.length > 0 && pageRows.every((r: any) => selectedTradeKeys.has(String(r.dealId)));
+                            })()}
+                            onChange={(e) => {
+                              const pageRows = liveBridgeTrades.slice((Math.min(histPage, Math.max(1, Math.ceil(liveBridgeTrades.length / HIST_PAGE_SIZE))) - 1) * HIST_PAGE_SIZE, Math.min(histPage, Math.max(1, Math.ceil(liveBridgeTrades.length / HIST_PAGE_SIZE))) * HIST_PAGE_SIZE);
+                              setSelectedTradeKeys((prev) => {
+                                const next = new Set(prev);
+                                for (const r of pageRows) {
+                                  if (e.target.checked) next.add(String(r.dealId));
+                                  else next.delete(String(r.dealId));
+                                }
+                                return next;
+                              });
+                            }}
+                            className="accent-sky-500 cursor-pointer"
+                          />
+                        </th>
                         <th className="py-2 pr-3">Closed Time</th>
                         <th className="py-2 pr-3">Position</th>
                         <th className="py-2 pr-3">{mt5Active ? "Lots" : "Qty (oz)"}</th>
@@ -1006,10 +1176,16 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                       </tr>
                     </thead>
                     <tbody className="font-mono">
-                      {liveBridgeTrades.slice(0, 30).map((d: any) => {
+                      {liveBridgeTrades
+                        .slice(
+                          (Math.min(histPage, Math.max(1, Math.ceil(liveBridgeTrades.length / HIST_PAGE_SIZE))) - 1) * HIST_PAGE_SIZE,
+                          Math.min(histPage, Math.max(1, Math.ceil(liveBridgeTrades.length / HIST_PAGE_SIZE))) * HIST_PAGE_SIZE
+                        )
+                        .map((d: any) => {
                         const isOpen = expandedTradeId === d.dealId;
                         const env = d.entryEnv;
                         const curNote = savedNotesMap[d.dealId] ?? d.userNotes ?? "";
+                        const rowKey = String(d.dealId);
                         return (
                           <React.Fragment key={d.dealId}>
                             <tr
@@ -1020,6 +1196,14 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                               title="Click to inspect trade dossier"
                               className="border-b border-slate-800/50 hover:bg-slate-900/50 cursor-pointer"
                             >
+                              <td className="py-2 pr-2" onClick={(e) => e.stopPropagation()}>
+                                <input
+                                  type="checkbox"
+                                  checked={selectedTradeKeys.has(rowKey)}
+                                  onChange={() => toggleTradeSelect(rowKey)}
+                                  className="accent-sky-500 cursor-pointer"
+                                />
+                              </td>
                               <td className="py-2 pr-3 text-slate-400 whitespace-nowrap">
                                 {new Date(d.timestamp).toLocaleString()}
                               </td>
@@ -1074,7 +1258,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                             </tr>
                             {isOpen && (
                               <tr className="bg-slate-950/80 border-b border-slate-800">
-                                <td colSpan={8} className="p-3 font-sans text-xs space-y-2.5">
+                                <td colSpan={9} className="p-3 font-sans text-xs space-y-2.5">
                                   <div className="p-2.5 rounded-lg bg-slate-900/90 border border-slate-800 text-slate-200 flex flex-wrap items-center justify-between gap-2">
                                     <div>
                                       <span className="font-semibold text-amber-300">Forensic Diagnosis: </span>
@@ -1159,6 +1343,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                     </tbody>
                   </table>
                 </div>
+                {renderPaginationBar(liveBridgeTrades.length)}
               </div>
             )
           ) : (
@@ -1189,14 +1374,37 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                   <option value="WIN">Winners Only</option>
                   <option value="LOSS">Losses Only</option>
                 </select>
-                {filteredDemoHistory.length > 0 && (
-                  <button
-                    onClick={exportForensicCsv}
-                    className="ml-auto px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 text-xs font-semibold transition"
-                  >
-                    Export Forensic CSV
-                  </button>
-                )}
+                <div className="ml-auto flex flex-wrap items-center gap-2">
+                  {selectedTradeKeys.size > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void copySelectedTrades(filteredDemoHistory, false)}
+                        className="px-3 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-sky-200 text-xs font-semibold transition"
+                      >
+                        Copy Selected ({selectedTradeKeys.size})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedTradeKeys(new Set())}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs transition"
+                      >
+                        Clear
+                      </button>
+                    </>
+                  )}
+                  {copyToast && (
+                    <span className="text-xs font-mono text-emerald-300">{copyToast}</span>
+                  )}
+                  {filteredDemoHistory.length > 0 && (
+                    <button
+                      onClick={exportForensicCsv}
+                      className="px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 text-xs font-semibold transition"
+                    >
+                      Export Forensic CSV
+                    </button>
+                  )}
+                </div>
               </div>
 
               {localDemo?.forensics && localDemo.forensics.recordedCount > 0 && (
@@ -1228,10 +1436,33 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                   No Local Demo trades match the current filters.
                 </div>
               ) : (
+                <>
                 <div className="overflow-x-auto">
                   <table className="w-full text-xs">
                     <thead>
                       <tr className="text-slate-400 border-b border-slate-800 text-left">
+                        <th className="py-2 pr-2 w-7">
+                          <input
+                            type="checkbox"
+                            aria-label="Select all demo trades on page"
+                            checked={(() => {
+                              const pageRows = filteredDemoHistory.slice((Math.min(histPage, Math.max(1, Math.ceil(filteredDemoHistory.length / HIST_PAGE_SIZE))) - 1) * HIST_PAGE_SIZE, Math.min(histPage, Math.max(1, Math.ceil(filteredDemoHistory.length / HIST_PAGE_SIZE))) * HIST_PAGE_SIZE);
+                              return pageRows.length > 0 && pageRows.every((r: any) => selectedTradeKeys.has(String(r.tradeId)));
+                            })()}
+                            onChange={(e) => {
+                              const pageRows = filteredDemoHistory.slice((Math.min(histPage, Math.max(1, Math.ceil(filteredDemoHistory.length / HIST_PAGE_SIZE))) - 1) * HIST_PAGE_SIZE, Math.min(histPage, Math.max(1, Math.ceil(filteredDemoHistory.length / HIST_PAGE_SIZE))) * HIST_PAGE_SIZE);
+                              setSelectedTradeKeys((prev) => {
+                                const next = new Set(prev);
+                                for (const r of pageRows) {
+                                  if (e.target.checked) next.add(String(r.tradeId));
+                                  else next.delete(String(r.tradeId));
+                                }
+                                return next;
+                              });
+                            }}
+                            className="accent-sky-500 cursor-pointer"
+                          />
+                        </th>
                         <th className="py-2 pr-3 cursor-pointer" onClick={() => toggleSort("exitTime")}>
                           <span className="inline-flex items-center gap-1">Time <ArrowUpDown className="w-3 h-3" /></span>
                         </th>
@@ -1248,10 +1479,16 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                       </tr>
                     </thead>
                     <tbody className="font-mono">
-                      {filteredDemoHistory.slice(0, 40).map((t) => {
+                      {filteredDemoHistory
+                        .slice(
+                          (Math.min(histPage, Math.max(1, Math.ceil(filteredDemoHistory.length / HIST_PAGE_SIZE))) - 1) * HIST_PAGE_SIZE,
+                          Math.min(histPage, Math.max(1, Math.ceil(filteredDemoHistory.length / HIST_PAGE_SIZE))) * HIST_PAGE_SIZE
+                        )
+                        .map((t) => {
                         const isOpen = expandedTradeId === t.tradeId;
                         const env = t.entryEnv;
                         const curNote = savedNotesMap[t.tradeId] ?? t.userNotes ?? "";
+                        const rowKey = String(t.tradeId);
                         return (
                           <React.Fragment key={t.tradeId}>
                             <tr
@@ -1261,6 +1498,14 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                               }}
                               className="border-b border-slate-800/50 hover:bg-slate-900/50 cursor-pointer"
                             >
+                              <td className="py-2 pr-2" onClick={(e) => e.stopPropagation()}>
+                                <input
+                                  type="checkbox"
+                                  checked={selectedTradeKeys.has(rowKey)}
+                                  onChange={() => toggleTradeSelect(rowKey)}
+                                  className="accent-sky-500 cursor-pointer"
+                                />
+                              </td>
                               <td className="py-2 pr-3 text-slate-400 whitespace-nowrap">{new Date(t.exitTime).toLocaleString()}</td>
                               <td className={`py-2 pr-3 font-bold ${t.side === "BUY" ? "text-emerald-400" : "text-rose-400"}`}>{t.side}</td>
                               <td className="py-2 pr-3">{Number(t.lots).toFixed(2)}</td>
@@ -1305,7 +1550,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                             </tr>
                             {isOpen && (
                               <tr className="bg-slate-950/80 border-b border-slate-800">
-                                <td colSpan={7} className="p-3 font-sans text-xs space-y-2.5">
+                                <td colSpan={8} className="p-3 font-sans text-xs space-y-2.5">
                                   <div className="p-2.5 rounded-lg bg-slate-900/90 border border-slate-800 text-slate-200 flex flex-wrap items-center justify-between gap-2">
                                     <div>
                                       <span className="font-semibold text-amber-300">Forensic Diagnosis: </span>
@@ -1402,6 +1647,8 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                     </tbody>
                   </table>
                 </div>
+                {renderPaginationBar(filteredDemoHistory.length)}
+              </>
               )}
             </div>
           )
@@ -2372,6 +2619,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
                     </tbody>
                   </table>
                 </div>
+                {renderPaginationBar(liveBridgeTrades.length)}
               </div>
             )}
           </div>
