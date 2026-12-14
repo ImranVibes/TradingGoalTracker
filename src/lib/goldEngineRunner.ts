@@ -516,6 +516,12 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
     if (effectiveStyle === "SCALPING" || effectiveStyle === "BOTH") {
       const m5ForTrendRaw = timeframe === "5m" ? candles : (await fetchGoldFeed("5m", 100, false)).candles;
       const m5ForTrend = m5ForTrendRaw.length > 2 ? m5ForTrendRaw.slice(0, -1) : m5ForTrendRaw;
+      const m15Raw = timeframe === "15m" ? candles : (await fetchGoldFeed("15m", 120, false)).candles;
+      const m15Closed = m15Raw.length > 2 ? m15Raw.slice(0, -1) : m15Raw;
+      const h1Raw = (await fetchGoldFeed("1h", 120, false)).candles;
+      const h1Closed = h1Raw.length > 2 ? h1Raw.slice(0, -1) : h1Raw;
+      const h4Raw = (await fetchGoldFeed("4h", 100, false)).candles;
+      const h4Closed = h4Raw.length > 2 ? h4Raw.slice(0, -1) : h4Raw;
       const scalpSignals: GoldSignal[] = [];
       for (const stf of scalpCfg.timeframes) {
         try {
@@ -535,6 +541,9 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
           const candidates = evaluateScalpingStrategies({
             candles: sc,
             m5Candles: m5ForTrend,
+            m15Candles: m15Closed,
+            h1Candles: h1Closed,
+            h4Candles: h4Closed,
             atr: scalpAtr > 0 ? scalpAtr : analysis.overview.atr,
             adx: analysis.overview.adx,
             vwap: analysis.overview.vwap,

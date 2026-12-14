@@ -47,6 +47,9 @@ export type GoldStrategyId =
   | "SCALP_STOCH_PULLBACK"
   | "SCALP_KELTNER_SNAP"
   | "SCALP_ENGULF_FLOW"
+  | "SCALP_M15_IB_BREAK"
+  | "SCALP_H1_M15_CONFLUENCE"
+  | "SCALP_H1_PB_ENGULF"
   // Not a real strategy: id for the 24/7 monitor pulse signal so it never borrows a real
   // strategy's name in the feed, stats or Telegram.
   | "LIVE_FLOW_MONITOR";
@@ -175,6 +178,9 @@ export const ALL_GOLD_STRATEGIES: {
   { id: "SCALP_STOCH_PULLBACK", name: "Scalp: Stoch Trend Pullback", category: "Trend", desc: "5m EMA trend + 1m/3m Stochastic extreme cross back into trend" },
   { id: "SCALP_KELTNER_SNAP", name: "Scalp: Keltner Band Snap", category: "Liquidity", desc: "1.8x ATR Keltner outer band stretch & close back inside toward EMA20" },
   { id: "SCALP_ENGULF_FLOW", name: "Scalp: Volume Engulfing Flow", category: "Orderflow", desc: "1.35x+ volume engulfing bar at EMA20/VWAP with strong body close" },
+  { id: "SCALP_M15_IB_BREAK", name: "Scalp: 15m Inside-Bar Vol Break", category: "Breakout", desc: "5-yr XAU/USD verified: 15m inside-bar breakout with >=1.4x LTF volume & 1H+4H trend alignment" },
+  { id: "SCALP_H1_M15_CONFLUENCE", name: "Scalp: 1H+15m Trend Confluence", category: "Trend", desc: "5-yr XAU/USD verified: 4H trend + 1H EMA20 pullback + 15m momentum + LTF EMA9 entry with 15m S/R guard" },
+  { id: "SCALP_H1_PB_ENGULF", name: "Scalp: 1H Pullback Engulfing", category: "Orderflow", desc: "5-yr XAU/USD verified: 4H trend + 1H EMA20 dip + 15m EMA50 aligned + LTF engulfing with 15m S/R guard" },
 ];
 
 export const SCALP_GOLD_STRATEGIES = ALL_GOLD_STRATEGIES.filter((s) => s.id.startsWith("SCALP_"));

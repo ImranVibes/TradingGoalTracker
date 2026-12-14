@@ -601,8 +601,13 @@ function createGoldBacktestRunner(candles: GoldCandle[], params: BacktestParams)
         });
         let candidate = res.signals.find((s) => s.status === "ACTIVE");
         if (!candidate && cfg.enabledStrategies.some((id) => SCALP_STRATEGY_IDS.includes(id))) {
+          const tfMin = TF_MINUTES[params.timeframe] ?? 5;
+          const m15Cands = tfMin < 15 ? aggregateCandles(windowSlice, 15) : windowSlice;
           const scalpCands = evaluateScalpingStrategies({
             candles: windowSlice,
+            m15Candles: m15Cands,
+            h1Candles: htf.h1Candles,
+            h4Candles: htf.h4Candles,
             atr: res.overview.atr,
             adx: res.overview.adx,
             vwap: res.overview.vwap,
@@ -999,8 +1004,13 @@ export async function runMultiStrategyScanAsync(
         const signalsToEvaluate = [...res.signals];
         const activeScalpIds = flatStrategies.filter((id) => SCALP_STRATEGY_IDS.includes(id));
         if (activeScalpIds.length > 0) {
+          const tfMin = TF_MINUTES[params.timeframe] ?? 5;
+          const m15Cands = tfMin < 15 ? aggregateCandles(windowSlice, 15) : windowSlice;
           const scalpCands = evaluateScalpingStrategies({
             candles: windowSlice,
+            m15Candles: m15Cands,
+            h1Candles: htf.h1Candles,
+            h4Candles: htf.h4Candles,
             atr: res.overview.atr,
             adx: res.overview.adx,
             vwap: res.overview.vwap,

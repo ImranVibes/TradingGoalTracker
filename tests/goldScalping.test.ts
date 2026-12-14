@@ -103,3 +103,52 @@ test("evaluateScalpingStrategies triggers BB+RSI snapback in Asian chop and bloc
   });
   assert.equal(blockedWideSpread.length, 0);
 });
+
+test("DEFAULT_SCALP_SETTINGS selects only 5-yr verified timeframes and strategies", () => {
+  assert.deepEqual(DEFAULT_SCALP_SETTINGS.timeframes, ["3m", "5m"]);
+  assert.equal(DEFAULT_SCALP_SETTINGS.enabledStrategies.includes("SCALP_M15_IB_BREAK"), true);
+  assert.equal(DEFAULT_SCALP_SETTINGS.enabledStrategies.includes("SCALP_H1_M15_CONFLUENCE"), true);
+  assert.equal(DEFAULT_SCALP_SETTINGS.enabledStrategies.includes("SCALP_BB_RSI_SNAPBACK"), true);
+  assert.equal(DEFAULT_SCALP_SETTINGS.enabledStrategies.includes("SCALP_H1_PB_ENGULF"), true);
+});
+
+test("evaluateScalpingStrategies triggers SCALP_M15_IB_BREAK on 15m inside-bar breakout with 1H+4H trend", () => {
+  const mkSeries = (count: number, stepSec: number, base: number, slope: number) =>
+    Array.from({ length: count }, (_, i) => {
+      const p = base + i * slope;
+      return {
+        time: 1700000000 + i * stepSec,
+        open: p - 0.2,
+        high: p + 0.6,
+        low: p - 0.6,
+        close: p + 0.2,
+        volume: 100,
+      };
+    });
+
+  const h4Candles = mkSeries(60, 14400, 3600, 1.5);
+  const h1Candles = mkSeries(60, 3600, 3650, 0.8);
+  const m15Candles = mkSeries(60, 900, 3680, 0.4);
+  // Make last 15m bar an inside bar of prev 15m bar
+  m15Candles[58] = { time: m15Candles[58].time, open: 3700, high: 3705, low: 3698, close: 3703, volume: 120 };
+  m15Candles[59] = { time: m15Candles[59].time, open: 3702, high: 3704, low: 3699, close: 3703.5, volume: 110 };
+
+  const candles = mkSeries(60, 180, 3695, 0.15);
+  candles[59] = { time: candles[59].time, open: 3703.5, high: 3707.2, low: 3703.0, close: 3706.5, volume: 220 };
+
+  const res = evaluateScalpingStrategies({
+    candles,
+    m15Candles,
+    h1Candles,
+    h4Candles,
+    atr: 1.5,
+    adx: 26,
+    vwap: 3703,
+    session: "LONDON",
+    scalpSettings: DEFAULT_SCALP_SETTINGS,
+    equityUsd: 100,
+    spreadUsd: 0.2,
+    now: new Date("2026-12-11T09:00:00Z"),
+  });
+  assert.equal(res.some((s) => s.strategyId === "SCALP_M15_IB_BREAK" && s.side === "BUY"), true);
+});
