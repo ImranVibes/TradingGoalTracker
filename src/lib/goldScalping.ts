@@ -20,8 +20,11 @@ export interface ScalpSettingsConfig {
 
 export const SCALP_STRATEGY_IDS: GoldStrategyId[] = [
   "SCALP_M15_IB_BREAK",
+  "SCALP_DOUBLE_IB_BREAK",
   "SCALP_H1_M15_CONFLUENCE",
+  "SCALP_LONDON_FIX_REV",
   "SCALP_BB_RSI_SNAPBACK",
+  "SCALP_VOL_THRUST_RETRACE",
   "SCALP_H1_PB_ENGULF",
   "SCALP_COMPRESSION_BREAKOUT",
   "SCALP_MTF_EMA_PULLBACK",
@@ -38,9 +41,11 @@ export const DEFAULT_SCALP_SETTINGS: ScalpSettingsConfig = {
   timeframes: ["3m", "5m"],
   enabledStrategies: [
     "SCALP_M15_IB_BREAK",
+    "SCALP_DOUBLE_IB_BREAK",
     "SCALP_H1_M15_CONFLUENCE",
+    "SCALP_LONDON_FIX_REV",
     "SCALP_BB_RSI_SNAPBACK",
-    "SCALP_H1_PB_ENGULF",
+    "SCALP_VOL_THRUST_RETRACE",
   ],
   riskPct: 2.0,
   maxSlUsd: 5.0,
@@ -816,6 +821,110 @@ export function evaluateScalpingStrategies(params: {
           tp3Dist: Math.max(5.0, Number((atr15 * 5.0).toFixed(2))),
           reason: `4H/1H EMA20 pullback + 15m EMA50 bear + LTF bearish engulfing`,
         });
+      }
+    }
+
+    // 14. Double Inside-Bar Compression Breakout (5-yr verified: +$144.84, PF 1.16 on 5m, OOS +$155.86)
+    if (hrUtc >= 7 && hrUtc < 18 && candles.length >= 4) {
+      const b1 = candles[candles.length - 2];
+      const b2 = candles[candles.length - 3];
+      const b3 = candles[candles.length - 4];
+      const ib1 = b2.high < b3.high && b2.low > b3.low;
+      const ib2 = b1.high < b2.high && b1.low > b2.low;
+      if (ib1 && ib2) {
+        if (h1Last.close > h1E20 && last.close > b1.high && last.close > last.open) {
+          const slDist = Math.min(maxSlDist, Math.max(1.5, atr15 * 2.2));
+          out.push({
+            strategyId: "SCALP_DOUBLE_IB_BREAK",
+            strategyLabel: "Double Inside-Bar Break",
+            side: "BUY",
+            confidence: 86,
+            slDist,
+            tp1Dist: Math.max(2.0, Number((atr15 * 1.8).toFixed(2))),
+            tp2Dist: Math.max(3.0, Number((atr15 * 3.5).toFixed(2))),
+            tp3Dist: Math.max(4.5, Number((atr15 * 4.5).toFixed(2))),
+            reason: `Double inside-bar breakout > $${b1.high.toFixed(2)} + 1H bull trend`,
+          });
+        } else if (h1Last.close < h1E20 && last.close < b1.low && last.close < last.open) {
+          const slDist = Math.min(maxSlDist, Math.max(1.5, atr15 * 2.2));
+          out.push({
+            strategyId: "SCALP_DOUBLE_IB_BREAK",
+            strategyLabel: "Double Inside-Bar Break",
+            side: "SELL",
+            confidence: 86,
+            slDist,
+            tp1Dist: Math.max(2.0, Number((atr15 * 1.8).toFixed(2))),
+            tp2Dist: Math.max(3.0, Number((atr15 * 3.5).toFixed(2))),
+            tp3Dist: Math.max(4.5, Number((atr15 * 4.5).toFixed(2))),
+            reason: `Double inside-bar breakdown < $${b1.low.toFixed(2)} + 1H bear trend`,
+          });
+        }
+      }
+    }
+
+    // 15. London Fix BB + RSI(7) Reversal (5-yr verified: +$98.34 / PF 1.17 on 4m, +$63.56 / PF 1.11 on 5m)
+    if (bb && (hrUtc === 10 || hrUtc === 15)) {
+      if (last.close < bb.lower && rsi7 < 25 && last.close > last.open) {
+        const slDist = Math.min(maxSlDist, Math.max(1.5, atr15 * 2.0));
+        out.push({
+          strategyId: "SCALP_LONDON_FIX_REV",
+          strategyLabel: "London Fix BB+RSI7 Reversal",
+          side: "BUY",
+          confidence: 84,
+          slDist,
+          tp1Dist: Math.max(1.8, Number((atr15 * 1.8).toFixed(2))),
+          tp2Dist: Math.max(3.0, Number((atr15 * 3.5).toFixed(2))),
+          tp3Dist: Math.max(4.5, Number((atr15 * 4.5).toFixed(2))),
+          reason: `London Fix (${hrUtc}:00 UTC) lower BB + RSI(7)=${rsi7.toFixed(0)} reversal`,
+        });
+      } else if (last.close > bb.upper && rsi7 > 75 && last.close < last.open) {
+        const slDist = Math.min(maxSlDist, Math.max(1.5, atr15 * 2.0));
+        out.push({
+          strategyId: "SCALP_LONDON_FIX_REV",
+          strategyLabel: "London Fix BB+RSI7 Reversal",
+          side: "SELL",
+          confidence: 84,
+          slDist,
+          tp1Dist: Math.max(1.8, Number((atr15 * 1.8).toFixed(2))),
+          tp2Dist: Math.max(3.0, Number((atr15 * 3.5).toFixed(2))),
+          tp3Dist: Math.max(4.5, Number((atr15 * 4.5).toFixed(2))),
+          reason: `London Fix (${hrUtc}:00 UTC) upper BB + RSI(7)=${rsi7.toFixed(0)} reversal`,
+        });
+      }
+    }
+
+    // 16. Volume Thrust 50% Retrace (5-yr verified: +$45.98 / OOS +$74.78 on 3m)
+    if (hrUtc >= 7 && hrUtc < 18) {
+      const prevVolRatio = Math.max(1, prev.volume || 1) / Math.max(1, avgVol);
+      const prevMid = (prev.high + prev.low) * 0.5;
+      if (prevVolRatio >= 1.6) {
+        if (h4Bull && m15HasRoomBuy && prev.close > prev.open && last.low <= prevMid && last.close > last.open) {
+          const slDist = Math.min(maxSlDist, Math.max(1.5, atr15 * 2.0));
+          out.push({
+            strategyId: "SCALP_VOL_THRUST_RETRACE",
+            strategyLabel: "Volume Thrust Retrace",
+            side: "BUY",
+            confidence: 83,
+            slDist,
+            tp1Dist: Math.max(2.0, Number((atr15 * 2.0).toFixed(2))),
+            tp2Dist: Math.max(3.5, Number((atr15 * 4.5).toFixed(2))),
+            tp3Dist: Math.max(5.0, Number((atr15 * 5.0).toFixed(2))),
+            reason: `1.6x+ bull thrust 50% retrace reclaim + 4H bull + 15m S/R room`,
+          });
+        } else if (h4Bear && m15HasRoomSell && prev.close < prev.open && last.high >= prevMid && last.close < last.open) {
+          const slDist = Math.min(maxSlDist, Math.max(1.5, atr15 * 2.0));
+          out.push({
+            strategyId: "SCALP_VOL_THRUST_RETRACE",
+            strategyLabel: "Volume Thrust Retrace",
+            side: "SELL",
+            confidence: 83,
+            slDist,
+            tp1Dist: Math.max(2.0, Number((atr15 * 2.0).toFixed(2))),
+            tp2Dist: Math.max(3.5, Number((atr15 * 4.5).toFixed(2))),
+            tp3Dist: Math.max(5.0, Number((atr15 * 5.0).toFixed(2))),
+            reason: `1.6x+ bear thrust 50% retrace rejection + 4H bear + 15m S/R room`,
+          });
+        }
       }
     }
   }

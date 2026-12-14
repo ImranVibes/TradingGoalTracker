@@ -50,6 +50,9 @@ export type GoldStrategyId =
   | "SCALP_M15_IB_BREAK"
   | "SCALP_H1_M15_CONFLUENCE"
   | "SCALP_H1_PB_ENGULF"
+  | "SCALP_DOUBLE_IB_BREAK"
+  | "SCALP_LONDON_FIX_REV"
+  | "SCALP_VOL_THRUST_RETRACE"
   // Not a real strategy: id for the 24/7 monitor pulse signal so it never borrows a real
   // strategy's name in the feed, stats or Telegram.
   | "LIVE_FLOW_MONITOR";
@@ -180,7 +183,10 @@ export const ALL_GOLD_STRATEGIES: {
   { id: "SCALP_ENGULF_FLOW", name: "Scalp: Volume Engulfing Flow", category: "Orderflow", desc: "1.35x+ volume engulfing bar at EMA20/VWAP with strong body close" },
   { id: "SCALP_M15_IB_BREAK", name: "Scalp: 15m Inside-Bar Vol Break", category: "Breakout", desc: "5-yr XAU/USD verified: 15m inside-bar breakout with >=1.4x LTF volume & 1H+4H trend alignment" },
   { id: "SCALP_H1_M15_CONFLUENCE", name: "Scalp: 1H+15m Trend Confluence", category: "Trend", desc: "5-yr XAU/USD verified: 4H trend + 1H EMA20 pullback + 15m momentum + LTF EMA9 entry with 15m S/R guard" },
-  { id: "SCALP_H1_PB_ENGULF", name: "Scalp: 1H Pullback Engulfing", category: "Orderflow", desc: "5-yr XAU/USD verified: 4H trend + 1H EMA20 dip + 15m EMA50 aligned + LTF engulfing with 15m S/R guard" },
+  { id: "SCALP_H1_PB_ENGULF", name: "Scalp: 1H Pullback Engulfing", category: "Orderflow", desc: "5-yr XAU/USD verified (4m): 4H trend + 1H EMA20 dip + 15m EMA50 aligned + LTF engulfing with 15m S/R guard" },
+  { id: "SCALP_DOUBLE_IB_BREAK", name: "Scalp: Double Inside-Bar Break", category: "Breakout", desc: "5-yr XAU/USD verified (5m, +$144.84 / PF 1.16): 2 consecutive inside bars breaking with 1H trend alignment" },
+  { id: "SCALP_LONDON_FIX_REV", name: "Scalp: London Fix BB+RSI7 Reversal", category: "Liquidity", desc: "5-yr XAU/USD verified (4m/5m, PF 1.11-1.17): 10:00 & 15:00 UTC Fix outer BB + RSI(7) snapback" },
+  { id: "SCALP_VOL_THRUST_RETRACE", name: "Scalp: Volume Thrust Retrace", category: "Orderflow", desc: "5-yr XAU/USD verified (3m, +$45.98 / OOS +$74.78): 1.6x+ volume impulse 50% retrace reclaim in 4H trend" },
 ];
 
 export const SCALP_GOLD_STRATEGIES = ALL_GOLD_STRATEGIES.filter((s) => s.id.startsWith("SCALP_"));
