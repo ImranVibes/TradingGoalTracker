@@ -356,7 +356,7 @@ export function evaluateQuantStrategies(
     const low20 = Math.min(...prior20.map((c) => c.low));
     const atrHealthy = avgAtr20 > 0 ? atr >= avgAtr20 * 0.72 && atr <= avgAtr20 * 2.45 : true;
 
-    if (atrHealthy && volRatio >= 0.95) {
+    if (atrHealthy && volRatio >= 1.15 && adx >= 20) {
       const sentiment = ctx.sentimentScore ?? 0;
       if (cLast.close > high20 && cPrev.close <= high20 && cLast.close > ema200 && sentiment >= -0.5) {
         out.push({
