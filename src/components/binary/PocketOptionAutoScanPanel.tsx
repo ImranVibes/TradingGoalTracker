@@ -282,7 +282,7 @@ export function PocketOptionAutoScanPanel({
           action: "apply",
           includeOtc,
           autoSelectAll,
-          selections,
+          ...(autoSelectAll ? {} : { selections }),
         }),
       });
       const data = await res.json();

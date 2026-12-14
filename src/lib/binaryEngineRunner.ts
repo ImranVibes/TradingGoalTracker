@@ -84,6 +84,12 @@ export const BINARY_STATE_KEY = "binary_engine_state_v2";
  * Settings — anything not in this list is scanned normally if it matches a saved symbol.
  */
 const PO_DEFAULT_ASSETS = ["EURUSD", "GBPUSD", "USDJPY", "EURUSD_otc", "GBPUSD_otc", "USDJPY_otc"];
+const DERIV_ONLY_SYMBOL_RE =
+  /^(frx|cry|WLD|OTC_|R_\d+|1HZ\d+V|RDBEAR|RDBULL|JD\d+|BOOM\d+|CRASH\d+|stpRNG)/i;
+
+export function isDerivOnlySymbol(sym: string): boolean {
+  return DERIV_ONLY_SYMBOL_RE.test((sym || "").trim());
+}
 let lastPoAutoReconnectAt = 0;
 
 export type TradingSessionName = "ASIA" | "LONDON" | "NEW_YORK";
@@ -516,6 +522,12 @@ export async function getBinaryBotConfig(): Promise<BinaryBotConfig> {
       98
     ),
   };
+  if (isPoWorkspace || merged.accountMode === "POCKET_OPTION") {
+    merged.symbolConfigs = merged.symbolConfigs.filter((sc) => !isDerivOnlySymbol(sc.symbol));
+    if (isDerivOnlySymbol(merged.activeSymbol)) {
+      merged.activeSymbol = merged.symbolConfigs[0]?.symbol || "EURUSD";
+    }
+  }
   return merged;
 }
 
@@ -892,6 +904,12 @@ export async function executeBinaryTradeNow(params: {
   // Pocket Option execution: the order goes through the local bridge (WebSocket session owned
   // there). Same stake clamps and tenant limits as Deriv; no Deriv contract-list checks.
   if (config.accountMode === "POCKET_OPTION") {
+    if (isDerivOnlySymbol(params.symbol)) {
+      return {
+        ok: false,
+        error: `${params.symbol} is a Deriv-only symbol and cannot be traded on Pocket Option.`,
+      };
+    }
     const minRequiredPayout = config.minPayoutPct ?? 80;
     let liveMatchedPayoutPct: number | undefined;
     try {

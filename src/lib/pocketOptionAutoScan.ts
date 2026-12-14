@@ -210,9 +210,12 @@ export async function runPocketOptionAutoScan(
   // Auto-Scan scans ALL available Forex pairs regardless of current live payout %.
   // Live payout % filtering (e.g. >= 80%) is enforced during live trading, not historical scanning.
   const payoutBySym = new Map<string, PoPayoutItem>();
+  const NON_FX_SYMBOLS = new Set(["NASUSD", "SPXUSD", "US30USD", "JPNUSD", "XAUUSD", "XAGUSD", "BTCUSD", "ETHUSD"]);
   for (const p of poData.payouts) {
     if (!params.includeOtc && p.isOtc) continue;
     if (p.category !== "FOREX" && !(params.includeOtc && p.category === "OTC")) continue;
+    const base = p.symbol.replace(/_otc$/i, "").toUpperCase();
+    if (!/^[A-Z]{6}$/.test(base) || NON_FX_SYMBOLS.has(base)) continue;
     payoutBySym.set(p.symbol, p);
   }
   if (!params.includeOtc) {
