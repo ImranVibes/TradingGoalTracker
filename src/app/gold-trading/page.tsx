@@ -298,6 +298,7 @@ export default function GoldTradingPortalPage() {
   const [orderLots, setOrderLots] = useState<number>(0.01);
   const [slDistance, setSlDistance] = useState<number>(3.5);
   const [tpDistance, setTpDistance] = useState<number>(6.5);
+  const [hoveredOrderSide, setHoveredOrderSide] = useState<"BUY" | "SELL" | null>(null);
   const [orderBusy, setOrderBusy] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [toast, setToast] = useState<{ type: "ok" | "err"; text: string } | null>(null);
@@ -2194,8 +2195,41 @@ export default function GoldTradingPortalPage() {
               onLoadMoreHistory={loadMoreHistory}
               focusTimestamp={focusTimestamp}
               onAmendPosition={amendPosition}
+              onMoveBreakeven={moveBreakeven}
+              onClosePos={closePos}
+              orderBusy={orderBusy}
               liveMarkPrice={liveBid || undefined}
+              liveSpread={liveSpread}
               contractSize={binanceActive ? 1 : 100}
+              orderPreview={
+                hoveredOrderSide && (liveBid > 0 || Number(triggerPrice) > 0)
+                  ? (() => {
+                      const entryPrice =
+                        orderType !== "MARKET" && Number(triggerPrice) > 0
+                          ? Number(triggerPrice)
+                          : hoveredOrderSide === "BUY"
+                          ? liveAsk || liveBid
+                          : liveBid || liveAsk;
+                      const slPrice =
+                        hoveredOrderSide === "BUY"
+                          ? Number((entryPrice - slDistance).toFixed(2))
+                          : Number((entryPrice + slDistance).toFixed(2));
+                      const tpPrice =
+                        hoveredOrderSide === "BUY"
+                          ? Number((entryPrice + tpDistance).toFixed(2))
+                          : Number((entryPrice - tpDistance).toFixed(2));
+                      return {
+                        side: hoveredOrderSide,
+                        entryPrice,
+                        slPrice,
+                        tpPrice,
+                        riskUsd: estRiskUsd,
+                        rewardUsd: estRewardUsd,
+                        rr: tpDistance / Math.max(0.1, slDistance),
+                      };
+                    })()
+                  : null
+              }
             />
           </div>
 
@@ -2623,6 +2657,8 @@ export default function GoldTradingPortalPage() {
               <div className="grid grid-cols-2 gap-2.5 pt-1">
                 <button
                   onClick={() => executeOrder("BUY")}
+                  onMouseEnter={() => setHoveredOrderSide("BUY")}
+                  onMouseLeave={() => setHoveredOrderSide(null)}
                   disabled={orderBusy}
                   className="py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-bold text-sm flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-500/20 transition"
                 >
@@ -2631,6 +2667,8 @@ export default function GoldTradingPortalPage() {
                 </button>
                 <button
                   onClick={() => executeOrder("SELL")}
+                  onMouseEnter={() => setHoveredOrderSide("SELL")}
+                  onMouseLeave={() => setHoveredOrderSide(null)}
                   disabled={orderBusy}
                   className="py-3 rounded-xl bg-rose-500 hover:bg-rose-400 disabled:opacity-40 text-white font-bold text-sm flex items-center justify-center gap-1.5 shadow-lg shadow-rose-500/20 transition"
                 >

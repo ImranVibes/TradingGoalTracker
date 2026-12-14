@@ -395,6 +395,48 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
             </div>
           ) : (
             <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-slate-800/70">
+                <div className="text-xs font-mono text-slate-300">
+                  Total Floating:{" "}
+                  {(() => {
+                    const tot = positions.reduce((s, p) => s + Number(p.unrealizedPnl || 0), 0);
+                    return (
+                      <strong className={tot >= 0 ? "text-emerald-400" : "text-rose-400"}>
+                        {tot >= 0 ? "+" : "-"}${Math.abs(tot).toFixed(2)}
+                      </strong>
+                    );
+                  })()}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={orderBusy}
+                    onClick={async () => {
+                      const winners = positions.filter((p) => Number(p.unrealizedPnl || 0) > 0.5);
+                      for (const p of winners) {
+                        await onMoveBreakeven(p);
+                      }
+                    }}
+                    title="Move all profitable open positions to Break-Even"
+                    className="px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-[11px] font-semibold text-sky-300 disabled:opacity-40"
+                  >
+                    Lock Profit (BE All)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={orderBusy}
+                    onClick={async () => {
+                      for (const p of [...positions]) {
+                        await onClosePos(p, 100);
+                      }
+                    }}
+                    title="Close all open positions immediately"
+                    className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-[11px] font-semibold text-rose-300 disabled:opacity-40"
+                  >
+                    Close All ({positions.length})
+                  </button>
+                </div>
+              </div>
               {positions.map((pos) => {
                 const isProfit = pos.unrealizedPnl >= 0;
                 const slDist = pos.stopLoss ? Math.abs(pos.entryPrice - pos.stopLoss) : 0;

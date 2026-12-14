@@ -152,7 +152,7 @@ export interface ChartZone {
   label: string;
   fillColor: string;
   borderColor: string;
-  category: "SR" | "FVG" | "OB" | "PD_EQ";
+  category: "SR" | "FVG" | "OB" | "PD_EQ" | "RR";
 }
 
 export function computeEmaLine(candles: GoldCandle[], period: number) {

@@ -77,7 +77,9 @@ class ChartZonesRenderer implements ISeriesPrimitivePaneRenderer {
 
         context.fillStyle = z.borderColor;
         const labelY = y + Math.min(12, Math.max(9, h - 2));
-        context.fillText(`${z.label} ($${z.bottom.toFixed(1)}-${z.top.toFixed(1)})`, 10, labelY);
+        const text =
+          z.category === "RR" ? z.label : `${z.label} ($${z.bottom.toFixed(1)}-${z.top.toFixed(1)})`;
+        context.fillText(text, 10, labelY);
       }
       context.restore();
     });
@@ -145,8 +147,41 @@ interface GoldLiveChartProps {
   onLoadMoreHistory?: () => void;
   focusTimestamp?: number | null;
   onAmendPosition?: (pos: CTraderPosition, newSl?: number, newTp?: number) => void;
+  onMoveBreakeven?: (pos: CTraderPosition) => void;
+  onClosePos?: (pos: CTraderPosition, closePct?: number) => void;
+  orderBusy?: boolean;
   liveMarkPrice?: number;
+  liveSpread?: number;
   contractSize?: number;
+  orderPreview?: {
+    side: "BUY" | "SELL";
+    entryPrice: number;
+    slPrice: number;
+    tpPrice: number;
+    riskUsd: number;
+    rewardUsd: number;
+    rr: number;
+  } | null;
+}
+
+const TF_SECONDS: Record<string, number> = {
+  "1m": 60,
+  "3m": 180,
+  "5m": 300,
+  "15m": 900,
+  "30m": 1800,
+  "1h": 3600,
+  "4h": 14400,
+  "1d": 86400,
+};
+
+function formatCountdown(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  if (hrs > 0) return `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+  return `${String(mins).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
 }
 
 const TV_TF: Record<string, string> = {
@@ -173,8 +208,13 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
   onLoadMoreHistory,
   focusTimestamp,
   onAmendPosition,
+  onMoveBreakeven,
+  onClosePos,
+  orderBusy = false,
   liveMarkPrice: liveMarkPriceProp,
+  liveSpread,
   contractSize = 100,
+  orderPreview = null,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const subContainerRef = useRef<HTMLDivElement | null>(null);
@@ -209,6 +249,7 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
   const [pendingPoint, setPendingPoint] = useState<{ time: number; price: number } | null>(null);
   const [svgTick, setSvgTick] = useState(0);
   const [lockLevels, setLockLevels] = useState(false);
+  const [barCountdown, setBarCountdown] = useState<string>("--:--");
   const [dragLevel, setDragLevel] = useState<{
     pos: CTraderPosition;
     field: "TP" | "SL";
@@ -228,6 +269,18 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
 
   const showSubPane = indicators.rsi.enabled || indicators.macd.enabled || indicators.atr.enabled;
   showSubPaneRef.current = showSubPane;
+
+  useEffect(() => {
+    const periodSec = TF_SECONDS[timeframe] || 300;
+    const update = () => {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const rem = periodSec - (nowSec % periodSec);
+      setBarCountdown(formatCountdown(rem));
+    };
+    update();
+    const timer = setInterval(update, 1000);
+    return () => clearInterval(timer);
+  }, [timeframe]);
 
   const syncPositionHandles = useCallback(() => {
     const series = candleSeriesRef.current;
@@ -559,7 +612,40 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
     priceLinesRef.current = [];
 
     const { levels, sweeps, zones } = computeChartPriceLevels(cleanCandles, indicators);
-    zonesPrimitiveRef.current.setZones(zones);
+    const rrZones: ChartZone[] = [];
+    for (const pos of positions) {
+      if (pos.takeProfit && Number.isFinite(pos.takeProfit)) {
+        const top = Math.max(pos.entryPrice, pos.takeProfit);
+        const bottom = Math.min(pos.entryPrice, pos.takeProfit);
+        if (top > bottom) {
+          rrZones.push({
+            id: `rr_tp_${pos.positionId}`,
+            top,
+            bottom,
+            label: "TP Target",
+            fillColor: "rgba(16, 185, 129, 0.07)",
+            borderColor: "rgba(16, 185, 129, 0.32)",
+            category: "RR",
+          });
+        }
+      }
+      if (pos.stopLoss && Number.isFinite(pos.stopLoss)) {
+        const top = Math.max(pos.entryPrice, pos.stopLoss);
+        const bottom = Math.min(pos.entryPrice, pos.stopLoss);
+        if (top > bottom) {
+          rrZones.push({
+            id: `rr_sl_${pos.positionId}`,
+            top,
+            bottom,
+            label: "SL Risk",
+            fillColor: "rgba(244, 63, 94, 0.07)",
+            borderColor: "rgba(244, 63, 94, 0.32)",
+            category: "RR",
+          });
+        }
+      }
+    }
+    zonesPrimitiveRef.current.setZones([...zones, ...rrZones]);
 
     // Compact non-cluttered B / S signal markers (only if Trading Signals overlay is enabled)
     const signalMarkers =
@@ -649,8 +735,38 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
       }
     }
 
+    if (orderPreview && orderPreview.entryPrice > 0) {
+      const isBuy = orderPreview.side === "BUY";
+      priceLinesRef.current.push(
+        candleSeriesRef.current.createPriceLine({
+          price: orderPreview.entryPrice,
+          color: isBuy ? "#34d399" : "#fb7185",
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: `Preview ${orderPreview.side} (1:${orderPreview.rr.toFixed(2)}R)`,
+        }),
+        candleSeriesRef.current.createPriceLine({
+          price: orderPreview.slPrice,
+          color: "#f43f5e",
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: `Preview SL -$${Math.abs(orderPreview.riskUsd).toFixed(2)}`,
+        }),
+        candleSeriesRef.current.createPriceLine({
+          price: orderPreview.tpPrice,
+          color: "#10b981",
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: `Preview TP +$${Math.abs(orderPreview.rewardUsd).toFixed(2)}`,
+        })
+      );
+    }
+
     setSvgTick((t) => t + 1);
-  }, [candles, positions, signals, indicators, mode, timeframe, focusTimestamp, liveMarkPriceProp, contractSize]);
+  }, [candles, positions, signals, indicators, mode, timeframe, focusTimestamp, liveMarkPriceProp, contractSize, orderPreview]);
 
   // Jump to selected date if requested
   useEffect(() => {
@@ -783,7 +899,18 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <div className="px-2 py-1 rounded-md bg-slate-950/80 border border-slate-800 text-[11px] font-mono text-slate-300 flex items-center gap-2">
+            {typeof liveSpread === "number" && Number.isFinite(liveSpread) && (
+              <span>
+                Spread <strong className="text-amber-300">${liveSpread.toFixed(2)}</strong>
+              </span>
+            )}
+            <span className="text-slate-500">•</span>
+            <span>
+              Next Bar <strong className="text-sky-300">{barCountdown}</strong>
+            </span>
+          </div>
           {positions.length > 0 && onAmendPosition && (
             <button
               type="button"
@@ -826,7 +953,70 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
 
         {/* Exness-Style Draggable TP & SL Handles */}
         {candleSeriesRef.current && positions.length > 0 && (
-          <div data-tick={svgTick} className="absolute inset-0 pointer-events-none z-20 overflow-hidden">
+          <>
+            <div className="absolute top-2.5 left-2.5 z-20 flex flex-col gap-1 pointer-events-none">
+              {positions.slice(0, 3).map((pos) => {
+                const liveMark =
+                  (liveMarkPriceProp && Number.isFinite(liveMarkPriceProp) ? liveMarkPriceProp : undefined) ??
+                  candles[candles.length - 1]?.close ??
+                  pos.entryPrice;
+                const pnl =
+                  typeof pos.unrealizedPnl === "number" && Number.isFinite(pos.unrealizedPnl)
+                    ? pos.unrealizedPnl
+                    : Number(
+                        ((pos.side === "BUY" ? liveMark - pos.entryPrice : pos.entryPrice - liveMark) *
+                          pos.lots *
+                          contractSize).toFixed(2)
+                      );
+                return (
+                  <div
+                    key={`bar_${pos.positionId}`}
+                    className="pointer-events-auto inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-950/90 border border-slate-700/80 shadow-lg text-[10px] font-mono"
+                  >
+                    <span className={`font-bold ${pos.side === "BUY" ? "text-emerald-400" : "text-rose-400"}`}>
+                      {pos.side} {pos.lots.toFixed(2)}
+                    </span>
+                    <span className={`font-bold ${pnl >= 0 ? "text-emerald-300" : "text-rose-300"}`}>
+                      {pnl >= 0 ? "+" : "-"}${Math.abs(pnl).toFixed(2)}
+                    </span>
+                    {onMoveBreakeven && (
+                      <button
+                        type="button"
+                        disabled={orderBusy}
+                        onClick={() => onMoveBreakeven(pos)}
+                        title="Move SL to Breakeven"
+                        className="px-1.5 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/30 border border-sky-500/40 text-sky-300 font-bold disabled:opacity-40"
+                      >
+                        BE
+                      </button>
+                    )}
+                    {onClosePos && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={orderBusy}
+                          onClick={() => onClosePos(pos, 50)}
+                          title="Close 50% of position"
+                          className="px-1.5 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-bold disabled:opacity-40"
+                        >
+                          50%
+                        </button>
+                        <button
+                          type="button"
+                          disabled={orderBusy}
+                          onClick={() => onClosePos(pos, 100)}
+                          title="Close 100% of position"
+                          className="px-1.5 py-0.5 rounded bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 font-bold disabled:opacity-40"
+                        >
+                          ×
+                        </button>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            <div data-tick={svgTick} className="absolute inset-0 pointer-events-none z-20 overflow-hidden">
             {positions.map((pos) => {
               const tpPrice =
                 dragLevel && dragLevel.pos.positionId === pos.positionId && dragLevel.field === "TP"
@@ -991,7 +1181,8 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
                 </React.Fragment>
               );
             })}
-          </div>
+            </div>
+          </>
         )}
 
         <svg
