@@ -66,6 +66,9 @@ export interface GoldPortalConfig {
   atrSlMultiplier: number;
   maxOpenPositions: number;
   maxDailyLossPct: number;
+  dailyProfitTargetEnabled?: boolean;
+  dailyProfitTargetUsd?: number;
+  autoEquityLotScalingEnabled?: boolean;
   maxSpreadUsd: number;
   /** Total notional exposure cap in USD across all gold positions. */
   maxExposureUsd?: number;
@@ -256,6 +259,9 @@ export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
   atrSlMultiplier: 1.35,
   maxOpenPositions: 3,
   maxDailyLossPct: 4.0,
+  dailyProfitTargetEnabled: false,
+  dailyProfitTargetUsd: 70,
+  autoEquityLotScalingEnabled: false,
   maxSpreadUsd: 0.75,
   cooldownMinutes: 3,
   autoBreakeven: true,

@@ -268,6 +268,26 @@ export const STRATEGY_VERDICT_NOTE: Partial<Record<GoldStrategyId, string>> = {
   MACD_IMPULSE: "-2R: 15m lost -0.13R per trade",
 };
 
+export const VERIFIED_STRATEGY_BADGES: Partial<Record<GoldStrategyId, string>> = {
+  ROUND_NUMBER_SWEEP: "30m: 66.3% WR • PF 1.62",
+  SCALP_SILVER_BULLET_NY: "1m: 61.4% WR • PF 1.18",
+  SCALP_STOCH_PULLBACK: "5m: 59.4% WR • PF 1.11",
+  NR7_BREAKOUT: "15m: 58.5% WR • PF 1.19",
+  SCALP_M15_IB_BREAK: "3m: 57.9% WR • PF 1.20",
+  EMA9_20_CROSS: "1h: PF 1.65 • DD $25",
+  TREND_PULLBACK: "1h: +$235 • PF 1.20",
+  TRIPLE_SCREEN: "1h: +$148 • OOS +$175",
+  MACD_IMPULSE: "1h: +$130 • PF 1.21",
+  ASIAN_LONDON_BREAKOUT: "30m: 52.9% WR • PF 1.15",
+  INSIDE_BAR_BREAKOUT: "30m: +$142 • PF 1.26",
+  RANGE_RETEST: "1h: PF 1.34 • DD $25",
+  SCALP_DOUBLE_IB_BREAK: "5m: +$145 • PF 1.16",
+  SCALP_LONDON_FIX_REV: "4m/5m: PF 1.11–1.17",
+  SCALP_BB_RSI_SNAPBACK: "4m: 54.7% WR • PF 1.20",
+  SCALP_H1_M15_CONFLUENCE: "3m: +$111 • OOS +$162",
+  SCALP_VOL_THRUST_RETRACE: "3m: +$46 • OOS +$75",
+};
+
 export function getEffectiveStrategiesForTimeframe(
   config: {
     enabledStrategies: GoldStrategyId[];

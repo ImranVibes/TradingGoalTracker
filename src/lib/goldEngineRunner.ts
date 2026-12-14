@@ -1332,6 +1332,9 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
               maxConsecutiveLosses: localDemo.settings.maxConsecutiveLosses,
             });
             if (cb.blocked) blockReason = cb.reason || `${brokerTag} circuit breaker triggered`;
+            else if (config.dailyProfitTargetEnabled && liveDailyPnl >= (config.dailyProfitTargetUsd ?? 70)) {
+              blockReason = `Daily profit target ($${(config.dailyProfitTargetUsd ?? 70).toFixed(2)}) reached — profits locked until tomorrow`;
+            }
           }
         } else if (!blockReason && isBinanceLive && binanceSnap && binanceCfg) {
           if (
@@ -1364,6 +1367,8 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
             blockReason = `Max consecutive losses (${localDemo.settings.maxConsecutiveLosses}) reached`;
           } else if (demoPreMetrics.marginUsagePct >= localDemo.settings.maxMarginUsagePct) {
             blockReason = `Margin usage (${demoPreMetrics.marginUsagePct}%) exceeds cap`;
+          } else if (config.dailyProfitTargetEnabled && demoPreMetrics.dailyPnl >= (config.dailyProfitTargetUsd ?? 70)) {
+            blockReason = `Daily profit target ($${(config.dailyProfitTargetUsd ?? 70).toFixed(2)}) reached — profits locked until tomorrow`;
           }
         }
 
@@ -1503,9 +1508,12 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
                 : topSignal.confidence >= 75
                 ? 1.0
                 : 0.65) * throttle.sizeMultiplier;
+            const baseScaledLots = config.autoEquityLotScalingEnabled
+              ? Math.max(0.01, Math.min(config.maxLots, Math.floor(Math.max(50, activeBrokerSnap.equity) / 100) * 0.01))
+              : topSignal.suggestedLots;
             const mt5Lots = Math.max(
               0.01,
-              Math.min(config.maxLots, Number((topSignal.suggestedLots * dynMult).toFixed(2)))
+              Math.min(config.maxLots, Number((baseScaledLots * dynMult).toFixed(2)))
             );
             const estMarginUsd = (livePrice * mt5Lots * 100) / Math.max(1, activeBrokerSnap.leverage || 200);
             if (activeBrokerSnap.freeMargin <= 0 || activeBrokerSnap.freeMargin < estMarginUsd * 1.05) {

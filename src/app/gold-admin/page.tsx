@@ -287,12 +287,31 @@ export default function GoldAdminPage() {
                         </span>
                       </td>
                       <td className="py-3 px-3">
-                        <div className="font-mono text-white font-semibold">
-                          {u.metrics.connectedAccountsCount} connected
+                        <div className="flex items-center gap-1.5 font-mono text-white font-semibold">
+                          <span>{u.metrics.connectedAccountsCount} connected</span>
+                          <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                            u.metrics.botMode === "FULL_AUTO"
+                              ? "bg-emerald-500/20 text-emerald-300"
+                              : u.metrics.botMode === "SEMI_AUTO"
+                              ? "bg-amber-500/20 text-amber-300"
+                              : "bg-slate-800 text-slate-400"
+                          }`}>
+                            {u.metrics.botMode === "FULL_AUTO" ? "AUTO" : u.metrics.botMode === "SEMI_AUTO" ? "SEMI" : "OFF"}
+                          </span>
+                          {(u.metrics as any).openPositionsCount > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 text-[9px]">
+                              {(u.metrics as any).openPositionsCount} open
+                            </span>
+                          )}
                         </div>
                         <div className="text-[10px] text-slate-400">
                           {u.metrics.connectedAccounts.join(" • ")}
                         </div>
+                        {(u.metrics as any).lastIssue && (
+                          <div className="text-[10px] text-rose-300 truncate max-w-[240px]" title={(u.metrics as any).lastIssue}>
+                            ⚠ {(u.metrics as any).lastIssue}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-3 text-right font-mono">
                         <div className="text-white font-semibold">${u.metrics.balance.toFixed(2)}</div>

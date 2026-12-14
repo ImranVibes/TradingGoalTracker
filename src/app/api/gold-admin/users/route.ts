@@ -73,6 +73,9 @@ async function buildUserMetrics(userId: string) {
     connectedAccountsCount: connectedTypes.length,
     connectedAccounts: connectedTypes,
     botMode: portalCfg?.mode || "OFF",
+    openPositionsCount: cachedCycle?.positions?.length ?? 0,
+    dailyPnl: Number((cachedCycle?.localDemo?.metrics?.dailyPnl ?? 0).toFixed(2)),
+    lastIssue: cachedCycle?.auditLog?.find((a: any) => a.type === "ERROR" || a.type === "RISK_GUARD")?.message || null,
   };
 }
 

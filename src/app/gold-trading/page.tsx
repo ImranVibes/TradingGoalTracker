@@ -60,8 +60,10 @@ import {
   RECOMMENDED_SWING_STRATEGIES,
   RETIRED_STRATEGIES,
   STRATEGY_VERDICT_NOTE,
+  VERIFIED_STRATEGY_BADGES,
   type GoldTimeframe,
 } from "@/lib/goldConstants";
+import { DEFAULT_SCALP_SETTINGS } from "@/lib/goldScalping";
 import {
   AUTO_SCAN_TIMEFRAMES,
   buildAutoScanMatrixAndSummary,
@@ -1433,7 +1435,7 @@ export default function GoldTradingPortalPage() {
     : `Demo • $${(localDemo?.account?.balance ?? 0).toFixed(2)}`;
 
   return (
-    <div className="min-h-screen bg-[#070b13] text-slate-100 flex flex-col overflow-x-hidden">
+    <div className="min-h-screen bg-[#070b13] text-slate-100 flex flex-col overflow-x-hidden pb-16 lg:pb-0">
       {/* Standalone Top Portal Bar */}
       <header className="border-b border-amber-500/20 bg-[#0b101b]/95 backdrop-blur px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2.5 sticky top-0 z-40">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -1777,8 +1779,8 @@ export default function GoldTradingPortalPage() {
         </div>
       )}
 
-      {/* News Lockout Alert */}
-      {newsState?.lockout?.isLocked && (
+      {/* News Lockout Alert / Next High-Impact News Countdown */}
+      {newsState?.lockout?.isLocked ? (
         <div className="mx-4 mt-3 px-4 py-2 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
@@ -1790,7 +1792,26 @@ export default function GoldTradingPortalPage() {
             {newsState.lockout.activeEvent?.bdtTime}
           </span>
         </div>
-      )}
+      ) : (() => {
+        const nextHigh = (newsEvents || []).find((ev: any) => {
+          const mins = Math.round((ev.time * 1000 - Date.now()) / 60000);
+          return (ev.impact === "HIGH" || ev.impact === "VERY_HIGH") && mins > 0 && mins <= 1440;
+        });
+        if (!nextHigh) return null;
+        const minsLeft = Math.max(1, Math.round((nextHigh.time * 1000 - Date.now()) / 60000));
+        const hrs = Math.floor(minsLeft / 60);
+        const remMins = minsLeft % 60;
+        return (
+          <div className="mx-4 mt-2 px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/25 text-amber-200 text-[11px] flex items-center justify-between gap-2">
+            <span className="truncate">
+              <strong>Next {nextHigh.impact === "VERY_HIGH" ? "Very-High" : "High"} News:</strong> {nextHigh.title}
+            </span>
+            <span className="font-mono text-[10px] text-amber-300 shrink-0">
+              in {hrs > 0 ? `${hrs}h ${remMins}m` : `${remMins}m`} (±45m guard)
+            </span>
+          </div>
+        );
+      })()}
 
       {/* Trade Blocked / Execution Guard Alert */}
       {(() => {
@@ -2149,6 +2170,7 @@ export default function GoldTradingPortalPage() {
             />
           </div>
 
+          <div id="gold-bottom-dock">
           <GoldBottomDock
             isAdmin={goldUser?.role === "ADMIN"}
             dockTab={dockTab}
@@ -2230,10 +2252,11 @@ export default function GoldTradingPortalPage() {
             mt5Trades={exnessActive ? exnessInfo?.trades || [] : mt5Info?.trades || []}
             mt5Forensics={exnessActive ? exnessInfo?.forensics || null : mt5Info?.forensics || null}
           />
+          </div>
         </div>
 
         {/* Right Panel: Order Ticket + Gold Strategy & Risk Config */}
-        <div className="xl:col-span-4 bg-[#0b101b] border border-slate-800/80 rounded-xl flex flex-col overflow-hidden">
+        <div id="gold-right-panel" className="xl:col-span-4 bg-[#0b101b] border border-slate-800/80 rounded-xl flex flex-col overflow-hidden">
           <div className="grid grid-cols-3 border-b border-slate-800/80">
             <button
               onClick={() => setRightTab("ticket")}
@@ -2763,13 +2786,36 @@ export default function GoldTradingPortalPage() {
                 {/* Trading Style Mode Switcher (Intraday | Scalping | Both) */}
                 {settingsSubTab === "style" && (
                 <div className="p-3 rounded-xl bg-slate-900/80 border border-amber-500/25 space-y-2.5">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-bold uppercase tracking-wide text-amber-300">
                       Trading Style Mode
                     </span>
-                    <span className="text-[10px] font-mono text-slate-400">
-                      {config.tradingStyle || "INTRADAY"}
-                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updateConfig(
+                          {
+                            enabledStrategies: [...RECOMMENDED_SWING_STRATEGIES],
+                            strategiesByTimeframe: {
+                              "1h": ["TREND_PULLBACK", "TRIPLE_SCREEN", "MACD_IMPULSE", "EMA9_20_CROSS", "MTF_DONCHIAN_VOL", "RANGE_RETEST"],
+                              "30m": ["ROUND_NUMBER_SWEEP", "INSIDE_BAR_BREAKOUT", "ASIAN_LONDON_BREAKOUT", "MTF_DONCHIAN_VOL"],
+                              "15m": ["NR7_BREAKOUT", "ROUND_NUMBER_SWEEP", "INSIDE_BAR_BREAKOUT", "ASIAN_LONDON_BREAKOUT", "RANGE_RETEST"],
+                            },
+                            defaultRrRatio: 2.5,
+                            partialTpEnabled: true,
+                            partialTp1Pct: 70,
+                            partialTp2Pct: 30,
+                            intradayMaxSlUsd: 5.0,
+                            scalpSettings: DEFAULT_SCALP_SETTINGS,
+                          },
+                          true
+                        );
+                        showToast("ok", "Applied 5-Year Verified Scalping & Intraday Defaults!");
+                      }}
+                      className="px-2 py-1 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-[10px] font-semibold transition"
+                    >
+                      Apply 5-Yr Verified Defaults
+                    </button>
                   </div>
                   <div className="grid grid-cols-3 gap-1 bg-slate-950 border border-slate-800 rounded-lg p-0.5">
                     {(["INTRADAY", "SCALPING", "BOTH"] as const).map((m) => (
@@ -2946,6 +2992,7 @@ export default function GoldTradingPortalPage() {
                             config.scalpSettings?.enabledStrategies ||
                             SCALP_GOLD_STRATEGIES.map((x) => x.id);
                           const isOn = enabledList.includes(st.id);
+                          const badge = VERIFIED_STRATEGY_BADGES[st.id];
                           return (
                             <button
                               key={st.id}
@@ -2964,13 +3011,18 @@ export default function GoldTradingPortalPage() {
                                   } as any,
                                 });
                               }}
-                              className={`px-2 py-1 rounded text-[10px] font-medium border transition ${
+                              className={`px-2 py-1 rounded text-[10px] font-medium border transition inline-flex items-center gap-1 ${
                                 isOn
                                   ? "bg-sky-500/20 border-sky-400/50 text-sky-200"
                                   : "bg-slate-950 border-slate-800 text-slate-500"
                               }`}
                             >
-                              {st.name.replace("Scalp: ", "")}
+                              <span>{st.name.replace("Scalp: ", "")}</span>
+                              {badge && (
+                                <span className="text-[8px] font-mono px-1 rounded bg-emerald-500/20 text-emerald-300">
+                                  {badge}
+                                </span>
+                              )}
                             </button>
                           );
                         })}
@@ -3414,6 +3466,11 @@ export default function GoldTradingPortalPage() {
                             <div className="flex items-center justify-between gap-2">
                               <span className="text-xs font-semibold text-white">{st.name}</span>
                               <span className="flex items-center gap-1 shrink-0">
+                                {VERIFIED_STRATEGY_BADGES[st.id] && (
+                                  <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                                    {VERIFIED_STRATEGY_BADGES[st.id]}
+                                  </span>
+                                )}
                                 {RETIRED_STRATEGIES.includes(st.id) && (
                                   <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30">
                                     Retired
@@ -3612,6 +3669,47 @@ export default function GoldTradingPortalPage() {
                       }
                       className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
                     />
+                  </div>
+                  <div className="col-span-2 p-2.5 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2 text-xs">
+                    <label className="flex items-center justify-between cursor-pointer">
+                      <span className="text-slate-200 font-semibold">
+                        Daily Profit Target Lock (Optional)
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(config.dailyProfitTargetEnabled)}
+                        onChange={(e) => updateConfig({ dailyProfitTargetEnabled: e.target.checked })}
+                        className="accent-emerald-500"
+                      />
+                    </label>
+                    {config.dailyProfitTargetEnabled && (
+                      <div>
+                        <label className="block text-[10px] text-slate-400 mb-0.5">
+                          Lock Bot When Daily Profit Reaches ($)
+                        </label>
+                        <input
+                          type="number"
+                          min="1"
+                          step="1"
+                          value={config.dailyProfitTargetUsd ?? 70}
+                          onChange={(e) =>
+                            updateConfig({ dailyProfitTargetUsd: Math.max(1, Number(e.target.value) || 70) })
+                          }
+                          className="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1 text-xs font-mono text-emerald-300"
+                        />
+                      </div>
+                    )}
+                    <label className="flex items-center justify-between cursor-pointer pt-1 border-t border-slate-800/70">
+                      <span className="text-slate-300">
+                        Auto Equity Lot Scaling (0.01 / $100)
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(config.autoEquityLotScalingEnabled)}
+                        onChange={(e) => updateConfig({ autoEquityLotScalingEnabled: e.target.checked })}
+                        className="accent-amber-500"
+                      />
+                    </label>
                   </div>
                 </div>
                 )}
@@ -4946,6 +5044,51 @@ export default function GoldTradingPortalPage() {
           </div>
         </div>
       )}
+
+      {/* Sticky Mobile Bottom Navigation */}
+      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[#0b101b]/95 backdrop-blur border-t border-slate-800 grid grid-cols-4 text-[11px] font-semibold">
+        <button
+          type="button"
+          onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+          className="py-2.5 flex flex-col items-center justify-center gap-0.5 text-amber-300 active:bg-slate-800"
+        >
+          <TrendingUp className="w-4 h-4" />
+          <span>Chart</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setRightTab("ticket");
+            document.getElementById("gold-right-panel")?.scrollIntoView({ behavior: "smooth" });
+          }}
+          className="py-2.5 flex flex-col items-center justify-center gap-0.5 text-slate-300 active:bg-slate-800"
+        >
+          <Zap className="w-4 h-4" />
+          <span>Trade</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setRightTab("strategy");
+            document.getElementById("gold-right-panel")?.scrollIntoView({ behavior: "smooth" });
+          }}
+          className="py-2.5 flex flex-col items-center justify-center gap-0.5 text-slate-300 active:bg-slate-800"
+        >
+          <Sliders className="w-4 h-4" />
+          <span>Settings</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setDockTab("positions");
+            document.getElementById("gold-bottom-dock")?.scrollIntoView({ behavior: "smooth" });
+          }}
+          className="py-2.5 flex flex-col items-center justify-center gap-0.5 text-slate-300 active:bg-slate-800"
+        >
+          <Layers className="w-4 h-4" />
+          <span>Positions</span>
+        </button>
+      </nav>
     </div>
   );
 }
