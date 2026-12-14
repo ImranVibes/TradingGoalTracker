@@ -3,6 +3,7 @@ import { withBinaryTenant } from "@/lib/binaryAuth";
 import { callPocketOptionBridge } from "@/lib/pocketOptionBridge";
 import { fetchHistData1mCandles } from "@/lib/histDataClient";
 import { resampleCandlesFrom1m } from "@/lib/pocketOptionAutoScan";
+import { ensureLiveForexSubscriptions, getLiveForex1mCandles } from "@/lib/liveForexStream";
 
 export const dynamic = "force-dynamic";
 
@@ -20,6 +21,19 @@ export async function GET(req: NextRequest) {
     }
     const countNum = Math.min(300, Math.max(10, Number(count) || 100));
     const granSec = Math.max(60, Number(timeframe) || 60);
+    const mins = Math.max(1, Math.round(granSec / 60));
+
+    // For real Forex pairs, prefer the in-memory live tick-updated 1m stream (0ms delay)
+    if (!asset.endsWith("_otc") && /^[A-Z]{6}$/i.test(asset)) {
+      await ensureLiveForexSubscriptions([asset]).catch(() => {});
+      const live1m = getLiveForex1mCandles(asset);
+      if (live1m && live1m.length >= 40) {
+        const resampled = resampleCandlesFrom1m(live1m, mins).slice(-countNum);
+        if (resampled.length >= 10) {
+          return NextResponse.json({ candles: resampled, source: "TV_LIVE" }, { status: 200 });
+        }
+      }
+    }
 
     const bridge = await callPocketOptionBridge<{ candles?: unknown[] }>(
       `/candles?asset=${encodeURIComponent(asset)}&timeframe=${encodeURIComponent(timeframe)}&count=${countNum}`,
@@ -32,7 +46,6 @@ export async function GET(req: NextRequest) {
 
     // Fallback for real Forex pairs when bridge is disconnected or weekend market is closed (HistData, no Deriv)
     if (!asset.endsWith("_otc") && /^[A-Z]{6}$/i.test(asset)) {
-      const mins = Math.max(1, Math.round(granSec / 60));
       const days = Math.min(60, Math.max(7, Math.ceil((countNum * mins) / 900) + 5));
       const hist1m = await fetchHistData1mCandles(asset.toUpperCase(), days).catch(() => []);
       if (hist1m.length >= 40) {

@@ -75,6 +75,7 @@ import {
   loadPocketOptionConfigAsync,
 } from "./pocketOptionBridge";
 import { resampleCandlesFrom1m } from "./pocketOptionAutoScan";
+import { ensureLiveForexSubscriptions, getLiveForex1mCandles } from "./liveForexStream";
 
 export const BINARY_CONFIG_KEY = "binary_bot_config_v2";
 export const BINARY_STATE_KEY = "binary_engine_state_v2";
@@ -2100,8 +2101,19 @@ export async function runBinaryEngineCycle(
     const po1mBySymbol: Record<string, DerivCandle[]> = {};
     if (isPoMode) {
       const uniquePoSymbols = Array.from(new Set(chartTargets.map((t) => t.symbol)));
-      for (let i = 0; i < uniquePoSymbols.length; i += 6) {
-        const symBatch = uniquePoSymbols.slice(i, i + 6);
+      await ensureLiveForexSubscriptions(uniquePoSymbols).catch(() => {});
+      const missingForBridge: string[] = [];
+      for (const sym of uniquePoSymbols) {
+        const liveTv = getLiveForex1mCandles(sym);
+        if (liveTv && liveTv.length >= 40) {
+          po1mBySymbol[sym] = liveTv;
+          state.lastCandlesByKey[`${sym}:1m`] = liveTv;
+        } else {
+          missingForBridge.push(sym);
+        }
+      }
+      for (let i = 0; i < missingForBridge.length; i += 6) {
+        const symBatch = missingForBridge.slice(i, i + 6);
         await Promise.allSettled(
           symBatch.map(async (sym) => {
             try {
