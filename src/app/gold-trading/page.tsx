@@ -30,6 +30,7 @@ import {
   VolumeX,
   Bell,
   Key,
+  ChevronDown,
 } from "lucide-react";
 import {
   announceGoldOrder,
@@ -93,6 +94,21 @@ export default function GoldTradingPortalPage() {
   const [chartMode, setChartMode] = useState<"engine" | "tradingview">("engine");
   const [dockTab, setDockTab] = useState<DockTabId>("positions");
   const [rightTab, setRightTab] = useState<"ticket" | "strategy" | "demo_news">("ticket");
+  const [settingsSubTab, setSettingsSubTab] = useState<"style" | "strategies" | "safety">("style");
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const headerMenusRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      if (headerMenusRef.current && !headerMenusRef.current.contains(e.target as Node)) {
+        setAccountMenuOpen(false);
+        setUserMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, []);
 
   // Stage 4: Local Demo, News & Backtester State
   const [localDemo, setLocalDemo] = useState<any>(null);
@@ -1410,49 +1426,53 @@ export default function GoldTradingPortalPage() {
   const estRiskUsd = Number((effectiveOz * slDistance).toFixed(2));
   const estRewardUsd = Number((effectiveOz * tpDistance).toFixed(2));
 
+  const activeBrokerLabel = exnessActive
+    ? `Exness • $${exnessInfo.snapshot.balance.toFixed(2)}`
+    : mt5Active
+    ? `MT5 • $${mt5Info.snapshot.balance.toFixed(2)}`
+    : `Demo • $${(localDemo?.account?.balance ?? 0).toFixed(2)}`;
+
   return (
-    <div className="min-h-screen bg-[#070b13] text-slate-100 flex flex-col">
+    <div className="min-h-screen bg-[#070b13] text-slate-100 flex flex-col overflow-x-hidden">
       {/* Standalone Top Portal Bar */}
-      <header className="border-b border-amber-500/20 bg-[#0b101b]/95 backdrop-blur px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 sticky top-0 z-40">
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-amber-400 to-yellow-600 flex items-center justify-center shadow-lg shadow-amber-500/20">
-              <Crown className="w-4 h-4 text-slate-950" />
+      <header className="border-b border-amber-500/20 bg-[#0b101b]/95 backdrop-blur px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2.5 sticky top-0 z-40">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-amber-400 to-yellow-600 flex items-center justify-center shadow-lg shadow-amber-500/20 shrink-0">
+            <Crown className="w-4 h-4 text-slate-950" />
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs sm:text-sm font-bold tracking-tight text-amber-300 truncate">
+                GOLD PORTAL
+              </span>
+              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                XAUUSD
+              </span>
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-bold tracking-tight text-amber-300">
-                  FP MARKETS GOLD PORTAL
-                </span>
-                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                  XAUUSD
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-400">
-                {telemetry?.session || "Initializing Gold Feed..."}
-              </p>
-            </div>
+            <p className="text-[10px] sm:text-[11px] text-slate-400 truncate">
+              {telemetry?.session || "Initializing Gold Feed..."}
+            </p>
           </div>
         </div>
 
         {/* Live XAUUSD Quote & Bias */}
-        <div className="flex items-center gap-4 bg-slate-950/80 border border-slate-800 rounded-xl px-3.5 py-1.5">
+        <div className="flex items-center gap-3 sm:gap-4 bg-slate-950/80 border border-slate-800 rounded-xl px-3 py-1.5 order-3 lg:order-2 w-full lg:w-auto justify-between lg:justify-start">
           <div>
-            <div className="text-[10px] text-slate-500 uppercase font-mono">Bid / Ask</div>
-            <div className="text-sm font-mono font-bold text-white flex items-center gap-1.5">
+            <div className="text-[9px] text-slate-500 uppercase font-mono">Bid / Ask</div>
+            <div className="text-xs sm:text-sm font-mono font-bold text-white flex items-center gap-1">
               <span className="text-rose-400">{liveBid ? liveBid.toFixed(2) : "--"}</span>
               <span className="text-slate-600">/</span>
               <span className="text-emerald-400">{liveAsk ? liveAsk.toFixed(2) : "--"}</span>
             </div>
           </div>
-          <div className="h-6 w-px bg-slate-800" />
+          <div className="h-5 w-px bg-slate-800" />
           <div>
-            <div className="text-[10px] text-slate-500 uppercase font-mono">Spread</div>
+            <div className="text-[9px] text-slate-500 uppercase font-mono">Spread</div>
             <div className="text-xs font-mono text-amber-300">${liveSpread.toFixed(2)}</div>
           </div>
-          <div className="h-6 w-px bg-slate-800" />
+          <div className="h-5 w-px bg-slate-800" />
           <div>
-            <div className="text-[10px] text-slate-500 uppercase font-mono">Bias</div>
+            <div className="text-[9px] text-slate-500 uppercase font-mono">Bias</div>
             <span
               className={`text-xs font-mono font-semibold ${
                 telemetry?.bias === "BULLISH"
@@ -1467,261 +1487,278 @@ export default function GoldTradingPortalPage() {
           </div>
         </div>
 
-        {/* Account Connection + Bot Mode + Kill Switch */}
-        <div className="flex items-center gap-2 flex-wrap">
-          <div className="flex items-center gap-1 rounded-lg bg-slate-900 border border-slate-800 p-0.5">
+        {/* Clean Action Cluster: Account Dropdown + Bot Mode + Kill + User Dropdown */}
+        <div ref={headerMenusRef} className="flex items-center gap-1.5 sm:gap-2 order-2 lg:order-3">
+          {/* Account & Balance Dropdown */}
+          <div className="relative">
             <button
-              onClick={async () => {
-                let switched = false;
-                if (exnessInfo?.enabled) {
-                  await fetch("/api/gold-portal/exness", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ action: "toggle", enabled: false }),
-                  });
-                  switched = true;
-                }
-                if (mt5Info?.enabled) {
-                  await fetch("/api/gold-portal/mt5", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ action: "toggle", enabled: false }),
-                  });
-                  switched = true;
-                }
-                if (binanceInfo?.enabled) {
-                  await fetch("/api/gold-portal/binance", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ action: "toggle", enabled: false }),
-                  });
-                  switched = true;
-                }
-                if (switched) {
-                  showToast("ok", "Switched to Local Demo");
-                  refreshPortal(selectedTf);
-                }
+              type="button"
+              onClick={() => {
+                setAccountMenuOpen((v) => !v);
+                setUserMenuOpen(false);
               }}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition ${
-                localDemoActive
-                  ? "bg-amber-500 text-slate-950"
-                  : "text-slate-400 hover:text-white"
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-mono font-semibold transition ${
+                exnessActive || mt5Active
+                  ? "bg-amber-500/15 border-amber-500/40 text-amber-200 hover:bg-amber-500/25"
+                  : "bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800"
               }`}
-              title="Trade safely on Local Demo Account"
+              title="Switch Broker or Local Demo Account"
             >
-              Local Demo
+              <span className={`w-1.5 h-1.5 rounded-full ${exnessActive || mt5Active ? "bg-emerald-400" : "bg-amber-400"}`} />
+              <span className="max-w-[130px] sm:max-w-none truncate">{activeBrokerLabel}</span>
+              <ChevronDown className="w-3.5 h-3.5 opacity-70" />
             </button>
-
-              <button
-                onClick={async () => {
-                  try {
-                    if (exnessInfo?.hasCredentials || exnessInfo?.connected) {
-                      if (!exnessInfo.enabled) {
-                        const res = await fetch("/api/gold-portal/exness", {
-                          method: "POST",
-                          headers: { "Content-Type": "application/json" },
-                          body: JSON.stringify({ action: "toggle", enabled: true }),
-                        });
-                        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-                        showToast("ok", `Switched to ${exnessInfo.label || "Exness API"}`);
-                        refreshPortal(selectedTf);
-                      } else {
-                        setShowExnessModal(true);
-                      }
-                    } else {
-                      setShowExnessModal(true);
+            {accountMenuOpen && (
+              <div className="absolute right-0 mt-1.5 w-64 rounded-xl bg-[#0d1424] border border-slate-700/80 shadow-2xl p-1.5 z-50 space-y-1">
+                <div className="px-2.5 py-1 text-[10px] font-mono uppercase tracking-wider text-slate-400">
+                  Trading Account
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setAccountMenuOpen(false);
+                    let switched = false;
+                    if (exnessInfo?.enabled) {
+                      await fetch("/api/gold-portal/exness", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "toggle", enabled: false }) });
+                      switched = true;
                     }
-                  } catch (err: any) {
-                    showToast("err", err?.message || "Failed to switch to Exness");
-                  }
-                }}
-              className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition ${
-                exnessActive
-                  ? "bg-amber-500 text-slate-950"
-                  : "text-amber-300 hover:text-amber-200"
-              }`}
-              title="Connect Exness Trader API (API Key + Secret Key)"
-            >
-              <Key className="w-3 h-3" />
-              <span>
-                {exnessActive
-                  ? `Exness: $${exnessInfo.snapshot.balance.toFixed(2)}`
-                  : exnessInfo?.hasCredentials
-                  ? "Exness (Paused)"
-                  : "Connect Exness"}
-              </span>
-            </button>
-            {(exnessInfo?.connected || exnessInfo?.hasCredentials) && (
-              <button
-                onClick={() => setShowExnessModal(true)}
-                className="px-2 py-1 rounded-md text-[10px] font-mono text-slate-300 hover:text-white hover:bg-slate-800"
-                title="Open Exness API Settings & Controls"
-              >
-                ⚙
-              </button>
-            )}
-
-            <button
-              onClick={async () => {
-                try {
-                  if (mt5Info?.hasCredentials || mt5Info?.connected) {
-                    if (!mt5Info.enabled) {
-                      const res = await fetch("/api/gold-portal/mt5", {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ action: "toggle", enabled: true }),
-                      });
-                      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-                      showToast("ok", `Switched to ${mt5Info.label || "MT5"}`);
+                    if (mt5Info?.enabled) {
+                      await fetch("/api/gold-portal/mt5", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "toggle", enabled: false }) });
+                      switched = true;
+                    }
+                    if (binanceInfo?.enabled) {
+                      await fetch("/api/gold-portal/binance", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "toggle", enabled: false }) });
+                      switched = true;
+                    }
+                    if (switched) {
+                      showToast("ok", "Switched to Local Demo");
                       refreshPortal(selectedTf);
-                    } else {
-                      setShowMt5Modal(true);
                     }
-                  } else {
-                    setShowMt5Modal(true);
-                  }
-                } catch (err: any) {
-                  showToast("err", err?.message || "Failed to switch to MT5");
-                }
-              }}
-              className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition ${
-                mt5Active
-                  ? "bg-indigo-500 text-white"
-                  : "text-indigo-300 hover:text-indigo-200"
-              }`}
-              title="Connect MetaTrader 5"
-            >
-              <Activity className="w-3 h-3" />
-              <span>
-                {mt5Active
-                  ? `MT5: $${mt5Info.snapshot.balance.toFixed(2)}`
-                  : mt5Info?.hasCredentials
-                  ? "MT5 (Paused)"
-                  : "Connect MT5"}
-              </span>
-            </button>
-            {(mt5Info?.connected || mt5Info?.hasCredentials) && (
-              <button
-                onClick={() => setShowMt5Modal(true)}
-                className="px-2 py-1 rounded-md text-[10px] font-mono text-slate-300 hover:text-white hover:bg-slate-800"
-                title="Open MT5 Settings & Controls"
-              >
-                ⚙
-              </button>
+                  }}
+                  className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs transition ${
+                    localDemoActive ? "bg-amber-500/20 text-amber-200 font-semibold" : "text-slate-300 hover:bg-slate-800/80"
+                  }`}
+                >
+                  <span>Local Demo (Paper)</span>
+                  <span className="font-mono text-[11px]">${(localDemo?.account?.balance ?? 0).toFixed(2)}</span>
+                </button>
+
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setAccountMenuOpen(false);
+                      try {
+                        if (exnessInfo?.hasCredentials || exnessInfo?.connected) {
+                          if (!exnessInfo.enabled) {
+                            const res = await fetch("/api/gold-portal/exness", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "toggle", enabled: true }) });
+                            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                            showToast("ok", `Switched to ${exnessInfo.label || "Exness API"}`);
+                            refreshPortal(selectedTf);
+                          } else {
+                            setShowExnessModal(true);
+                          }
+                        } else {
+                          setShowExnessModal(true);
+                        }
+                      } catch (err: any) {
+                        showToast("err", err?.message || "Failed to switch to Exness");
+                      }
+                    }}
+                    className={`flex-1 flex items-center justify-between px-2.5 py-2 rounded-lg text-xs transition ${
+                      exnessActive ? "bg-amber-500/20 text-amber-200 font-semibold" : "text-slate-300 hover:bg-slate-800/80"
+                    }`}
+                  >
+                    <span className="flex items-center gap-1.5"><Key className="w-3 h-3 text-amber-400" /> Exness API</span>
+                    <span className="font-mono text-[11px]">
+                      {exnessActive ? `$${exnessInfo.snapshot.balance.toFixed(2)}` : exnessInfo?.hasCredentials ? "Paused" : "Connect"}
+                    </span>
+                  </button>
+                  {(exnessInfo?.connected || exnessInfo?.hasCredentials) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        setShowExnessModal(true);
+                      }}
+                      className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 text-xs"
+                      title="Exness Settings"
+                    >
+                      ⚙
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setAccountMenuOpen(false);
+                      try {
+                        if (mt5Info?.hasCredentials || mt5Info?.connected) {
+                          if (!mt5Info.enabled) {
+                            const res = await fetch("/api/gold-portal/mt5", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "toggle", enabled: true }) });
+                            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                            showToast("ok", `Switched to ${mt5Info.label || "MT5"}`);
+                            refreshPortal(selectedTf);
+                          } else {
+                            setShowMt5Modal(true);
+                          }
+                        } else {
+                          setShowMt5Modal(true);
+                        }
+                      } catch (err: any) {
+                        showToast("err", err?.message || "Failed to switch to MT5");
+                      }
+                    }}
+                    className={`flex-1 flex items-center justify-between px-2.5 py-2 rounded-lg text-xs transition ${
+                      mt5Active ? "bg-indigo-500/20 text-indigo-200 font-semibold" : "text-slate-300 hover:bg-slate-800/80"
+                    }`}
+                  >
+                    <span className="flex items-center gap-1.5"><Activity className="w-3 h-3 text-indigo-400" /> MetaTrader 5</span>
+                    <span className="font-mono text-[11px]">
+                      {mt5Active ? `$${mt5Info.snapshot.balance.toFixed(2)}` : mt5Info?.hasCredentials ? "Paused" : "Connect"}
+                    </span>
+                  </button>
+                  {(mt5Info?.connected || mt5Info?.hasCredentials) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        setShowMt5Modal(true);
+                      }}
+                      className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 text-xs"
+                      title="MT5 Settings"
+                    >
+                      ⚙
+                    </button>
+                  )}
+                </div>
+              </div>
             )}
           </div>
 
+          {/* Bot Mode Toggle + Cloud Status Dot */}
           {config && (
-            <div className="flex items-center gap-1.5">
-              <div className="flex items-center rounded-lg bg-slate-900 border border-slate-800 p-0.5">
-                {(["OFF", "SEMI_AUTO", "FULL_AUTO"] as BotExecutionMode[]).map((m) => (
-                  <button
-                    key={m}
-                    onClick={() => updateConfig({ mode: m })}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-mono font-semibold transition ${
-                      config.mode === m
-                        ? m === "FULL_AUTO"
-                          ? "bg-emerald-500 text-slate-950"
-                          : m === "SEMI_AUTO"
-                          ? "bg-amber-500 text-slate-950"
-                          : "bg-slate-700 text-white"
-                        : "text-slate-400 hover:text-white"
-                    }`}
-                  >
-                    {m === "FULL_AUTO" ? "AUTO" : m === "SEMI_AUTO" ? "SEMI" : "OFF"}
-                  </button>
-                ))}
-              </div>
-              <span
-                title={
-                  config.mode === "OFF"
-                    ? "Background worker is paused (Mode: OFF) — signal scanning and auto-execution are disabled"
-                    : "24/7 Server Background Worker Active — evaluates signals, manages SL/TP/BE/Trailing, and sends Telegram alerts even when offline or browser is closed"
-                }
-                className={`hidden sm:inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[10px] font-mono ${
-                  config.mode === "OFF"
-                    ? "bg-slate-800/60 border-slate-700 text-slate-400"
-                    : "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
-                }`}
-              >
-                <span
-                  className={`w-1.5 h-1.5 rounded-full ${
-                    config.mode === "OFF" ? "bg-slate-500" : "bg-emerald-400 animate-pulse"
+            <div className="flex items-center rounded-lg bg-slate-900 border border-slate-800 p-0.5">
+              {(["OFF", "SEMI_AUTO", "FULL_AUTO"] as BotExecutionMode[]).map((m) => (
+                <button
+                  key={m}
+                  onClick={() => updateConfig({ mode: m })}
+                  className={`px-2 py-1 rounded-md text-[10px] sm:text-[11px] font-mono font-semibold transition ${
+                    config.mode === m
+                      ? m === "FULL_AUTO"
+                        ? "bg-emerald-500 text-slate-950"
+                        : m === "SEMI_AUTO"
+                        ? "bg-amber-500 text-slate-950"
+                        : "bg-slate-700 text-white"
+                      : "text-slate-400 hover:text-white"
                   }`}
-                />
-                {config.mode === "OFF" ? "Worker Paused" : "24/7 Cloud"}
+                >
+                  {m === "FULL_AUTO" ? "AUTO" : m === "SEMI_AUTO" ? "SEMI" : "OFF"}
+                </button>
+              ))}
+              <span
+                title={config.mode === "OFF" ? "Worker Paused" : "24/7 Cloud Worker Active"}
+                className="hidden md:inline-flex items-center gap-1 px-2 text-[10px] font-mono text-slate-300"
+              >
+                <span className={`w-1.5 h-1.5 rounded-full ${config.mode === "OFF" ? "bg-slate-500" : "bg-emerald-400 animate-pulse"}`} />
+                {config.mode === "OFF" ? "Paused" : "24/7"}
               </span>
             </div>
           )}
 
-          <button
-            onClick={() => {
-              const next = !soundEnabled;
-              setSoundEnabled(next);
-              try {
-                localStorage.setItem("gold_portal_sound", String(next));
-              } catch {}
-              if (next) {
-                playGoldSound("signal", true);
-                speakGoldEvent("Voice alerts enabled", true);
-              }
-            }}
-            className={`p-1.5 rounded-lg border transition ${
-              soundEnabled
-                ? "bg-slate-900 border-slate-700 text-amber-300 hover:bg-slate-800"
-                : "bg-slate-900 border-slate-800 text-slate-500 hover:text-slate-300"
-            }`}
-            title={soundEnabled ? "Sound Notifications ON" : "Sound Notifications OFF"}
-          >
-            {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-          </button>
-
-          {goldUser?.role === "ADMIN" && (
-            <Link
-              href="/gold-admin"
-              className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 text-[11px] font-bold transition"
-              title="Open Gold Admin Panel"
-            >
-              Admin Panel
-            </Link>
-          )}
-          <Link
-            href="/gold-profile"
-            className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-200 text-[11px] font-semibold transition"
-            title={goldUser ? `${goldUser.name} (${goldUser.email})` : "Profile & Password"}
-          >
-            {goldUser ? goldUser.name.split(" ")[0] : "Profile"}
-          </Link>
-
-          <button
-            onClick={async () => {
-              const res = await requestBrowserPushPermission();
-              setPushPerm(res);
-              if (res === "granted") {
-                showToast("ok", "Browser & PWA push alerts enabled!");
-                triggerBrowserNotification("Gold Portal Push Ready", "You will receive live order & risk alerts.");
-              } else {
-                showToast("err", `Push permission: ${res}`);
-              }
-            }}
-            className={`p-1.5 rounded-lg border transition ${
-              pushPerm === "granted"
-                ? "bg-slate-900 border-emerald-500/40 text-emerald-300 hover:bg-slate-800"
-                : "bg-slate-900 border-slate-800 text-slate-400 hover:text-white"
-            }`}
-            title={pushPerm === "granted" ? "Browser Push Notifications ON" : "Enable Browser / PWA Push Notifications"}
-          >
-            <Bell className="w-4 h-4" />
-          </button>
-
+          {/* Emergency Kill Switch */}
           <button
             onClick={handleKillSwitch}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600/90 hover:bg-rose-500 text-white text-xs font-bold transition shadow-md shadow-rose-600/20"
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600/90 hover:bg-rose-500 text-white text-[11px] font-bold transition shadow-md shadow-rose-600/20"
             title="Disarm Bot & Close All Open Positions"
           >
             <Power className="w-3.5 h-3.5" />
-            <span>KILL</span>
+            <span className="hidden sm:inline">KILL</span>
           </button>
+
+          {/* User & Utilities Dropdown */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setUserMenuOpen((v) => !v);
+                setAccountMenuOpen(false);
+              }}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-200 text-[11px] font-semibold transition"
+              title="Account, Sound, Notifications & Admin"
+            >
+              <span>{goldUser ? goldUser.name.split(" ")[0] : "Menu"}</span>
+              <ChevronDown className="w-3.5 h-3.5 opacity-70" />
+            </button>
+            {userMenuOpen && (
+              <div className="absolute right-0 mt-1.5 w-56 rounded-xl bg-[#0d1424] border border-slate-700/80 shadow-2xl p-1.5 z-50 space-y-1 text-xs">
+                <Link
+                  href="/gold-profile"
+                  onClick={() => setUserMenuOpen(false)}
+                  className="flex items-center justify-between px-2.5 py-2 rounded-lg text-slate-200 hover:bg-slate-800/80 transition"
+                >
+                  <span>Profile &amp; Password</span>
+                  <span className="text-[10px] font-mono text-slate-400">{goldUser?.role || "USER"}</span>
+                </Link>
+                {goldUser?.role === "ADMIN" && (
+                  <Link
+                    href="/gold-admin"
+                    onClick={() => setUserMenuOpen(false)}
+                    className="flex items-center justify-between px-2.5 py-2 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 font-semibold transition"
+                  >
+                    <span>Admin Panel</span>
+                    <Crown className="w-3.5 h-3.5" />
+                  </Link>
+                )}
+                <div className="border-t border-slate-800 my-1" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !soundEnabled;
+                    setSoundEnabled(next);
+                    try { localStorage.setItem("gold_portal_sound", String(next)); } catch {}
+                    if (next) {
+                      playGoldSound("signal", true);
+                      speakGoldEvent("Voice alerts enabled", true);
+                    }
+                  }}
+                  className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-slate-200 hover:bg-slate-800/80 transition"
+                >
+                  <span className="flex items-center gap-2">
+                    {soundEnabled ? <Volume2 className="w-3.5 h-3.5 text-amber-300" /> : <VolumeX className="w-3.5 h-3.5 text-slate-500" />}
+                    <span>Sound Alerts</span>
+                  </span>
+                  <span className={`text-[10px] font-mono ${soundEnabled ? "text-emerald-400" : "text-slate-500"}`}>
+                    {soundEnabled ? "ON" : "OFF"}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await requestBrowserPushPermission();
+                    setPushPerm(res);
+                    if (res === "granted") {
+                      showToast("ok", "Browser & PWA push alerts enabled!");
+                      triggerBrowserNotification("Gold Portal Push Ready", "You will receive live order & risk alerts.");
+                    } else {
+                      showToast("err", `Push permission: ${res}`);
+                    }
+                  }}
+                  className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-slate-200 hover:bg-slate-800/80 transition"
+                >
+                  <span className="flex items-center gap-2">
+                    <Bell className={`w-3.5 h-3.5 ${pushPerm === "granted" ? "text-emerald-400" : "text-slate-400"}`} />
+                    <span>Push Alerts</span>
+                  </span>
+                  <span className={`text-[10px] font-mono ${pushPerm === "granted" ? "text-emerald-400" : "text-slate-400"}`}>
+                    {pushPerm === "granted" ? "ON" : "Enable"}
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 
@@ -2650,7 +2687,29 @@ export default function GoldTradingPortalPage() {
             </div>
           ) : (
             config && (
-              <div className="p-4 space-y-4">
+              <div className="p-3 sm:p-4 space-y-4">
+                <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-950 border border-slate-800 p-1">
+                  {([
+                    { id: "style", label: "Style & Risk" },
+                    { id: "strategies", label: "Strategies" },
+                    { id: "safety", label: "Safety & Backup" },
+                  ] as const).map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setSettingsSubTab(t.id)}
+                      className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold transition ${
+                        settingsSubTab === t.id
+                          ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                          : "text-slate-400 hover:text-white border border-transparent"
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+
+                {settingsSubTab === "safety" && (
                 <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-900/70 border border-slate-800">
                   <span className="text-[11px] font-semibold text-slate-300">Config Backup</span>
                   <div className="flex items-center gap-1.5">
@@ -2699,8 +2758,10 @@ export default function GoldTradingPortalPage() {
                     </label>
                   </div>
                 </div>
+                )}
 
                 {/* Trading Style Mode Switcher (Intraday | Scalping | Both) */}
+                {settingsSubTab === "style" && (
                 <div className="p-3 rounded-xl bg-slate-900/80 border border-amber-500/25 space-y-2.5">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-bold uppercase tracking-wide text-amber-300">
@@ -2762,9 +2823,10 @@ export default function GoldTradingPortalPage() {
                     </div>
                   </div>
                 </div>
+                )}
 
                 {/* Dedicated Fee-Aware Scalping Settings */}
-                {((config.tradingStyle || "INTRADAY") !== "INTRADAY" || config.autoSessionSwitch) && (
+                {settingsSubTab === "style" && ((config.tradingStyle || "INTRADAY") !== "INTRADAY" || config.autoSessionSwitch) && (
                   <div className="p-3 rounded-xl bg-sky-500/5 border border-sky-500/25 space-y-2.5 text-xs">
                     <div className="text-[11px] font-bold uppercase tracking-wide text-sky-300">
                       Scalping Settings (Fee-Aware 1m / 3m / 5m)
@@ -2866,6 +2928,54 @@ export default function GoldTradingPortalPage() {
                     </div>
                   </div>
                 )}
+
+                {settingsSubTab === "strategies" && (
+                  <div className="space-y-4">
+                    <div className="p-3 rounded-xl bg-sky-500/5 border border-sky-500/25 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-bold uppercase tracking-wide text-sky-300">
+                          Scalping Strategies ({(config.scalpSettings?.enabledStrategies || []).length}/{SCALP_GOLD_STRATEGIES.length})
+                        </span>
+                        <span className="text-[10px] font-mono text-slate-400">
+                          {(config.scalpSettings?.timeframes || ["1m", "3m", "5m"]).join(" • ")}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {SCALP_GOLD_STRATEGIES.map((st) => {
+                          const enabledList =
+                            config.scalpSettings?.enabledStrategies ||
+                            SCALP_GOLD_STRATEGIES.map((x) => x.id);
+                          const isOn = enabledList.includes(st.id);
+                          return (
+                            <button
+                              key={st.id}
+                              type="button"
+                              title={st.desc}
+                              onClick={() => {
+                                const next = isOn
+                                  ? enabledList.length > 1
+                                    ? enabledList.filter((x) => x !== st.id)
+                                    : enabledList
+                                  : [...enabledList, st.id];
+                                updateConfig({
+                                  scalpSettings: {
+                                    ...(config.scalpSettings || {}),
+                                    enabledStrategies: next,
+                                  } as any,
+                                });
+                              }}
+                              className={`px-2 py-1 rounded text-[10px] font-medium border transition ${
+                                isOn
+                                  ? "bg-sky-500/20 border-sky-400/50 text-sky-200"
+                                  : "bg-slate-950 border-slate-800 text-slate-500"
+                              }`}
+                            >
+                              {st.name.replace("Scalp: ", "")}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
 
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
@@ -3363,7 +3473,10 @@ export default function GoldTradingPortalPage() {
                     })}
                   </div>
                 </div>
+                  </div>
+                )}
 
+                {settingsSubTab === "style" && (
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
                     <label className="block text-[11px] text-slate-400 mb-1">Risk % / Trade</label>
@@ -3501,7 +3614,10 @@ export default function GoldTradingPortalPage() {
                     />
                   </div>
                 </div>
+                )}
 
+                {settingsSubTab === "safety" && (
+                <>
                 <div className="space-y-2 pt-2 border-t border-slate-800 text-xs">
                   <div className="text-[11px] font-bold text-slate-300">Trading Sessions (UTC)</div>
                   {[
@@ -3626,6 +3742,8 @@ export default function GoldTradingPortalPage() {
                     </label>
                   ))}
                 </div>
+                </>
+                )}
 
                 <button
                   onClick={() => updateConfig(config, true)}
