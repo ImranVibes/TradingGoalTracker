@@ -35,7 +35,7 @@ export const DEFAULT_SCALP_SETTINGS: ScalpSettingsConfig = {
   timeframes: ["1m", "3m", "5m"],
   enabledStrategies: [...SCALP_STRATEGY_IDS],
   riskPct: 2.0,
-  maxSlUsd: 3.5,
+  maxSlUsd: 5.0,
   tp1Pips: 15, // $1.50 per 0.01 lot
   tp2Pips: 25, // $2.50 per 0.01 lot
   tp3Pips: 45, // $4.50 per 0.01 lot
@@ -231,7 +231,10 @@ export function evaluateScalpingStrategies(params: {
   const srZonePad = Math.max(1.8, Math.min(srSpan * 0.22, atr * 1.8));
   const atResistance = srSpan > atr * 1.5 && last.close >= srHigh - srZonePad;
   const atSupport = srSpan > atr * 1.5 && last.close <= srLow + srZonePad;
-  const lastBodyRatio = Math.abs(last.close - last.open) / Math.max(0.05, last.high - last.low);
+  const lastRange = Math.max(0.05, last.high - last.low);
+  const lastBodyRatio = Math.abs(last.close - last.open) / lastRange;
+  const lowerWickRatio = (Math.min(last.open, last.close) - last.low) / lastRange;
+  const upperWickRatio = (last.high - Math.max(last.open, last.close)) / lastRange;
   const rsi7 = calcRsi(closes, 7);
   const rsi14 = calcRsi(closes, 14);
   const bb = calcBollinger(closes, 20, 2.0);
@@ -250,13 +253,13 @@ export function evaluateScalpingStrategies(params: {
     isScalp: true,
   });
 
-  const tp1Dist = Math.max(1.5, scalpSettings.tp1Pips * 0.1);
-  const tp2Dist = Math.max(tp1Dist + 1.0, scalpSettings.tp2Pips * 0.1);
-  const tp3Dist = Math.max(tp2Dist + 1.5, scalpSettings.tp3Pips * 0.1);
+  const tp1Dist = Math.max(1.6, scalpSettings.tp1Pips * 0.1);
+  const tp2Dist = Math.max(tp1Dist + 1.2, scalpSettings.tp2Pips * 0.1);
+  const tp3Dist = Math.max(tp2Dist + 1.8, scalpSettings.tp3Pips * 0.1);
 
   const out: ScalpCandidate[] = [];
 
-  // 1. Tight Compression Range Breakout (narrow BB + volume spike + EMA200 & EMA20/50 trend)
+  // 1. Tight Compression Range Breakout (London/NY only, tight BB squeeze + 1.5x vol + EMA200 stack)
   if (
     bb &&
     (session === "LONDON" || session === "NEW_YORK" || session === "NY_OVERLAP") &&
@@ -268,67 +271,67 @@ export function evaluateScalpingStrategies(params: {
     const box = candles.slice(-11, -1);
     const boxHigh = Math.max(...box.map((c) => c.high));
     const boxLow = Math.min(...box.map((c) => c.low));
-    if (last.close > boxHigh && last.close > e200 && e9 > e20 && last.close > last.open && rsi14 < 70) {
-      const slDist = Math.min(maxSlDist, Math.max(1.4, Math.min(atr * 1.15, last.close - boxLow + 0.35)));
+    if (last.close > boxHigh && last.close > e200 && e9 > e20 && last.close > last.open && rsi14 < 68) {
+      const slDist = Math.min(maxSlDist, Math.max(1.5, Math.min(atr * 1.2, last.close - boxLow + 0.35)));
       out.push({
         strategyId: "SCALP_COMPRESSION_BREAKOUT",
         strategyLabel: "Compression Range Breakout",
         side: "BUY",
-        confidence: 82,
+        confidence: 83,
         slDist,
         tp1Dist: Math.max(2.0, tp1Dist),
-        tp2Dist: Math.max(tp2Dist, Number((slDist * 1.35).toFixed(2))),
+        tp2Dist: Math.max(tp2Dist, Number((slDist * 1.65).toFixed(2))),
         tp3Dist: Math.max(5.0, tp3Dist),
         reason: `Tight BB squeeze (${bb.widthPct.toFixed(2)}%) broke high $${boxHigh.toFixed(2)} on ${volRatio.toFixed(1)}x vol`,
       });
-    } else if (last.close < boxLow && last.close < e200 && e9 < e20 && last.close < last.open && rsi14 > 30) {
-      const slDist = Math.min(maxSlDist, Math.max(1.4, Math.min(atr * 1.2, boxHigh - last.close + 0.35)));
+    } else if (last.close < boxLow && last.close < e200 && e9 < e20 && last.close < last.open && rsi14 > 32) {
+      const slDist = Math.min(maxSlDist, Math.max(1.5, Math.min(atr * 1.2, boxHigh - last.close + 0.35)));
       out.push({
         strategyId: "SCALP_COMPRESSION_BREAKOUT",
         strategyLabel: "Compression Range Breakout",
         side: "SELL",
-        confidence: 82,
+        confidence: 83,
         slDist,
         tp1Dist: Math.max(2.0, tp1Dist),
-        tp2Dist: Math.max(tp2Dist, Number((slDist * 1.35).toFixed(2))),
+        tp2Dist: Math.max(tp2Dist, Number((slDist * 1.65).toFixed(2))),
         tp3Dist: Math.max(5.0, tp3Dist),
         reason: `Tight BB squeeze (${bb.widthPct.toFixed(2)}%) broke low $${boxLow.toFixed(2)} on ${volRatio.toFixed(1)}x vol`,
       });
     }
   }
 
-  // 2. Range BB + Extreme RSI Snapback (fades S/R extremes in ranging ADX < 24 markets)
-  if (bb && adx < 24 && lastBodyRatio >= 0.45 && volRatio >= 1.1) {
-    if (last.low <= bb.lower && (rsi7 <= 26 || rsi14 <= 32) && last.close > last.open && !atResistance) {
-      const slDist = Math.min(maxSlDist, Math.max(1.3, atr * 1.1));
+  // 2. Range BB + Extreme RSI Snapback (fades S/R extremes in ranging ADX < 24 markets with rejection wick)
+  if (bb && adx < 24 && lastBodyRatio >= 0.42 && volRatio >= 1.1) {
+    if (last.low <= bb.lower && (rsi7 <= 25 || rsi14 <= 32) && last.close > last.open && lowerWickRatio >= 0.12 && !atResistance) {
+      const slDist = Math.min(maxSlDist, Math.max(1.4, atr * 1.15));
       out.push({
         strategyId: "SCALP_BB_RSI_SNAPBACK",
         strategyLabel: "BB + RSI Snapback Scalp",
         side: "BUY",
-        confidence: 80,
+        confidence: 82,
         slDist,
-        tp1Dist: Math.max(1.5, Math.min(2.5, Math.abs(bb.mid - last.close))),
-        tp2Dist: Math.max(tp2Dist, Number((slDist * 1.3).toFixed(2))),
+        tp1Dist: Math.max(1.6, Math.min(2.6, Math.abs(bb.mid - last.close))),
+        tp2Dist: Math.max(tp2Dist, Number((slDist * 1.55).toFixed(2))),
         tp3Dist,
-        reason: `Lower BB pierce + RSI(7)=${rsi7.toFixed(0)} at support (ADX ${adx.toFixed(1)} < 24)`,
+        reason: `Lower BB pierce + RSI(7)=${rsi7.toFixed(0)} + wick at support (ADX ${adx.toFixed(1)} < 24)`,
       });
-    } else if (last.high >= bb.upper && (rsi7 >= 74 || rsi14 >= 68) && last.close < last.open && !atSupport) {
-      const slDist = Math.min(maxSlDist, Math.max(1.3, atr * 1.1));
+    } else if (last.high >= bb.upper && (rsi7 >= 75 || rsi14 >= 68) && last.close < last.open && upperWickRatio >= 0.12 && !atSupport) {
+      const slDist = Math.min(maxSlDist, Math.max(1.4, atr * 1.15));
       out.push({
         strategyId: "SCALP_BB_RSI_SNAPBACK",
         strategyLabel: "BB + RSI Snapback Scalp",
         side: "SELL",
-        confidence: 80,
+        confidence: 82,
         slDist,
-        tp1Dist: Math.max(1.5, Math.min(2.5, Math.abs(last.close - bb.mid))),
-        tp2Dist: Math.max(tp2Dist, Number((slDist * 1.3).toFixed(2))),
+        tp1Dist: Math.max(1.6, Math.min(2.6, Math.abs(last.close - bb.mid))),
+        tp2Dist: Math.max(tp2Dist, Number((slDist * 1.55).toFixed(2))),
         tp3Dist,
-        reason: `Upper BB pierce + RSI(7)=${rsi7.toFixed(0)} at resistance (ADX ${adx.toFixed(1)} < 24)`,
+        reason: `Upper BB pierce + RSI(7)=${rsi7.toFixed(0)} + wick at resistance (ADX ${adx.toFixed(1)} < 24)`,
       });
     }
   }
 
-  // 3. MTF 5m Trend + 9 EMA Pullback (requires EMA200 alignment, ADX >= 20, vol >= 1.15x, and S/R room)
+  // 3. MTF 5m Trend + 9 EMA Pullback (London/NY + rejection wick + EMA200 stack + S/R room)
   const atrHealthy = atr >= Math.max(0.6, avgRange * 0.7) && atr <= Math.max(2.5, avgRange * 1.8);
   const m5Closes = (m5Candles && m5Candles.length >= 50 ? m5Candles : candles).map((c) => c.close);
   const m5Ema20 = calcEma(m5Closes, 20);
@@ -336,79 +339,102 @@ export function evaluateScalpingStrategies(params: {
   const m5Bull = m5Ema20[m5Ema20.length - 1] > m5Ema50[m5Ema50.length - 1];
   const m5Bear = m5Ema20[m5Ema20.length - 1] < m5Ema50[m5Ema50.length - 1];
 
-  if (atrHealthy && adx >= 22 && volRatio >= 1.25 && lastBodyRatio >= 0.5) {
-    if (m5Bull && e9 > e20 && e20 > e50 && last.close > e200 && !atResistance && rsi14 < 65 && last.low <= e9 + 0.35 && last.close > e9 && last.close > last.open) {
-      const slDist = Math.min(maxSlDist, Math.max(1.3, atr * 1.15));
+  if (atrHealthy && session !== "ASIAN" && adx >= 22 && volRatio >= 1.25 && lastBodyRatio >= 0.45) {
+    if (
+      m5Bull &&
+      e9 > e20 &&
+      e20 > e50 &&
+      last.close > e200 &&
+      !atResistance &&
+      rsi14 < 64 &&
+      lowerWickRatio >= 0.2 &&
+      last.low <= e9 + 0.3 &&
+      last.close > e9 &&
+      last.close > last.open
+    ) {
+      const slDist = Math.min(maxSlDist, Math.max(1.4, atr * 1.15));
       out.push({
         strategyId: "SCALP_MTF_EMA_PULLBACK",
         strategyLabel: "5m Trend + 9 EMA Scalp",
         side: "BUY",
-        confidence: 81,
+        confidence: 82,
         slDist,
         tp1Dist,
-        tp2Dist: Math.max(tp2Dist, Number((slDist * 1.35).toFixed(2))),
+        tp2Dist: Math.max(tp2Dist, Number((slDist * 1.65).toFixed(2))),
         tp3Dist,
-        reason: `5m EMA20>50 + EMA200 uptrend dip bounce ($${e9.toFixed(2)})`,
+        reason: `5m + EMA200 uptrend + 9 EMA wick bounce ($${e9.toFixed(2)})`,
       });
-    } else if (m5Bear && e9 < e20 && e20 < e50 && last.close < e200 && !atSupport && rsi14 > 35 && last.high >= e9 - 0.35 && last.close < e9 && last.close < last.open) {
-      const slDist = Math.min(maxSlDist, Math.max(1.3, atr * 1.15));
+    } else if (
+      m5Bear &&
+      e9 < e20 &&
+      e20 < e50 &&
+      last.close < e200 &&
+      !atSupport &&
+      rsi14 > 36 &&
+      upperWickRatio >= 0.2 &&
+      last.high >= e9 - 0.3 &&
+      last.close < e9 &&
+      last.close < last.open
+    ) {
+      const slDist = Math.min(maxSlDist, Math.max(1.4, atr * 1.15));
       out.push({
         strategyId: "SCALP_MTF_EMA_PULLBACK",
         strategyLabel: "5m Trend + 9 EMA Scalp",
         side: "SELL",
-        confidence: 81,
+        confidence: 82,
         slDist,
         tp1Dist,
-        tp2Dist: Math.max(tp2Dist, Number((slDist * 1.35).toFixed(2))),
+        tp2Dist: Math.max(tp2Dist, Number((slDist * 1.65).toFixed(2))),
         tp3Dist,
-        reason: `5m EMA20<50 + EMA200 downtrend rejection ($${e9.toFixed(2)})`,
+        reason: `5m + EMA200 downtrend + 9 EMA wick rejection ($${e9.toFixed(2)})`,
       });
     }
   }
 
-  // 4. London / NY Open Momentum Range Breakout (requires EMA200 alignment + strong body + vol)
+  // 4. London / NY Open Retest & Sweep Breakout
   const utcHr = now.getUTCHours();
   const isOpenWindow = (utcHr >= 7 && utcHr <= 9) || (utcHr >= 12 && utcHr <= 15);
-  if (isOpenWindow && volRatio >= 1.35 && lastBodyRatio >= 0.5 && adx >= 18) {
+  if (isOpenWindow && volRatio >= 1.35 && lastBodyRatio >= 0.5 && adx >= 20) {
     const prev6 = candles.slice(-7, -1);
     const hi6 = Math.max(...prev6.map((c) => c.high));
     const lo6 = Math.min(...prev6.map((c) => c.low));
-    if (last.close > hi6 && prev.close <= hi6 && last.close > e200 && rsi14 < 70) {
-      const slDist = Math.min(maxSlDist, Math.max(1.4, atr * 1.2));
+    if (last.close > hi6 && prev.close <= hi6 && last.close > e200 && e9 > e20 && !atResistance && rsi14 < 66) {
+      const slDist = Math.min(maxSlDist, Math.max(1.5, atr * 1.2));
       out.push({
         strategyId: "SCALP_SESSION_ORB",
         strategyLabel: "London/NY Open Scalp",
         side: "BUY",
-        confidence: 79,
+        confidence: 80,
         slDist,
         tp1Dist: Math.max(1.8, tp1Dist),
-        tp2Dist: Math.max(tp2Dist, Number((slDist * 1.35).toFixed(2))),
+        tp2Dist: Math.max(tp2Dist, Number((slDist * 1.75).toFixed(2))),
         tp3Dist,
         reason: `${session} open breakout above $${hi6.toFixed(2)} (${volRatio.toFixed(1)}x vol)`,
       });
-    } else if (last.close < lo6 && prev.close >= lo6 && last.close < e200 && rsi14 > 30) {
-      const slDist = Math.min(maxSlDist, Math.max(1.4, atr * 1.2));
+    } else if (last.close < lo6 && prev.close >= lo6 && last.close < e200 && e9 < e20 && !atSupport && rsi14 > 34) {
+      const slDist = Math.min(maxSlDist, Math.max(1.5, atr * 1.2));
       out.push({
         strategyId: "SCALP_SESSION_ORB",
         strategyLabel: "London/NY Open Scalp",
         side: "SELL",
-        confidence: 79,
+        confidence: 80,
         slDist,
         tp1Dist: Math.max(1.8, tp1Dist),
-        tp2Dist: Math.max(tp2Dist, Number((slDist * 1.35).toFixed(2))),
+        tp2Dist: Math.max(tp2Dist, Number((slDist * 1.75).toFixed(2))),
         tp3Dist,
         reason: `${session} open breakdown below $${lo6.toFixed(2)} (${volRatio.toFixed(1)}x vol)`,
       });
     }
   }
 
-  // 5. VWAP + 9 EMA Micro-Snap (strictly trend-aligned, ADX >= 20, vol >= 1.2x, never into S/R)
-  if (vwap > 0 && adx >= 20 && volRatio >= 1.2 && lastBodyRatio >= 0.5) {
+  // 5. VWAP + 9 EMA Micro-Snap (trend-aligned + wick reclaim + vol >= 1.2x + S/R room)
+  if (vwap > 0 && adx >= 20 && volRatio >= 1.2 && lastBodyRatio >= 0.45) {
     const bullWick =
       last.close > e200 &&
       e9 > e20 &&
       !atResistance &&
-      rsi14 < 66 &&
+      rsi14 < 65 &&
+      lowerWickRatio >= 0.18 &&
       last.low <= vwap + 0.4 &&
       last.close > vwap &&
       last.close > e9 &&
@@ -417,89 +443,92 @@ export function evaluateScalpingStrategies(params: {
       last.close < e200 &&
       e9 < e20 &&
       !atSupport &&
-      rsi14 > 34 &&
+      rsi14 > 35 &&
+      upperWickRatio >= 0.18 &&
       last.high >= vwap - 0.4 &&
       last.close < vwap &&
       last.close < e9 &&
       last.close < last.open;
     if (bullWick) {
-      const slDist = Math.min(maxSlDist, Math.max(1.3, atr * 1.15));
+      const slDist = Math.min(maxSlDist, Math.max(1.4, atr * 1.15));
       out.push({
         strategyId: "SCALP_VWAP_SNAP",
         strategyLabel: "VWAP + 9 EMA Snap",
         side: "BUY",
-        confidence: 79,
+        confidence: 81,
         slDist,
         tp1Dist,
-        tp2Dist: Math.max(tp2Dist, Number((slDist * 1.35).toFixed(2))),
+        tp2Dist: Math.max(tp2Dist, Number((slDist * 1.65).toFixed(2))),
         tp3Dist,
-        reason: `VWAP ($${vwap.toFixed(2)}) & 9 EMA bullish reclaim + EMA200 aligned`,
+        reason: `VWAP ($${vwap.toFixed(2)}) & 9 EMA bullish wick reclaim + EMA200 aligned`,
       });
     } else if (bearWick) {
-      const slDist = Math.min(maxSlDist, Math.max(1.3, atr * 1.15));
+      const slDist = Math.min(maxSlDist, Math.max(1.4, atr * 1.15));
       out.push({
         strategyId: "SCALP_VWAP_SNAP",
         strategyLabel: "VWAP + 9 EMA Snap",
         side: "SELL",
-        confidence: 79,
+        confidence: 81,
         slDist,
         tp1Dist,
-        tp2Dist: Math.max(tp2Dist, Number((slDist * 1.35).toFixed(2))),
+        tp2Dist: Math.max(tp2Dist, Number((slDist * 1.65).toFixed(2))),
         tp3Dist,
-        reason: `VWAP ($${vwap.toFixed(2)}) & 9 EMA bearish rejection + EMA200 aligned`,
+        reason: `VWAP ($${vwap.toFixed(2)}) & 9 EMA bearish wick rejection + EMA200 aligned`,
       });
     }
   }
 
-  // 6. 1m/3m FVG Micro-Tap (3-candle FVG retest + EMA200 + vol >= 1.25x + S/R room)
-  if (adx >= 20 && volRatio >= 1.25 && lastBodyRatio >= 0.5) {
+  // 6. 1m/3m FVG Micro-Tap (3-candle FVG retest + rejection wick + EMA200 + vol >= 1.25x + S/R room)
+  if (adx >= 20 && volRatio >= 1.25 && lastBodyRatio >= 0.45) {
     for (let k = candles.length - 8; k <= candles.length - 3; k++) {
       if (k < 2) continue;
       const c0 = candles[k - 2];
       const c2 = candles[k];
       if (
-        c2.low > c0.high + Math.max(0.4, atr * 0.35) &&
+        c2.low > c0.high + Math.max(0.5, atr * 0.45) &&
         last.close > e200 &&
         e9 > e20 &&
         !atResistance &&
-        rsi14 < 66 &&
+        rsi14 < 65 &&
+        lowerWickRatio >= 0.25 &&
         last.low <= c2.low &&
         last.close > c0.high &&
         last.close > last.open
       ) {
-        const slDist = Math.min(maxSlDist, Math.max(1.3, Math.min(atr * 1.15, last.close - c0.high + 0.4)));
+        const slDist = Math.min(maxSlDist, Math.max(1.4, Math.min(atr * 1.15, last.close - c0.high + 0.4)));
         out.push({
           strategyId: "SCALP_FVG_TAP",
           strategyLabel: "1m/3m FVG Micro-Tap",
           side: "BUY",
-          confidence: 81,
+          confidence: 82,
           slDist,
           tp1Dist,
-          tp2Dist: Math.max(tp2Dist, Number((slDist * 1.35).toFixed(2))),
+          tp2Dist: Math.max(tp2Dist, Number((slDist * 1.65).toFixed(2))),
           tp3Dist,
           reason: `Bullish FVG ($${c0.high.toFixed(2)}–$${c2.low.toFixed(2)}) micro-tap & reclaim`,
         });
         break;
       }
       if (
-        c2.high < c0.low - Math.max(0.4, atr * 0.35) &&
+        c2.high < c0.low - Math.max(0.5, atr * 0.45) &&
         last.close < e200 &&
         e9 < e20 &&
         !atSupport &&
-        rsi14 > 34 &&
+        rsi14 > 35 &&
+        upperWickRatio >= 0.25 &&
         last.high >= c2.high &&
         last.close < c0.low &&
         last.close < last.open
       ) {
-        const slDist = Math.min(maxSlDist, Math.max(1.3, Math.min(atr * 1.15, c0.low - last.close + 0.4)));
+        const slDist = Math.min(maxSlDist, Math.max(1.4, Math.min(atr * 1.15, c0.low - last.close + 0.4)));
         out.push({
           strategyId: "SCALP_FVG_TAP",
           strategyLabel: "1m/3m FVG Micro-Tap",
           side: "SELL",
-          confidence: 81,
+          confidence: 82,
           slDist,
           tp1Dist,
-          tp2Dist: Math.max(tp2Dist, Number((slDist * 1.35).toFixed(2))),
+          tp2Dist: Math.max(tp2Dist, Number((slDist * 1.65).toFixed(2))),
           tp3Dist,
           reason: `Bearish FVG ($${c2.high.toFixed(2)}–$${c0.low.toFixed(2)}) micro-tap & rejection`,
         });
@@ -508,39 +537,39 @@ export function evaluateScalpingStrategies(params: {
     }
   }
 
-  // 7. Micro Liquidity Sweep & Reclaim (10-bar swing wick sweep + volume, never counter-trend vs strong EMA200 trend)
-  const sweepWindow = candles.slice(-11, -1);
+  // 7. Micro Liquidity Sweep & Reclaim (15-bar swing wick sweep + >=35% rejection wick + 1.35x volume, never counter-trend vs strong EMA200)
+  const sweepWindow = candles.slice(-16, -1);
   const swHi = Math.max(...sweepWindow.map((c) => c.high));
   const swLo = Math.min(...sweepWindow.map((c) => c.low));
-  if (!strongBearTrend && lastBodyRatio >= 0.45 && last.low < swLo - 0.15 && last.close > swLo && last.close > last.open && volRatio >= 1.25 && !atResistance) {
-    const slDist = Math.min(maxSlDist, Math.max(1.3, last.close - last.low + 0.35));
+  if (!strongBearTrend && lastBodyRatio >= 0.4 && lowerWickRatio >= 0.35 && last.low < swLo - 0.15 && last.close > swLo && last.close > last.open && volRatio >= 1.35 && !atResistance) {
+    const slDist = Math.min(maxSlDist, Math.max(1.4, Math.min(atr * 1.35, last.close - last.low + 0.35)));
     out.push({
       strategyId: "SCALP_SWEEP_RECLAIM",
       strategyLabel: "Liquidity Sweep Reclaim",
       side: "BUY",
-      confidence: 81,
+      confidence: 83,
       slDist,
       tp1Dist,
-      tp2Dist: Math.max(tp2Dist, Number((slDist * 1.35).toFixed(2))),
+      tp2Dist: Math.max(tp2Dist, Number((slDist * 1.65).toFixed(2))),
       tp3Dist,
-      reason: `Swept 10-bar low $${swLo.toFixed(2)} and reclaimed on ${volRatio.toFixed(1)}x vol`,
+      reason: `Swept 15-bar low $${swLo.toFixed(2)} + ${(lowerWickRatio * 100).toFixed(0)}% wick reclaim (${volRatio.toFixed(1)}x vol)`,
     });
-  } else if (!strongBullTrend && lastBodyRatio >= 0.45 && last.high > swHi + 0.15 && last.close < swHi && last.close < last.open && volRatio >= 1.25 && !atSupport) {
-    const slDist = Math.min(maxSlDist, Math.max(1.3, last.high - last.close + 0.35));
+  } else if (!strongBullTrend && lastBodyRatio >= 0.4 && upperWickRatio >= 0.35 && last.high > swHi + 0.15 && last.close < swHi && last.close < last.open && volRatio >= 1.35 && !atSupport) {
+    const slDist = Math.min(maxSlDist, Math.max(1.4, Math.min(atr * 1.35, last.high - last.close + 0.35)));
     out.push({
       strategyId: "SCALP_SWEEP_RECLAIM",
       strategyLabel: "Liquidity Sweep Reclaim",
       side: "SELL",
-      confidence: 81,
+      confidence: 83,
       slDist,
       tp1Dist,
-      tp2Dist: Math.max(tp2Dist, Number((slDist * 1.35).toFixed(2))),
+      tp2Dist: Math.max(tp2Dist, Number((slDist * 1.65).toFixed(2))),
       tp3Dist,
-      reason: `Swept 10-bar high $${swHi.toFixed(2)} and rejected on ${volRatio.toFixed(1)}x vol`,
+      reason: `Swept 15-bar high $${swHi.toFixed(2)} + ${(upperWickRatio * 100).toFixed(0)}% wick rejection (${volRatio.toFixed(1)}x vol)`,
     });
   }
 
-  // 8. 5m Trend + Stochastic(5) Micro-Pullback (EMA200 + ADX >= 20 + vol + S/R room)
+  // 8. 5m Trend + Stochastic(5) Micro-Pullback (London/NY + EMA200 + ADX >= 22 + S/R room)
   const stWin = candles.slice(-5);
   const stHi = Math.max(...stWin.map((c) => c.high));
   const stLo = Math.min(...stWin.map((c) => c.low));
@@ -549,97 +578,97 @@ export function evaluateScalpingStrategies(params: {
   const pHi = Math.max(...prevWin.map((c) => c.high));
   const pLo = Math.min(...prevWin.map((c) => c.low));
   const prevStochK = pHi > pLo ? ((prev.close - pLo) / (pHi - pLo)) * 100 : 50;
-  if (adx >= 20 && volRatio >= 1.15 && lastBodyRatio >= 0.45) {
-    if (m5Bull && last.close > e200 && !atResistance && prevStochK <= 25 && stochK > 25 && last.close > last.open) {
-      const slDist = Math.min(maxSlDist, Math.max(1.3, atr * 1.15));
+  if (session !== "ASIAN" && adx >= 22 && volRatio >= 1.2 && lastBodyRatio >= 0.48) {
+    if (m5Bull && last.close > e200 && e9 > e20 && !atResistance && prevStochK <= 25 && stochK > 25 && last.close > last.open) {
+      const slDist = Math.min(maxSlDist, Math.max(1.4, atr * 1.15));
       out.push({
         strategyId: "SCALP_STOCH_PULLBACK",
         strategyLabel: "Stoch Trend Pullback",
         side: "BUY",
-        confidence: 79,
+        confidence: 81,
         slDist,
         tp1Dist,
-        tp2Dist: Math.max(tp2Dist, Number((slDist * 1.35).toFixed(2))),
+        tp2Dist: Math.max(tp2Dist, Number((slDist * 1.65).toFixed(2))),
         tp3Dist,
         reason: `5m + EMA200 uptrend + Stoch(5) oversold cross (${prevStochK.toFixed(0)}→${stochK.toFixed(0)})`,
       });
-    } else if (m5Bear && last.close < e200 && !atSupport && prevStochK >= 75 && stochK < 75 && last.close < last.open) {
-      const slDist = Math.min(maxSlDist, Math.max(1.3, atr * 1.15));
+    } else if (m5Bear && last.close < e200 && e9 < e20 && !atSupport && prevStochK >= 75 && stochK < 75 && last.close < last.open) {
+      const slDist = Math.min(maxSlDist, Math.max(1.4, atr * 1.15));
       out.push({
         strategyId: "SCALP_STOCH_PULLBACK",
         strategyLabel: "Stoch Trend Pullback",
         side: "SELL",
-        confidence: 79,
+        confidence: 81,
         slDist,
         tp1Dist,
-        tp2Dist: Math.max(tp2Dist, Number((slDist * 1.35).toFixed(2))),
+        tp2Dist: Math.max(tp2Dist, Number((slDist * 1.65).toFixed(2))),
         tp3Dist,
         reason: `5m + EMA200 downtrend + Stoch(5) overbought cross (${prevStochK.toFixed(0)}→${stochK.toFixed(0)})`,
       });
     }
   }
 
-  // 9. Keltner Band Snap (EMA20 ± 1.8*ATR stretch + close back inside, vol >= 1.15x, never against strong trend)
-  const kcUpper = e20 + atr * 1.8;
-  const kcLower = e20 - atr * 1.8;
-  if (adx < 25 && volRatio >= 1.15 && lastBodyRatio >= 0.45) {
-    if (prev.low < kcLower && last.close > kcLower && last.close > last.open && !atResistance) {
-      const slDist = Math.min(maxSlDist, Math.max(1.3, atr * 1.1));
+  // 9. Keltner Band Snap (EMA20 ± 2.0*ATR stretch + RSI extreme + rejection wick, range ADX < 24)
+  const kcUpper = e20 + atr * 2.0;
+  const kcLower = e20 - atr * 2.0;
+  if (adx < 24 && volRatio >= 1.2 && lastBodyRatio >= 0.45) {
+    if (prev.low < kcLower && last.close > kcLower && last.close > last.open && rsi14 <= 38 && lowerWickRatio >= 0.2 && !atResistance) {
+      const slDist = Math.min(maxSlDist, Math.max(1.4, atr * 1.15));
       out.push({
         strategyId: "SCALP_KELTNER_SNAP",
         strategyLabel: "Keltner Band Snap",
         side: "BUY",
-        confidence: 79,
+        confidence: 81,
         slDist,
         tp1Dist,
-        tp2Dist: Math.max(tp2Dist, Number((slDist * 1.3).toFixed(2))),
+        tp2Dist: Math.max(tp2Dist, Number((slDist * 1.6).toFixed(2))),
         tp3Dist,
-        reason: `Lower Keltner ($${kcLower.toFixed(2)}) snapback close`,
+        reason: `Lower Keltner 2.0ATR ($${kcLower.toFixed(2)}) + RSI(${rsi14.toFixed(0)}) snapback`,
       });
-    } else if (prev.high > kcUpper && last.close < kcUpper && last.close < last.open && !atSupport) {
-      const slDist = Math.min(maxSlDist, Math.max(1.3, atr * 1.1));
+    } else if (prev.high > kcUpper && last.close < kcUpper && last.close < last.open && rsi14 >= 62 && upperWickRatio >= 0.2 && !atSupport) {
+      const slDist = Math.min(maxSlDist, Math.max(1.4, atr * 1.15));
       out.push({
         strategyId: "SCALP_KELTNER_SNAP",
         strategyLabel: "Keltner Band Snap",
         side: "SELL",
-        confidence: 79,
+        confidence: 81,
         slDist,
         tp1Dist,
-        tp2Dist: Math.max(tp2Dist, Number((slDist * 1.3).toFixed(2))),
+        tp2Dist: Math.max(tp2Dist, Number((slDist * 1.6).toFixed(2))),
         tp3Dist,
-        reason: `Upper Keltner ($${kcUpper.toFixed(2)}) snapback rejection`,
+        reason: `Upper Keltner 2.0ATR ($${kcUpper.toFixed(2)}) + RSI(${rsi14.toFixed(0)}) snapback`,
       });
     }
   }
 
-  // 10. Volume-Confirmed Engulfing Flow at EMA20/VWAP
-  const barRange = Math.max(0.05, last.high - last.low);
-  const bodyRatio = Math.abs(last.close - last.open) / barRange;
-  const nearAnchor = Math.abs(last.close - e20) <= atr * 1.2 || (vwap > 0 && Math.abs(last.close - vwap) <= atr * 1.2);
-  if (nearAnchor && bodyRatio >= 0.65 && volRatio >= 1.35) {
-    if (last.close > last.open && prev.close < prev.open && last.close > prev.open && last.open <= prev.close + 0.2) {
+  // 10. Volume-Confirmed Engulfing Flow at EMA20/VWAP (must align with EMA200 & have S/R room)
+  const nearAnchor = Math.abs(last.close - e20) <= atr * 1.1 || (vwap > 0 && Math.abs(last.close - vwap) <= atr * 1.1);
+  if (nearAnchor && lastBodyRatio >= 0.65 && volRatio >= 1.4 && adx >= 20) {
+    if (last.close > e200 && e9 > e20 && !atResistance && rsi14 < 66 && last.close > last.open && prev.close < prev.open && last.close > prev.open && last.open <= prev.close + 0.2) {
+      const slDist = Math.min(maxSlDist, Math.max(1.4, Math.min(atr * 1.2, last.close - last.low + 0.3)));
       out.push({
         strategyId: "SCALP_ENGULF_FLOW",
         strategyLabel: "Volume Engulfing Flow",
         side: "BUY",
-        confidence: 80,
-        slDist: Math.min(maxSlDist, Math.max(1.3, last.close - last.low + 0.3)),
+        confidence: 82,
+        slDist,
         tp1Dist,
-        tp2Dist,
+        tp2Dist: Math.max(tp2Dist, Number((slDist * 1.65).toFixed(2))),
         tp3Dist,
-        reason: `Bullish engulfing (${volRatio.toFixed(1)}x vol) at EMA20/VWAP`,
+        reason: `Bullish engulfing (${volRatio.toFixed(1)}x vol) + EMA200 at EMA20/VWAP`,
       });
-    } else if (last.close < last.open && prev.close > prev.open && last.close < prev.open && last.open >= prev.close - 0.2) {
+    } else if (last.close < e200 && e9 < e20 && !atSupport && rsi14 > 34 && last.close < last.open && prev.close > prev.open && last.close < prev.open && last.open >= prev.close - 0.2) {
+      const slDist = Math.min(maxSlDist, Math.max(1.4, Math.min(atr * 1.2, last.high - last.close + 0.3)));
       out.push({
         strategyId: "SCALP_ENGULF_FLOW",
         strategyLabel: "Volume Engulfing Flow",
         side: "SELL",
-        confidence: 80,
-        slDist: Math.min(maxSlDist, Math.max(1.3, last.high - last.close + 0.3)),
+        confidence: 82,
+        slDist,
         tp1Dist,
-        tp2Dist,
+        tp2Dist: Math.max(tp2Dist, Number((slDist * 1.65).toFixed(2))),
         tp3Dist,
-        reason: `Bearish engulfing (${volRatio.toFixed(1)}x vol) at EMA20/VWAP`,
+        reason: `Bearish engulfing (${volRatio.toFixed(1)}x vol) + EMA200 at EMA20/VWAP`,
       });
     }
   }
