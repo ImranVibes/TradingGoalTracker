@@ -17,7 +17,7 @@ const TF_MINUTES: Record<GoldTimeframe, number> = {
  * Compute target candle count for `years` (1, 2, or 3) on a given timeframe,
  * capped sensibly so chunked loading stays reliable in the browser.
  */
-export function targetBarsForYears(tf: GoldTimeframe, years: 1 | 2 | 3): number {
+export function targetBarsForYears(tf: GoldTimeframe, years: 1 | 2 | 3 | 5): number {
   const raw = Math.round((years * 365 * 24 * 60) / (TF_MINUTES[tf] || 15));
   // Cap intraday chunks at 105,000 bars (~21 chunks of 5,000) so 1m/3m scans finish reliably
   return Math.min(105000, Math.max(3000, raw));

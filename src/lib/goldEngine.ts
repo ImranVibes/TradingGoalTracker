@@ -242,15 +242,18 @@ export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
   mode: "SEMI_AUTO",
   frequency: "BALANCED",
   timeframe: "15m",
-  enabledTimeframes: ["5m", "15m"],
+  enabledTimeframes: ["15m", "30m", "1h"],
   dynamicSizingEnabled: true,
   postNewsCooldownEnabled: true,
   partialTpEnabled: true,
   enabledStrategies: [...RECOMMENDED_SWING_STRATEGIES],
   strategiesByTimeframe: {
-    "1h": ["TREND_PULLBACK", "TRIPLE_SCREEN", "MACD_IMPULSE", "EMA9_20_CROSS", "MTF_DONCHIAN_VOL", "RANGE_RETEST"],
-    "30m": ["ROUND_NUMBER_SWEEP", "INSIDE_BAR_BREAKOUT", "ASIAN_LONDON_BREAKOUT", "MTF_DONCHIAN_VOL"],
+    "1m": ["SCALP_SILVER_BULLET_NY", "SCALP_BB_RSI_SNAPBACK", "ASIAN_LONDON_BREAKOUT"],
+    "3m": ["SCALP_M15_IB_BREAK", "SCALP_H1_M15_CONFLUENCE", "SCALP_VOL_THRUST_RETRACE", "NR7_BREAKOUT", "SCALP_BB_RSI_SNAPBACK"],
+    "5m": ["SCALP_DOUBLE_IB_BREAK", "SCALP_STOCH_PULLBACK", "SCALP_LONDON_FIX_REV", "SCALP_M15_IB_BREAK", "SCALP_BB_RSI_SNAPBACK"],
     "15m": ["NR7_BREAKOUT", "ROUND_NUMBER_SWEEP", "INSIDE_BAR_BREAKOUT", "ASIAN_LONDON_BREAKOUT", "RANGE_RETEST"],
+    "30m": ["ROUND_NUMBER_SWEEP", "INSIDE_BAR_BREAKOUT", "ASIAN_LONDON_BREAKOUT", "MTF_DONCHIAN_VOL"],
+    "1h": ["TREND_PULLBACK", "TRIPLE_SCREEN", "MACD_IMPULSE", "EMA9_20_CROSS", "MTF_DONCHIAN_VOL", "RANGE_RETEST"],
   },
   riskPerTradePct: 1.0,
   maxLots: 0.25,
@@ -323,8 +326,9 @@ export async function getGoldPortalConfig(userId?: string): Promise<GoldPortalCo
         }
         merged.strategiesByTimeframe = byTf;
       }
-    } else if (savedVersion < 7) {
+    } else if (savedVersion < 8) {
       merged.enabledStrategies = [...RECOMMENDED_SWING_STRATEGIES];
+      merged.enabledTimeframes = ["15m", "30m", "1h"];
       merged.strategiesByTimeframe = { ...DEFAULT_GOLD_CONFIG.strategiesByTimeframe };
       merged.scalpSettings = { ...DEFAULT_SCALP_SETTINGS };
       merged.defaultRrRatio = DEFAULT_GOLD_CONFIG.defaultRrRatio;

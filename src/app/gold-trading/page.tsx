@@ -144,7 +144,7 @@ export default function GoldTradingPortalPage() {
   const [presetBusy, setPresetBusy] = useState(false);
   const [stratScanScope, setStratScanScope] = useState<"INTRADAY" | "SCALPING" | "BOTH">("INTRADAY");
   const [stratScanTfs, setStratScanTfs] = useState<GoldTimeframe[]>(["15m", "30m", "1h"]);
-  const [stratScanYears, setStratScanYears] = useState<1 | 2 | 3>(3);
+  const [stratScanYears, setStratScanYears] = useState<1 | 2 | 3 | 5>(5);
   const [stratScanMinWinRate, setStratScanMinWinRate] = useState<number>(50);
   const [stratScanProgress, setStratScanProgress] = useState<{
     active: boolean;
@@ -2827,10 +2827,14 @@ export default function GoldTradingPortalPage() {
                         updateConfig(
                           {
                             enabledStrategies: [...RECOMMENDED_SWING_STRATEGIES],
+                            enabledTimeframes: ["15m", "30m", "1h"],
                             strategiesByTimeframe: {
-                              "1h": ["TREND_PULLBACK", "TRIPLE_SCREEN", "MACD_IMPULSE", "EMA9_20_CROSS", "MTF_DONCHIAN_VOL", "RANGE_RETEST"],
-                              "30m": ["ROUND_NUMBER_SWEEP", "INSIDE_BAR_BREAKOUT", "ASIAN_LONDON_BREAKOUT", "MTF_DONCHIAN_VOL"],
+                              "1m": ["SCALP_SILVER_BULLET_NY", "SCALP_BB_RSI_SNAPBACK", "ASIAN_LONDON_BREAKOUT"],
+                              "3m": ["SCALP_M15_IB_BREAK", "SCALP_H1_M15_CONFLUENCE", "SCALP_VOL_THRUST_RETRACE", "NR7_BREAKOUT", "SCALP_BB_RSI_SNAPBACK"],
+                              "5m": ["SCALP_DOUBLE_IB_BREAK", "SCALP_STOCH_PULLBACK", "SCALP_LONDON_FIX_REV", "SCALP_M15_IB_BREAK", "SCALP_BB_RSI_SNAPBACK"],
                               "15m": ["NR7_BREAKOUT", "ROUND_NUMBER_SWEEP", "INSIDE_BAR_BREAKOUT", "ASIAN_LONDON_BREAKOUT", "RANGE_RETEST"],
+                              "30m": ["ROUND_NUMBER_SWEEP", "INSIDE_BAR_BREAKOUT", "ASIAN_LONDON_BREAKOUT", "MTF_DONCHIAN_VOL"],
+                              "1h": ["TREND_PULLBACK", "TRIPLE_SCREEN", "MACD_IMPULSE", "EMA9_20_CROSS", "MTF_DONCHIAN_VOL", "RANGE_RETEST"],
                             },
                             defaultRrRatio: 2.5,
                             partialTpEnabled: true,
@@ -3213,12 +3217,13 @@ export default function GoldTradingPortalPage() {
                         <select
                           value={stratScanYears}
                           disabled={Boolean(stratScanProgress?.active)}
-                          onChange={(e) => setStratScanYears(Number(e.target.value) as 1 | 2 | 3)}
+                          onChange={(e) => setStratScanYears(Number(e.target.value) as 1 | 2 | 3 | 5)}
                           className="bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-[10px] font-mono text-white"
                         >
                           <option value={1}>Last 1 Year</option>
                           <option value={2}>Last 2 Years</option>
                           <option value={3}>Last 3 Years</option>
+                          <option value={5}>Last 5 Years</option>
                         </select>
                         <select
                           value={stratScanMinWinRate}

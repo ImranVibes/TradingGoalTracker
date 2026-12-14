@@ -538,6 +538,13 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
           }
           const scalpAtr = scalpAtrSlice.length > 1 ? scalpTrSum / (scalpAtrSlice.length - 1) : analysis.overview.atr;
           const closedBarTime = sc[sc.length - 1]?.time || 0;
+          const tfScalpOverrides = (config.strategiesByTimeframe?.[stf] || []).filter((id) =>
+            id.startsWith("SCALP_")
+          );
+          const effectiveScalpCfg =
+            tfScalpOverrides.length > 0
+              ? { ...scalpCfg, enabledStrategies: tfScalpOverrides }
+              : scalpCfg;
           const candidates = evaluateScalpingStrategies({
             candles: sc,
             m5Candles: m5ForTrend,
@@ -548,7 +555,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
             adx: analysis.overview.adx,
             vwap: analysis.overview.vwap,
             session: analysis.overview.session === "NY_OVERLAP" ? "NY_OVERLAP" : analysis.overview.session === "LONDON" ? "LONDON" : analysis.overview.session === "NEW_YORK" ? "NEW_YORK" : "ASIAN",
-            scalpSettings: scalpCfg,
+            scalpSettings: effectiveScalpCfg,
             equityUsd: equity,
             spreadUsd: liveSpread,
           });
