@@ -221,28 +221,18 @@ export const STRATEGY_SET_VERSION = 6;
 // trends on one chart and chops on another, so one good sample is not evidence.
 // Full tables and the split: scripts/gold-strategy-lab.ts.
 export const RECOMMENDED_SWING_STRATEGIES: GoldStrategyId[] = [
-  "TRIPLE_SCREEN",
   "TREND_PULLBACK",
-  "RANGE_RETEST",
-  "SESSION_TRADING",
-  "STRUCTURE_BOS",
-  "KELTNER_BREAKOUT",
-  "VOLUME_PROFILE",
-  "VOLATILITY_SQUEEZE",
-  "CVD_DIVERGENCE",
-  "ICHIMOKU_TREND",
-  "ADX_DI_CROSS",
-  "LIQUIDITY_FVG",
-  "NY_OPENING_RANGE",
-  "VWAP_REVERSION",
-  "KALMAN_OU_REGIME",
-  "SCORED_FVG_OB",
+  "TRIPLE_SCREEN",
+  "MACD_IMPULSE",
+  "ROUND_NUMBER_SWEEP",
+  "INSIDE_BAR_BREAKOUT",
+  "ASIAN_LONDON_BREAKOUT",
   "MTF_DONCHIAN_VOL",
-  "SQUEEZE_KALMAN_BREAK",
+  "RANGE_RETEST",
 ];
 
-// Net negative across the sample: still installed so saved configs keep loading, but the
-// defaults never enable them and the UI marks them retired with the measured result.
+// Net negative across the 5-year XAU/USD blind replay: still installed so saved configs keep loading,
+// but the defaults never enable them.
 export const RETIRED_STRATEGIES: GoldStrategyId[] = [
   "DONCHIAN_BREAKOUT",
   "PIVOT_LEVEL_FADE",
@@ -252,8 +242,6 @@ export const RETIRED_STRATEGIES: GoldStrategyId[] = [
   "RSI_DIVERGENCE",
   "EMA_CROSS_200",
   "ENGULFING_LEVEL",
-  "ASIAN_LONDON_BREAKOUT",
-  "MACD_IMPULSE",
 ];
 
 // Nothing is on probation right now: every rule the costs spared is in RECOMMENDED.
