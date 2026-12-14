@@ -105,12 +105,14 @@ test("evaluateScalpingStrategies triggers BB+RSI snapback in Asian chop and bloc
 });
 
 test("DEFAULT_SCALP_SETTINGS selects only 5-yr verified timeframes and strategies", () => {
-  assert.deepEqual(DEFAULT_SCALP_SETTINGS.timeframes, ["3m", "5m"]);
+  assert.deepEqual(DEFAULT_SCALP_SETTINGS.timeframes, ["1m", "3m", "5m"]);
+  assert.equal(DEFAULT_SCALP_SETTINGS.enabledStrategies.includes("SCALP_SILVER_BULLET_NY"), true);
   assert.equal(DEFAULT_SCALP_SETTINGS.enabledStrategies.includes("SCALP_M15_IB_BREAK"), true);
   assert.equal(DEFAULT_SCALP_SETTINGS.enabledStrategies.includes("SCALP_DOUBLE_IB_BREAK"), true);
   assert.equal(DEFAULT_SCALP_SETTINGS.enabledStrategies.includes("SCALP_H1_M15_CONFLUENCE"), true);
   assert.equal(DEFAULT_SCALP_SETTINGS.enabledStrategies.includes("SCALP_LONDON_FIX_REV"), true);
   assert.equal(DEFAULT_SCALP_SETTINGS.enabledStrategies.includes("SCALP_BB_RSI_SNAPBACK"), true);
+  assert.equal(DEFAULT_SCALP_SETTINGS.enabledStrategies.includes("SCALP_STOCH_PULLBACK"), true);
   assert.equal(DEFAULT_SCALP_SETTINGS.enabledStrategies.includes("SCALP_VOL_THRUST_RETRACE"), true);
 });
 

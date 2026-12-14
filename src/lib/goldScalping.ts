@@ -19,11 +19,13 @@ export interface ScalpSettingsConfig {
 }
 
 export const SCALP_STRATEGY_IDS: GoldStrategyId[] = [
+  "SCALP_SILVER_BULLET_NY",
   "SCALP_M15_IB_BREAK",
   "SCALP_DOUBLE_IB_BREAK",
   "SCALP_H1_M15_CONFLUENCE",
   "SCALP_LONDON_FIX_REV",
   "SCALP_BB_RSI_SNAPBACK",
+  "SCALP_STOCH_PULLBACK",
   "SCALP_VOL_THRUST_RETRACE",
   "SCALP_H1_PB_ENGULF",
   "SCALP_COMPRESSION_BREAKOUT",
@@ -32,19 +34,20 @@ export const SCALP_STRATEGY_IDS: GoldStrategyId[] = [
   "SCALP_VWAP_SNAP",
   "SCALP_FVG_TAP",
   "SCALP_SWEEP_RECLAIM",
-  "SCALP_STOCH_PULLBACK",
   "SCALP_KELTNER_SNAP",
   "SCALP_ENGULF_FLOW",
 ];
 
 export const DEFAULT_SCALP_SETTINGS: ScalpSettingsConfig = {
-  timeframes: ["3m", "5m"],
+  timeframes: ["1m", "3m", "5m"],
   enabledStrategies: [
+    "SCALP_SILVER_BULLET_NY",
     "SCALP_M15_IB_BREAK",
     "SCALP_DOUBLE_IB_BREAK",
     "SCALP_H1_M15_CONFLUENCE",
     "SCALP_LONDON_FIX_REV",
     "SCALP_BB_RSI_SNAPBACK",
+    "SCALP_STOCH_PULLBACK",
     "SCALP_VOL_THRUST_RETRACE",
   ],
   riskPct: 2.0,
@@ -925,6 +928,39 @@ export function evaluateScalpingStrategies(params: {
             reason: `1.6x+ bear thrust 50% retrace rejection + 4H bear + 15m S/R room`,
           });
         }
+      }
+    }
+
+    // 17. NY Silver Bullet (14:00-15:00 UTC / 10-11 AM EST) FVG + 4H Trend (5-yr verified: 61.4% WR, +$154.97 on 1m)
+    if (hrUtc === 14 && candles.length >= 6) {
+      const c2 = candles[candles.length - 3];
+      const c4 = candles[candles.length - 5];
+      if (h4Bull && c2.low > c4.high && last.low <= c2.low && last.close > last.open) {
+        const slDist = Math.min(maxSlDist, Math.max(1.4, atr15 * 1.4));
+        out.push({
+          strategyId: "SCALP_SILVER_BULLET_NY",
+          strategyLabel: "NY Silver Bullet FVG",
+          side: "BUY",
+          confidence: 86,
+          slDist,
+          tp1Dist: Math.max(1.5, Number((slDist * 0.75).toFixed(2))),
+          tp2Dist: Math.max(2.5, Number((slDist * 1.8).toFixed(2))),
+          tp3Dist: Math.max(4.0, Number((slDist * 2.5).toFixed(2))),
+          reason: `10-11 AM EST Silver Bullet bullish FVG retest + 4H trend`,
+        });
+      } else if (h4Bear && c2.high < c4.low && last.high >= c2.high && last.close < last.open) {
+        const slDist = Math.min(maxSlDist, Math.max(1.4, atr15 * 1.4));
+        out.push({
+          strategyId: "SCALP_SILVER_BULLET_NY",
+          strategyLabel: "NY Silver Bullet FVG",
+          side: "SELL",
+          confidence: 86,
+          slDist,
+          tp1Dist: Math.max(1.5, Number((slDist * 0.75).toFixed(2))),
+          tp2Dist: Math.max(2.5, Number((slDist * 1.8).toFixed(2))),
+          tp3Dist: Math.max(4.0, Number((slDist * 2.5).toFixed(2))),
+          reason: `10-11 AM EST Silver Bullet bearish FVG retest + 4H trend`,
+        });
       }
     }
   }

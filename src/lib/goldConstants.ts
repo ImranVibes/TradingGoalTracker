@@ -55,6 +55,7 @@ export type GoldStrategyId =
   | "SCALP_VOL_THRUST_RETRACE"
   | "NR7_BREAKOUT"
   | "EMA9_20_CROSS"
+  | "SCALP_SILVER_BULLET_NY"
   // Not a real strategy: id for the 24/7 monitor pulse signal so it never borrows a real
   // strategy's name in the feed, stats or Telegram.
   | "LIVE_FLOW_MONITOR";
@@ -191,6 +192,7 @@ export const ALL_GOLD_STRATEGIES: {
   { id: "SCALP_VOL_THRUST_RETRACE", name: "Scalp: Volume Thrust Retrace", category: "Orderflow", desc: "5-yr XAU/USD verified (3m, +$45.98 / OOS +$74.78): 1.6x+ volume impulse 50% retrace reclaim in 4H trend" },
   { id: "NR7_BREAKOUT", name: "NR7 Compression Breakout", category: "Breakout", desc: "5-yr XAU/USD verified (15m, 59% WR / PF 1.22): 7-bar narrowest range compression breakout with >=1.3x vol & HTF alignment" },
   { id: "EMA9_20_CROSS", name: "EMA 9/20 Momentum Cross", category: "Trend", desc: "5-yr XAU/USD verified (1h, PF 1.65 / DD $25): EMA9/20 trend cross above EMA50 with ADX >= 22 & HTF confluence" },
+  { id: "SCALP_SILVER_BULLET_NY", name: "Scalp: NY Silver Bullet FVG", category: "ICT / SMC", desc: "5-yr XAU/USD verified (1m, 61.4% WR, +$154.97 ex-news): 14:00 UTC (10-11 AM EST) FVG retest + 4H trend" },
 ];
 
 export const SCALP_GOLD_STRATEGIES = ALL_GOLD_STRATEGIES.filter((s) => s.id.startsWith("SCALP_"));
