@@ -23,7 +23,10 @@ export {
 const EXNESS_CONFIG_KEY = "gold_portal_exness_config";
 const ACCESS_POINT_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 
+import { GOLD_ADMIN_ID } from "./goldUsers";
+
 export interface StoredGoldExnessConfig {
+  userId?: string;
   enabled: boolean;
   isDemo: boolean;
   label: string;
@@ -59,10 +62,11 @@ const TIMEFRAME_MAP: Record<string, string> = {
 };
 
 export async function getGoldExnessConfig(userId?: string): Promise<StoredGoldExnessConfig | null> {
-  const key = goldScopedKey(EXNESS_CONFIG_KEY, userId);
+  const ownerId = (userId || GOLD_ADMIN_ID).trim();
+  const key = goldScopedKey(EXNESS_CONFIG_KEY, ownerId);
   const raw = await getSettingValue(key);
   if (!raw) {
-    if (!isGoldAdminId(userId)) return null;
+    if (!isGoldAdminId(ownerId)) return null;
     const envKey = (process.env.EXN_API_KEY || "").trim();
     const envSecret = (process.env.EXN_PRIVATE_KEY || "").trim();
     const envAccount = (process.env.EXN_ACCOUNT_ID || "").trim();
@@ -73,6 +77,7 @@ export async function getGoldExnessConfig(userId?: string): Promise<StoredGoldEx
       const gatewayUrl = normalizeHttpsOrigin(envGateway);
       loadExnessSigningKey(envSecret);
       const seeded: StoredGoldExnessConfig = {
+        userId: ownerId,
         enabled: true,
         isDemo: String(process.env.EXN_IS_DEMO || "true").toLowerCase() !== "false",
         label: (process.env.EXN_LABEL || `Exness #${accountId}`).slice(0, 40),
@@ -90,19 +95,22 @@ export async function getGoldExnessConfig(userId?: string): Promise<StoredGoldEx
     }
   }
   try {
-    return JSON.parse(raw) as StoredGoldExnessConfig;
+    const parsed = JSON.parse(raw) as StoredGoldExnessConfig;
+    parsed.userId = ownerId;
+    return parsed;
   } catch {
     return null;
   }
 }
 
 export async function saveGoldExnessConfig(cfg: StoredGoldExnessConfig | null, userId?: string): Promise<void> {
-  const key = goldScopedKey(EXNESS_CONFIG_KEY, userId);
+  const ownerId = (userId || cfg?.userId || "").trim() || undefined;
+  const key = goldScopedKey(EXNESS_CONFIG_KEY, ownerId);
   if (!cfg) {
     await setSettingValue(key, "");
     return;
   }
-  await setSettingValue(key, JSON.stringify(cfg));
+  await setSettingValue(key, JSON.stringify(ownerId ? { ...cfg, userId: ownerId } : cfg));
 }
 
 let serverClockOffsetMs = 0;
@@ -194,7 +202,7 @@ export async function discoverExnessAccessPoint(
   plainSecret?: string,
   forceRefresh = false
 ): Promise<string> {
-  const cacheKey = `${cfg.gatewayUrl}|${cfg.accountId}`;
+  const cacheKey = `${cfg.userId || "admin"}|${cfg.gatewayUrl}|${cfg.accountId}`;
   const cachedMem = apCache.get(cacheKey);
   const cachedStored =
     cfg.accessPoint && cfg.accessPointFetchedAt
@@ -261,7 +269,9 @@ export async function discoverExnessAccessPoint(
     apCache.set(cacheKey, { accessPoint, fetchedAt: now });
     cfg.accessPoint = accessPoint;
     cfg.accessPointFetchedAt = now;
-    await saveGoldExnessConfig(cfg).catch(() => {});
+    if (cfg.userId) {
+      await saveGoldExnessConfig(cfg, cfg.userId).catch(() => {});
+    }
     return accessPoint;
   })();
 
@@ -351,7 +361,7 @@ export async function getExnessAccountDetails(cfg: StoredGoldExnessConfig, plain
   const leverage = levMatch ? Number(levMatch[levMatch.length - 1]) || 200 : 200;
   const accountName = data?.account_name || `Exness #${cfg.accountId}`;
 
-  accountMetaCache.set(cfg.accountId, {
+  accountMetaCache.set(`${cfg.userId || "admin"}|${cfg.accountId}`, {
     currency,
     leverage,
     accountName,
@@ -405,10 +415,10 @@ export async function getExnessGoldSnapshot(
   plainSecret?: string
 ): Promise<Mt5GoldSnapshot> {
   const symbol = cfg.symbol?.trim() || "XAUUSD";
-  let meta = accountMetaCache.get(cfg.accountId);
+  let meta = accountMetaCache.get(`${cfg.userId || "admin"}|${cfg.accountId}`);
   if (!meta || Date.now() - meta.fetchedAt > 10 * 60_000) {
     await getExnessAccountDetails(cfg, plainSecret).catch(() => {});
-    meta = accountMetaCache.get(cfg.accountId);
+    meta = accountMetaCache.get(`${cfg.userId || "admin"}|${cfg.accountId}`);
   }
 
   const [{ data: snap }, quote] = await Promise.all([
