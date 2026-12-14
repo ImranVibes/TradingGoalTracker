@@ -662,54 +662,58 @@ export function evaluateProStrategies(
   }
 
   // 15. Structural Swing Migration (ported from Structural_Swing_Migration_BUY_v1_01.mq5 + symmetric SELL)
-  if (enabled.has("SWING_MIGRATION") && n >= 60) {
-    const wing = 4;
-    const highsIdx: number[] = [];
-    const lowsIdx: number[] = [];
-    const startIdx = Math.max(wing, n - 45);
-    for (let j = startIdx; j <= n - 1 - wing; j++) {
-      let isH = true;
-      let isL = true;
-      for (let q = j - wing; q <= j + wing; q++) {
-        if (q === j) continue;
-        if (candles[j].high <= candles[q].high) isH = false;
-        if (candles[j].low >= candles[q].low) isL = false;
+  // Forensic-tuned: London/NY sessions only (07-21 UTC), ADX >= 22, volRatio >= 1.1 to eliminate Asian chop losses.
+  if (enabled.has("SWING_MIGRATION") && n >= 60 && adx >= 22 && volRatio >= 1.1) {
+    const hr = new Date(last.time * 1000).getUTCHours();
+    if (hr >= 7 && hr < 21) {
+      const wing = 4;
+      const highsIdx: number[] = [];
+      const lowsIdx: number[] = [];
+      const startIdx = Math.max(wing, n - 45);
+      for (let j = startIdx; j <= n - 1 - wing; j++) {
+        let isH = true;
+        let isL = true;
+        for (let q = j - wing; q <= j + wing; q++) {
+          if (q === j) continue;
+          if (candles[j].high <= candles[q].high) isH = false;
+          if (candles[j].low >= candles[q].low) isL = false;
+        }
+        if (isH) highsIdx.push(j);
+        if (isL) lowsIdx.push(j);
       }
-      if (isH) highsIdx.push(j);
-      if (isL) lowsIdx.push(j);
-    }
-    if (highsIdx.length >= 2 && lowsIdx.length >= 2) {
-      const hp = candles[highsIdx[highsIdx.length - 2]].high;
-      const hn = candles[highsIdx[highsIdx.length - 1]].high;
-      const lp = candles[lowsIdx[lowsIdx.length - 2]].low;
-      const ln = candles[lowsIdx[lowsIdx.length - 1]].low;
-      const mig = 0.25 * atr;
-      const bullCloseLoc = range > 0 ? (last.close - last.low) / range : 0.5;
-      const bearCloseLoc = range > 0 ? (last.high - last.close) / range : 0.5;
-      if (hn - hp >= mig && ln - lp >= mig && last.close > last.open && bullCloseLoc >= 0.7 && last.close > ema200) {
-        out.push({
-          id: "SWING_MIGRATION",
-          label: "Structural Swing Migration",
-          side: "BUY",
-          confidence: 78,
-          reason: `Bullish swing migration (HH +$${(hn - hp).toFixed(1)}, HL +$${(ln - lp).toFixed(1)})`,
-          isTrend: true,
-          isMeanRevert: false,
-          allowChop: false,
-          slMult: 1.5,
-        });
-      } else if (hp - hn >= mig && lp - ln >= mig && last.close < last.open && bearCloseLoc >= 0.7 && last.close < ema200) {
-        out.push({
-          id: "SWING_MIGRATION",
-          label: "Structural Swing Migration",
-          side: "SELL",
-          confidence: 78,
-          reason: `Bearish swing migration (LH -$${(hp - hn).toFixed(1)}, LL -$${(lp - ln).toFixed(1)})`,
-          isTrend: true,
-          isMeanRevert: false,
-          allowChop: false,
-          slMult: 1.5,
-        });
+      if (highsIdx.length >= 2 && lowsIdx.length >= 2) {
+        const hp = candles[highsIdx[highsIdx.length - 2]].high;
+        const hn = candles[highsIdx[highsIdx.length - 1]].high;
+        const lp = candles[lowsIdx[lowsIdx.length - 2]].low;
+        const ln = candles[lowsIdx[lowsIdx.length - 1]].low;
+        const mig = 0.25 * atr;
+        const bullCloseLoc = range > 0 ? (last.close - last.low) / range : 0.5;
+        const bearCloseLoc = range > 0 ? (last.high - last.close) / range : 0.5;
+        if (hn - hp >= mig && ln - lp >= mig && last.close > last.open && bullCloseLoc >= 0.7 && last.close > ema200) {
+          out.push({
+            id: "SWING_MIGRATION",
+            label: "Structural Swing Migration",
+            side: "BUY",
+            confidence: 80,
+            reason: `London/NY Bullish swing migration (HH +$${(hn - hp).toFixed(1)}, HL +$${(ln - lp).toFixed(1)}, ADX ${adx.toFixed(0)})`,
+            isTrend: true,
+            isMeanRevert: false,
+            allowChop: false,
+            slMult: 1.5,
+          });
+        } else if (hp - hn >= mig && lp - ln >= mig && last.close < last.open && bearCloseLoc >= 0.7 && last.close < ema200) {
+          out.push({
+            id: "SWING_MIGRATION",
+            label: "Structural Swing Migration",
+            side: "SELL",
+            confidence: 80,
+            reason: `London/NY Bearish swing migration (LH -$${(hp - hn).toFixed(1)}, LL -$${(lp - ln).toFixed(1)}, ADX ${adx.toFixed(0)})`,
+            isTrend: true,
+            isMeanRevert: false,
+            allowChop: false,
+            slMult: 1.5,
+          });
+        }
       }
     }
   }
@@ -763,5 +767,119 @@ export function evaluateProStrategies(
     }
   }
 
+  // 17. Golden Swap (Non-Repainting closed-bar port of indicator 2.txt - Zeiierman)
+  if (enabled.has("GOLDEN_SWAP") && n >= 10) {
+    const c2 = candles[n - 3];
+    const c1 = candles[n - 2];
+    const bullSwap =
+      c2.close > c2.open &&
+      c1.close > c2.close &&
+      c1.close > c1.open &&
+      last.low < Math.max(c2.close, c2.open) &&
+      last.close > last.open &&
+      buyPressure >= 0.56 &&
+      last.close > ema200;
+    const bearSwap =
+      c2.close < c2.open &&
+      c1.close < c2.close &&
+      c1.close < c1.open &&
+      last.high > Math.min(c2.close, c2.open) &&
+      last.close < last.open &&
+      sellPressure >= 0.56 &&
+      last.close < ema200;
+    if (bullSwap) {
+      out.push({
+        id: "GOLDEN_SWAP",
+        label: "Golden Swap (Non-Repaint)",
+        side: "BUY",
+        confidence: 78,
+        reason: `Non-repaint Golden Swap sweep & bullish reclaim (${volRatio.toFixed(2)}x vol)`,
+        isTrend: true,
+        isMeanRevert: false,
+        allowChop: false,
+        slMult: 1.45,
+      });
+    } else if (bearSwap) {
+      out.push({
+        id: "GOLDEN_SWAP",
+        label: "Golden Swap (Non-Repaint)",
+        side: "SELL",
+        confidence: 78,
+        reason: `Non-repaint Golden Swap sweep & bearish rejection (${volRatio.toFixed(2)}x vol)`,
+        isTrend: true,
+        isMeanRevert: false,
+        allowChop: false,
+        slMult: 1.45,
+      });
+    }
+  }
+
+  // 18. Confirmed Pivot Volatility Break (non-repainting port of ZZVolatility.mq5)
+  if (enabled.has("ZZ_VOLATILITY_CONFIRMED") && n >= 30 && range >= atr * 1.35) {
+    const lows = findSwingLows(candles, 35, 2);
+    const highs = findSwingHighs(candles, 35, 2);
+    const lastHigh = highs.length ? highs[highs.length - 1] : 0;
+    const lastLow = lows.length ? lows[lows.length - 1] : 0;
+    if (lastHigh > 0 && prev.close <= lastHigh && last.close > lastHigh && last.close > ema200 && buyPressure >= 0.58) {
+      out.push({
+        id: "ZZ_VOLATILITY_CONFIRMED",
+        label: "Confirmed Pivot Vol Break",
+        side: "BUY",
+        confidence: 77,
+        reason: `Confirmed pivot high break > $${lastHigh.toFixed(2)} (${(range / atr).toFixed(2)}x ATR)`,
+        isTrend: true,
+        isMeanRevert: false,
+        allowChop: false,
+        slMult: 1.5,
+      });
+    } else if (lastLow > 0 && prev.close >= lastLow && last.close < lastLow && last.close < ema200 && sellPressure >= 0.58) {
+      out.push({
+        id: "ZZ_VOLATILITY_CONFIRMED",
+        label: "Confirmed Pivot Vol Break",
+        side: "SELL",
+        confidence: 77,
+        reason: `Confirmed pivot low break < $${lastLow.toFixed(2)} (${(range / atr).toFixed(2)}x ATR)`,
+        isTrend: true,
+        isMeanRevert: false,
+        allowChop: false,
+        slMult: 1.5,
+      });
+    }
+  }
+
+  // 20. PA Pinbar/Engulfing Trend (closed-bar port of Daily_Price_Action_EA.mq5)
+  if (enabled.has("DAILY_PA_EA") && n >= 60 && adx >= 20) {
+    const bullPin = lowerWick >= range * 0.58 && body <= range * 0.3 && last.close > last.open;
+    const bearPin = upperWick >= range * 0.58 && body <= range * 0.3 && last.close < last.open;
+    const bullEng = prev.close < prev.open && last.close > last.open && last.close > prev.open && last.open <= prev.close;
+    const bearEng = prev.close > prev.open && last.close < last.open && last.close < prev.open && last.open >= prev.close;
+    if ((bullPin || bullEng) && last.close > ema200 && buyPressure >= 0.56) {
+      out.push({
+        id: "DAILY_PA_EA",
+        label: "PA Pinbar/Engulfing Trend",
+        side: "BUY",
+        confidence: 77,
+        reason: `Trend-aligned ${bullPin ? "Bullish Pinbar" : "Bullish Engulfing"} (ADX ${adx.toFixed(0)})`,
+        isTrend: true,
+        isMeanRevert: false,
+        allowChop: false,
+        slMult: 1.45,
+      });
+    } else if ((bearPin || bearEng) && last.close < ema200 && sellPressure >= 0.56) {
+      out.push({
+        id: "DAILY_PA_EA",
+        label: "PA Pinbar/Engulfing Trend",
+        side: "SELL",
+        confidence: 77,
+        reason: `Trend-aligned ${bearPin ? "Bearish Pinbar" : "Bearish Engulfing"} (ADX ${adx.toFixed(0)})`,
+        isTrend: true,
+        isMeanRevert: false,
+        allowChop: false,
+        slMult: 1.45,
+      });
+    }
+  }
+
   return out;
 }
+

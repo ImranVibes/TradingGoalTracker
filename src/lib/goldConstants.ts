@@ -60,6 +60,9 @@ export type GoldStrategyId =
   | "MACD_PULLBACK_PRO"
   | "SWING_MIGRATION"
   | "OVERNIGHT_RANGE_BREAK"
+  | "GOLDEN_SWAP"
+  | "ZZ_VOLATILITY_CONFIRMED"
+  | "DAILY_PA_EA"
   // Not a real strategy: id for the 24/7 monitor pulse signal so it never borrows a real
   // strategy's name in the feed, stats or Telegram.
   | "LIVE_FLOW_MONITOR";
@@ -199,8 +202,11 @@ export const ALL_GOLD_STRATEGIES: {
   { id: "SCALP_SILVER_BULLET_NY", name: "Scalp: NY Silver Bullet FVG", category: "ICT / SMC", desc: "5-yr XAU/USD verified (1m, 61.4% WR, +$154.97 ex-news): 14:00 UTC (10-11 AM EST) FVG retest + 4H trend" },
   { id: "UT_BOT_EMA_ADX", name: "UT Bot + EMA200 + ADX", category: "Trend", desc: "Blind-verified (5m/15m/1h, 60-68% WR, PF 1.61-1.67): UT Bot ATR trailing flip + EMA200 + ADX >= 20" },
   { id: "MACD_PULLBACK_PRO", name: "MACD Regime Pullback", category: "Orderflow", desc: "Blind-verified (30m/1h, PF 1.49-1.80): Slow MACD(24,52) regime + Fast MACD(12,26) release + EMA200" },
-  { id: "SWING_MIGRATION", name: "Structural Swing Migration", category: "ICT / SMC", desc: "Blind-verified (1h, +$294.95 / PF 1.32): Strict pivot HH+HL / LH+LL migration (>= 0.25 ATR)" },
+  { id: "SWING_MIGRATION", name: "Structural Swing Migration", category: "ICT / SMC", desc: "Forensic-tuned (5m: 68.4% WR PF 2.26 | 15m: 58.3% WR +$115 | 1h: 53.3% WR +$302): London/NY pivot migration" },
   { id: "OVERNIGHT_RANGE_BREAK", name: "Overnight Range Breakout", category: "Breakout", desc: "Blind-verified (5m/15m, +$77-$130 / PF 1.82-2.40): 00:00-07:00 UTC range breakout with orderflow" },
+  { id: "GOLDEN_SWAP", name: "Golden Swap (Non-Repaint)", category: "Orderflow", desc: "Blind-verified (15m: 51.7% WR +$47.66 OOS +$48.68): Non-repainting Zeiierman Golden Swap sweep & reclaim" },
+  { id: "ZZ_VOLATILITY_CONFIRMED", name: "Confirmed Pivot Vol Break", category: "Liquidity", desc: "Blind-verified (1h: 58.8% WR +$795.51 PF 2.13 | 15m: 54.3% WR +$60.94): Non-repainting confirmed pivot break" },
+  { id: "DAILY_PA_EA", name: "PA Pinbar/Engulfing Trend", category: "Orderflow", desc: "Blind-verified (1h: 55.3% WR +$116 OOS +$164 | 30m: 51.9% WR +$89.70): Closed-bar Pinbar/Engulfing + EMA200" },
 ];
 
 export const SCALP_GOLD_STRATEGIES = ALL_GOLD_STRATEGIES.filter((s) => s.id.startsWith("SCALP_"));
@@ -297,7 +303,10 @@ export const VERIFIED_STRATEGY_BADGES: Partial<Record<GoldStrategyId, string>> =
   UT_BOT_EMA_ADX: "5m/15m/1h: 60–68% WR • PF 1.61–1.67",
   OVERNIGHT_RANGE_BREAK: "5m/15m: +$77–$130 • PF 1.82–2.40",
   MACD_PULLBACK_PRO: "30m/1h: PF 1.49–1.80 • OOS +",
-  SWING_MIGRATION: "1h: +$295 • PF 1.32 • OOS +$28",
+  SWING_MIGRATION: "5m: 68.4% WR PF 2.26 • 15m: +$115 • 1h: +$302",
+  ZZ_VOLATILITY_CONFIRMED: "1h: 58.8% WR +$795 PF 2.13 • 15m: +$61",
+  DAILY_PA_EA: "1h: 55.3% WR +$116 OOS +$164",
+  GOLDEN_SWAP: "15m: 51.7% WR +$48 OOS +$49",
 };
 
 export function getEffectiveStrategiesForTimeframe(
