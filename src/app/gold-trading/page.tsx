@@ -136,6 +136,9 @@ export default function GoldTradingPortalPage() {
     detail: string;
   } | null>(null);
   const btAbortRef = useRef(false);
+  const configVersionRef = useRef(0);
+  const configInFlightRef = useRef(0);
+  const lastConfigEditAtRef = useRef(0);
   const [presets, setPresets] = useState<any[]>([]);
   const [presetNameInput, setPresetNameInput] = useState("");
   const [presetBusy, setPresetBusy] = useState(false);
@@ -412,13 +415,21 @@ export default function GoldTradingPortalPage() {
   const refreshPortal = useCallback(async (tfOverride?: string) => {
     try {
       const activeTf = tfOverride || selectedTf;
+      const reqStartVersion = configVersionRef.current;
       const engineRes = await fetch(`/api/gold-portal/engine?timeframe=${activeTf}`, {
         cache: "no-store",
       });
 
       if (engineRes.ok) {
         const e = await engineRes.json();
-        if (e.config) setConfig(e.config);
+        if (
+          e.config &&
+          configVersionRef.current === reqStartVersion &&
+          configInFlightRef.current === 0 &&
+          Date.now() - lastConfigEditAtRef.current > 4000
+        ) {
+          setConfig(e.config);
+        }
         // The engine result is produced by the background worker for its configured timeframe.
         // If the user just switched timeframes, the freshest cycle may still be on the old one —
         // don't paint the wrong timeframe's candles or overview.
@@ -538,7 +549,20 @@ export default function GoldTradingPortalPage() {
   };
 
   const updateConfig = async (patch: Partial<GoldPortalConfig>, notify = false) => {
-    setConfig((prev) => (prev ? { ...prev, ...patch } : prev));
+    const myVersion = ++configVersionRef.current;
+    lastConfigEditAtRef.current = Date.now();
+    configInFlightRef.current += 1;
+    setConfig((prev) =>
+      prev
+        ? {
+            ...prev,
+            ...patch,
+            ...(patch.scalpSettings
+              ? { scalpSettings: { ...prev.scalpSettings, ...patch.scalpSettings } }
+              : {}),
+          }
+        : prev
+    );
     try {
       const res = await fetch("/api/gold-portal/engine", {
         method: "POST",
@@ -547,7 +571,9 @@ export default function GoldTradingPortalPage() {
       });
       const data = await res.json();
       if (data.success && data.config) {
-        setConfig(data.config);
+        if (configVersionRef.current === myVersion) {
+          setConfig(data.config);
+        }
         if (
           patch.allowAsianSession !== undefined ||
           patch.allowLondonSession !== undefined ||
@@ -582,6 +608,9 @@ export default function GoldTradingPortalPage() {
       if (notify) {
         showToast("err", err?.message || "Failed to save settings");
       }
+    } finally {
+      configInFlightRef.current = Math.max(0, configInFlightRef.current - 1);
+      lastConfigEditAtRef.current = Date.now();
     }
   };
 
