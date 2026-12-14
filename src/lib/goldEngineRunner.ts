@@ -1217,12 +1217,35 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
             analysis.overview.h1 === "BULLISH" &&
             analysis.overview.h4 === "BULLISH");
 
+        // Multi-hour Support / Resistance Zone guard (up to 180 closed bars):
+        // Never SELL directly into major support or BUY directly into major resistance.
+        const srClosed = candles.slice(-181, -1);
+        const srHigh = srClosed.length >= 20 ? Math.max(...srClosed.map((c) => c.high)) : 0;
+        const srLow = srClosed.length >= 20 ? Math.min(...srClosed.map((c) => c.low)) : 0;
+        const srSpan = srHigh - srLow;
+        const srAtr = Math.max(0.8, analysis.overview.atr || 1.5);
+        const srPad = Math.max(2.0, Math.min(srSpan * 0.22, srAtr * 2.0));
+        const sellingIntoSupport =
+          topSignal.side === "SELL" &&
+          srSpan > srAtr * 2.0 &&
+          livePrice <= srLow + srPad &&
+          livePrice > srLow - srAtr * 0.4;
+        const buyingIntoResistance =
+          topSignal.side === "BUY" &&
+          srSpan > srAtr * 2.0 &&
+          livePrice >= srHigh - srPad &&
+          livePrice < srHigh + srAtr * 0.4;
+
         let blockReason: string | null = null;
         let reentryGuard: { blocked: boolean; reason: string } = { blocked: false, reason: "" };
         if (newsLockout.isLocked) blockReason = newsLockout.reason;
         else if (postNewsSpike)
           blockReason = `Post-news volatility cooling down (${recentHighNews!.title}: range $${lastRange.toFixed(1)} > 2.2x ATR)`;
         else if (!sessionAllowed) blockReason = `Session (${session}) disabled in settings`;
+        else if (sellingIntoSupport)
+          blockReason = `Blocked SELL into major Support zone ($${srLow.toFixed(2)}–$${(srLow + srPad).toFixed(2)})`;
+        else if (buyingIntoResistance)
+          blockReason = `Blocked BUY into major Resistance zone ($${(srHigh - srPad).toFixed(2)}–$${srHigh.toFixed(2)})`;
         else if (!preForensic.trendAligned && preForensic.adx >= 22)
           blockReason = `Counter-Trend vs EMA200 blocked (ADX ${preForensic.adx.toFixed(1)})`;
         else if (preForensic.orderflowPct < 35)

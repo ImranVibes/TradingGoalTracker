@@ -223,13 +223,14 @@ export function evaluateScalpingStrategies(params: {
   const strongBullTrend = last.close > e200 && e9 > e20 && e20 > e50;
   const strongBearTrend = last.close < e200 && e9 < e20 && e20 < e50;
 
-  // Local 25-bar Support & Resistance zone: never BUY into resistance or SELL into support
-  const srWin = candles.slice(-26, -1);
+  // Local multi-hour Support & Resistance zone (up to 150 bars): never BUY into resistance or SELL into support
+  const srWin = candles.slice(-151, -1);
   const srHigh = Math.max(...srWin.map((c) => c.high));
   const srLow = Math.min(...srWin.map((c) => c.low));
   const srSpan = srHigh - srLow;
-  const atResistance = srSpan > atr * 1.5 && last.close >= srHigh - srSpan * 0.25;
-  const atSupport = srSpan > atr * 1.5 && last.close <= srLow + srSpan * 0.25;
+  const srZonePad = Math.max(1.8, Math.min(srSpan * 0.22, atr * 1.8));
+  const atResistance = srSpan > atr * 1.5 && last.close >= srHigh - srZonePad;
+  const atSupport = srSpan > atr * 1.5 && last.close <= srLow + srZonePad;
   const lastBodyRatio = Math.abs(last.close - last.open) / Math.max(0.05, last.high - last.low);
   const rsi7 = calcRsi(closes, 7);
   const rsi14 = calcRsi(closes, 14);
