@@ -259,6 +259,10 @@ export function evaluateNewsLockout(
         ? restrictions.mediumMins
         : restrictions.lowMins;
 
+    if (!Number.isFinite(windowMins) || windowMins <= 0) {
+      continue;
+    }
+
     if (Math.abs(ev.minutesUntil) <= windowMins) {
       const timing =
         ev.minutesUntil >= 0

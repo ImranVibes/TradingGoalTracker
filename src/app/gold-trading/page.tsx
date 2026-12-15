@@ -2352,7 +2352,7 @@ export default function GoldTradingPortalPage() {
               }`}
             >
               <ShieldAlert className="w-3.5 h-3.5" />
-              <span>Demo & News</span>
+              <span>Local Demo</span>
             </button>
           </div>
 
@@ -2737,45 +2737,9 @@ export default function GoldTradingPortalPage() {
                   </button>
                 </div>
               )}
-
-              {newsState?.restrictions && (
-                <div className="space-y-2.5 pt-2 border-t border-slate-800">
-                  <div className="font-bold text-sky-300">News Lockout Windows (± mins, UTC+6)</div>
-                  <div className="grid grid-cols-2 gap-2">
-                    {[
-                      { k: "veryHighMins", label: "Very High (FOMC/NFP/CPI)" },
-                      { k: "highMins", label: "High Impact" },
-                      { k: "mediumMins", label: "Medium Impact" },
-                      { k: "lowMins", label: "Low Impact" },
-                    ].map((f) => (
-                      <div key={f.k}>
-                        <label className="block text-[10px] text-slate-400 mb-0.5">{f.label}</label>
-                        <input
-                          key={`${f.k}:${newsState.restrictions[f.k]}`}
-                          type="number"
-                          min="0"
-                          defaultValue={newsState.restrictions[f.k]}
-                          onBlur={async (e) => {
-                            try {
-                              const res = await fetch("/api/gold-portal/news", {
-                                method: "POST",
-                                headers: { "Content-Type": "application/json" },
-                                body: JSON.stringify({ [f.k]: Number(e.target.value) }),
-                              });
-                              if (!res.ok) throw new Error(`HTTP ${res.status}`);
-                              showToast("ok", `${f.label} lockout saved.`);
-                              fetchFullNews();
-                            } catch (err: any) {
-                              showToast("err", err?.message || "Failed to update news lockout window");
-                            }
-                          }}
-                          className="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1 font-mono text-white"
-                        />
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
+              <div className="text-[11px] text-slate-400 pt-2 border-t border-slate-800/70">
+                Economic News Lockout settings have moved to <strong className="text-slate-200">Settings → Safety &amp; Backup</strong> so they apply cleanly to both Live and Demo trading.
+              </div>
             </div>
           ) : (
             config && (
@@ -2802,6 +2766,85 @@ export default function GoldTradingPortalPage() {
                 </div>
 
                 {settingsSubTab === "safety" && (
+                <>
+                {newsState?.restrictions && (
+                  <div className="space-y-2.5 p-3 rounded-xl bg-slate-900/70 border border-sky-500/25 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-sky-300">Economic News Protection</span>
+                      <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(newsState.restrictions.enabled)}
+                          onChange={async (e) => {
+                            const res = await fetch("/api/gold-portal/news", {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ enabled: e.target.checked }),
+                            });
+                            if (res.ok) {
+                              showToast("ok", e.target.checked ? "News protection enabled." : "News protection paused.");
+                              fetchFullNews();
+                            }
+                          }}
+                          className="accent-sky-500"
+                        />
+                        <span>Enabled</span>
+                      </label>
+                    </div>
+                    <label className="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-950/70 border border-slate-800 text-[11px] text-slate-300 cursor-pointer">
+                      <span>USD News Only (skip NZD/CAD/AUD/CHF/JPY)</span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(newsState.restrictions.blockUsdOnly)}
+                        onChange={async (e) => {
+                          const res = await fetch("/api/gold-portal/news", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ blockUsdOnly: e.target.checked }),
+                          });
+                          if (res.ok) {
+                            showToast("ok", e.target.checked ? "Filtering to USD news only." : "Monitoring all currencies.");
+                            fetchFullNews();
+                          }
+                        }}
+                        className="accent-sky-500"
+                      />
+                    </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      {[
+                        { k: "veryHighMins", label: "Very High (FOMC/NFP/CPI)" },
+                        { k: "highMins", label: "High Impact (0=Off)" },
+                        { k: "mediumMins", label: "Medium Impact (0=Off)" },
+                        { k: "lowMins", label: "Low Impact (0=Off)" },
+                      ].map((f) => (
+                        <div key={f.k}>
+                          <label className="block text-[10px] text-slate-400 mb-0.5">{f.label}</label>
+                          <input
+                            key={`${f.k}:${newsState.restrictions[f.k]}`}
+                            type="number"
+                            min="0"
+                            defaultValue={newsState.restrictions[f.k]}
+                            onBlur={async (e) => {
+                              try {
+                                const res = await fetch("/api/gold-portal/news", {
+                                  method: "POST",
+                                  headers: { "Content-Type": "application/json" },
+                                  body: JSON.stringify({ [f.k]: Math.max(0, Number(e.target.value) || 0) }),
+                                });
+                                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                                showToast("ok", `${f.label} lockout saved.`);
+                                fetchFullNews();
+                              } catch (err: any) {
+                                showToast("err", err?.message || "Failed to update news lockout window");
+                              }
+                            }}
+                            className="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1 font-mono text-white"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-900/70 border border-slate-800">
                   <span className="text-[11px] font-semibold text-slate-300">Config Backup</span>
                   <div className="flex items-center gap-1.5">
@@ -2850,6 +2893,7 @@ export default function GoldTradingPortalPage() {
                     </label>
                   </div>
                 </div>
+                </>
                 )}
 
                 {/* Trading Style Mode Switcher (Intraday | Scalping | Both) */}
