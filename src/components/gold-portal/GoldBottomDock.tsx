@@ -235,9 +235,15 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
         const slTxt = item.origSl ?? item.stopLoss ? `$${Number(item.origSl ?? item.stopLoss).toFixed(2)}` : "N/A";
         const tpTxt = item.origTp ?? item.takeProfit ? `$${Number(item.origTp ?? item.takeProfit).toFixed(2)}` : "N/A";
         const note = savedNotesMap[isBroker ? item.dealId : item.tradeId] ?? item.userNotes ?? "";
+        const exitUpper = String(item.exitReason || "").toUpperCase();
+        const isBeOutcome =
+          exitUpper.includes("BREAKEVEN") ||
+          /\bBE\b/.test(exitUpper) ||
+          (net >= 0 && Math.abs(net) <= 0.35 && !exitUpper.includes("TAKE PROFIT") && !exitUpper.includes("TP HIT"));
+        const resultLabel = isBeOutcome ? "BE" : net >= 0 ? "WIN" : "LOSS";
         return [
           `=== Trade #${idx + 1} (${key}) ===`,
-          `Result: ${net >= 0 ? "WIN" : "LOSS"} (${net >= 0 ? "+" : ""}$${net.toFixed(2)}) | Fees: $${Number(item.commission || 0).toFixed(4)}`,
+          `Result: ${resultLabel} (${net >= 0 ? "+" : ""}$${net.toFixed(2)}) | Fees: $${Number(item.commission || 0).toFixed(4)}`,
           `Position: ${side} | Lots: ${Number(item.lots || 0).toFixed(3)}`,
           `Strategy: ${item.strategy || "Manual"} (${item.style || (/scalp/i.test(String(item.strategy || "")) ? "SCALPING" : "INTRADAY")})`,
           `Entry -> Exit: $${Number(item.entryPrice ?? item.executionPrice ?? 0).toFixed(2)} -> $${Number(item.exitPrice ?? item.executionPrice ?? 0).toFixed(2)}`,

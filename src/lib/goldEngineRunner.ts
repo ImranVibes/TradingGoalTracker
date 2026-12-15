@@ -1285,6 +1285,8 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
           blockReason = `Over-extended $${(livePrice - ema20Val).toFixed(2)} above EMA20 — waiting for pullback before BUY`;
         else if (!preForensic.trendAligned && preForensic.adx >= 22)
           blockReason = `Counter-Trend vs EMA200 blocked (ADX ${preForensic.adx.toFixed(1)})`;
+        else if (preForensic.adx < 20 && (session === "ASIAN" || topSignal.strategy === "ROUND_NUMBER_SWEEP" || topSignal.strategy === "MTF_DONCHIAN_VOL"))
+          blockReason = `Choppy Market blocked (ADX ${preForensic.adx.toFixed(1)} < 20 in ${session})`;
         else if (preForensic.orderflowPct < 35)
           blockReason = `Weak directional orderflow (${preForensic.orderflowPct}% < 35%)`;
         else if (hasRealTickVol && config.frequency !== "AGGRESSIVE" && preForensic.volRatio < 1.05)
@@ -1960,7 +1962,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
 
         if (matched) {
           const origRiskDist = matched.origSl ? Math.max(0.05, Math.abs(bt.entryPrice - matched.origSl)) : 0;
-          const origRiskUsd = origRiskDist > 0 ? origRiskDist * bt.lots : 0;
+          const origRiskUsd = origRiskDist > 0 ? origRiskDist * bt.lots * 100 : 0;
           const rMultiple = origRiskUsd > 0 ? Number((bt.netPnl / origRiskUsd).toFixed(2)) : 0;
           const mfeR = Number((matched.mfeR ?? 0).toFixed(2));
           const maeR = Number((matched.maeR ?? 0).toFixed(2));
