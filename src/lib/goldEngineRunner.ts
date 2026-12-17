@@ -1239,35 +1239,52 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
             analysis.overview.h4 === "BULLISH");
 
         // Multi-hour Support / Resistance Zone guard (up to 180 closed bars):
-        // Never SELL directly into major support or BUY directly into major resistance.
+        // Block fading/entering INTO S/R only in choppy/range markets (ADX < 23) when price hasn't broken out yet.
+        // Never block confirmed breakouts (price beyond srHigh/srLow) or strong trend continuations (ADX >= 23).
         const srClosed = candles.slice(-181, -1);
         const srHigh = srClosed.length >= 20 ? Math.max(...srClosed.map((c) => c.high)) : 0;
         const srLow = srClosed.length >= 20 ? Math.min(...srClosed.map((c) => c.low)) : 0;
         const srSpan = srHigh - srLow;
         const srAtr = Math.max(0.8, analysis.overview.atr || 1.5);
-        const srPad = Math.max(2.0, Math.min(srSpan * 0.22, srAtr * 2.0));
+        const srPad = Math.max(2.0, Math.min(srSpan * 0.16, srAtr * 1.5));
+        const isRangeBoundForSr = (analysis.overview.adx || 0) < 23;
+        const isBreakoutAboveRes = srHigh > 0 && livePrice > srHigh;
+        const isBreakdownBelowSup = srLow > 0 && livePrice < srLow;
         const sellingIntoSupport =
+          isRangeBoundForSr &&
+          !isBreakdownBelowSup &&
           topSignal.side === "SELL" &&
           srSpan > srAtr * 2.0 &&
           livePrice <= srLow + srPad &&
-          livePrice > srLow - srAtr * 0.4;
+          livePrice >= srLow;
         const buyingIntoResistance =
+          isRangeBoundForSr &&
+          !isBreakoutAboveRes &&
           topSignal.side === "BUY" &&
           srSpan > srAtr * 2.0 &&
           livePrice >= srHigh - srPad &&
-          livePrice < srHigh + srAtr * 0.4;
+          livePrice <= srHigh;
 
-        // Anti-Chase Extension Guard: never SELL at the bottom of an over-extended dump
-        // or BUY at the top of an over-extended pump (> 1.8x ATR away from EMA20); wait for the pullback.
+        // Anti-Chase Extension Guard: only block extreme vertical spikes (> 3.2x ATR away from EMA20)
+        // and never block active breakouts beyond srHigh/srLow or strong aligned trends (ADX >= 30).
         const emaSlice = candles.slice(-60);
         let ema20Val = emaSlice.length > 0 ? emaSlice[0].close : livePrice;
         const emaK = 2 / 21;
         for (let ei = 1; ei < emaSlice.length; ei++) {
           ema20Val = emaSlice[ei].close * emaK + ema20Val * (1 - emaK);
         }
-        const chaseThreshold = Math.max(srAtr * 1.8, 3.0);
-        const chasingDumpSell = topSignal.side === "SELL" && ema20Val - livePrice > chaseThreshold;
-        const chasingPumpBuy = topSignal.side === "BUY" && livePrice - ema20Val > chaseThreshold;
+        const chaseThreshold = Math.max(srAtr * 3.2, 6.0);
+        const strongTrendExempt = (analysis.overview.adx || 0) >= 30 && topSignal.confidence >= 78;
+        const chasingDumpSell =
+          !isBreakdownBelowSup &&
+          !strongTrendExempt &&
+          topSignal.side === "SELL" &&
+          ema20Val - livePrice > chaseThreshold;
+        const chasingPumpBuy =
+          !isBreakoutAboveRes &&
+          !strongTrendExempt &&
+          topSignal.side === "BUY" &&
+          livePrice - ema20Val > chaseThreshold;
 
         let blockReason: string | null = null;
         let reentryGuard: { blocked: boolean; reason: string } = { blocked: false, reason: "" };
