@@ -1132,6 +1132,7 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
         _PREWARMED = True
         threading.Thread(target=prewarm_mql5_library, args=(term_dir,), daemon=True).start()
 
+    saved_ini = _load_creds_from_ini() or {}
     chart_symbol = (req.symbol or "").strip() or ("XAUUSD" if "axi" in req.server.lower() else "EURUSD")
     ini_path = "/config/.wine/drive_c/mt5_autologin.ini"
     with open(ini_path, "w", encoding="utf-8") as f:
@@ -1176,7 +1177,6 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
     running = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout.upper()
     ours = os.path.basename(term_dir).upper()
     cur_snap = read_snapshot(max_age_sec=30.0)
-    saved_ini = _load_creds_from_ini() or {}
     exact_running = bool(ours) and f"{ours}\\TERMINAL64.EXE" in running
     same_login = (
         (cur_snap is not None and int(cur_snap.get("login") or 0) == int(req.login))
