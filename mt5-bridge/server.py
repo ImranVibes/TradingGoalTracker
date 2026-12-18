@@ -1001,6 +1001,33 @@ def _read_mt5_logs(term_dir: str) -> str:
     return " || ".join(parts)
 
 
+@app.get("/debug-screenshot")
+def debug_screenshot(authorization: Optional[str] = Header(default=None)):
+    check_auth(authorization)
+    import struct, zlib
+    from fastapi.responses import Response
+    raw = subprocess.check_output(["xwd", "-root", "-display", ":1", "-silent"], timeout=10)
+    hdr_size, _fv, _pf, depth, w, h, _xoff, _bo, _bu, _bbo, _bpu, bpl, bpp = struct.unpack(">13I", raw[:52])
+    ncolors = struct.unpack(">I", raw[76:80])[0]
+    pix_off = hdr_size + ncolors * 12
+    pixels = raw[pix_off:]
+    rows = []
+    step = bpp // 8
+    for y in range(h):
+        row = pixels[y * bpl : y * bpl + w * step]
+        # BGRA/BGR -> RGB
+        rgb = bytearray(w * 3)
+        rgb[0::3] = row[2::step]
+        rgb[1::3] = row[1::step]
+        rgb[2::3] = row[0::step]
+        rows.append(b"\x00" + bytes(rgb))
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(b"".join(rows), 6)) + chunk(b"IEND", b"")
+    return Response(content=png, media_type="image/png")
+
+
 @app.get("/debug-mt5-rpc")
 def debug_mt5_rpc(authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
