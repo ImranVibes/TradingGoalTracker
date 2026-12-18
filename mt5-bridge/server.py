@@ -1007,44 +1007,24 @@ def _read_mt5_logs(term_dir: str) -> str:
 @app.get("/debug-mt5-rpc")
 def debug_mt5_rpc(authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
-    probe_py = "/tmp/win_probe.py"
-    with open(probe_py, "w", encoding="utf-8") as f:
-        f.write(
-            "import ctypes\n"
-            "titles = []\n"
-            "EnumWindows = ctypes.windll.user32.EnumWindows\n"
-            "GetText = ctypes.windll.user32.GetWindowTextW\n"
-            "IsVis = ctypes.windll.user32.IsWindowVisible\n"
-            "CB = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)\n"
-            "def fn(h, l):\n"
-            "    b = ctypes.create_unicode_buffer(256)\n"
-            "    GetText(h, b, 256)\n"
-            "    if IsVis(h) and b.value:\n"
-            "        titles.append(b.value)\n"
-            "    return True\n"
-            "EnumWindows(CB(fn), 0)\n"
-            "print('WINDOWS:', titles)\n"
-            "import MetaTrader5 as mt5\n"
-            "ok = mt5.initialize(path=r'C:\\Program Files\\Axi MetaTrader 5 Terminal\\terminal64.exe', portable=True, timeout=10000)\n"
-            "print('INIT:', ok, 'ERR:', mt5.last_error())\n"
-            "if ok:\n"
-            "    print('TERM:', mt5.terminal_info())\n"
-            "    print('ACC:', mt5.account_info())\n"
-            "    if not mt5.account_info():\n"
-            "        lg = mt5.login(10082346, password=r'Hacked123@#', server='Axi-us50-demo', timeout=15000)\n"
-            "        print('LOGIN:', lg, 'ERR2:', mt5.last_error(), 'ACC2:', mt5.account_info())\n"
-            "    mt5.shutdown()\n"
-        )
-    win_probe = subprocess.run(
-        [
-            "su", "-s", "/bin/bash", "abc", "-c",
-            f'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" timeout 25 wine python {probe_py}'
-        ],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    return {"rc": win_probe.returncode, "stdout": win_probe.stdout, "stderr": win_probe.stderr[-800:]}
+    axi_dir = "/config/.wine/drive_c/Program Files/Axi MetaTrader 5 Terminal"
+    ex5 = os.path.join(axi_dir, "MQL5", "Experts", "BridgeEA.ex5")
+    ex5_stat = os.path.getsize(ex5) if os.path.isfile(ex5) else -1
+    common_ini = ""
+    try:
+        with open(os.path.join(axi_dir, "config", "common.ini"), "r", encoding="utf-16-le", errors="ignore") as f:
+            common_ini = f.read()[:1500]
+    except OSError:
+        pass
+    mql_logs = glob.glob("/config/.wine/drive_c/**/MQL5/Logs/*.log", recursive=True)
+    recent_mql = []
+    for p in sorted(mql_logs, key=os.path.getmtime, reverse=True)[:3]:
+        try:
+            with open(p, "rb") as f:
+                recent_mql.append({"path": p, "age": round(time.time() - os.path.getmtime(p), 1), "tail": f.read().decode("utf-16-le", errors="ignore")[-800:]})
+        except OSError:
+            pass
+    return {"ex5_size": ex5_stat, "common_ini": common_ini, "recent_mql_logs": recent_mql}
 
 
 @app.get("/debug-logs")
