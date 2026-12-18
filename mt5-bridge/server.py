@@ -460,23 +460,23 @@ def find_terminal_dir(server_name: str) -> str:
     if not terminals:
         raise HTTPException(status_code=503, detail="MT5 terminal64.exe not installed yet")
 
-    for path in terminals:
-        if terminal_matches_broker(os.path.dirname(path), server_name):
-            return os.path.dirname(path)
-
-    # A broker-named install is strong evidence even before it has launched (no servers.dat yet).
-    named = find_broker_terminal(server_name)
-    if named:
-        if "axi" in server_name.lower() and os.path.isfile("/app/axi_servers.dat"):
-            srv_dat = os.path.join(named, "config", "servers.dat")
-            if not os.path.isfile(srv_dat):
-                try:
-                    os.makedirs(os.path.dirname(srv_dat), exist_ok=True)
-                    shutil.copyfile("/app/axi_servers.dat", srv_dat)
-                    shutil.chown(srv_dat, user="abc", group="abc")
-                except OSError:
-                    pass
-        return named
+    # Axi runs cleanly on the generic MetaTrader 5 (build 6410) terminal with axi_servers.dat;
+    # Axi's own build 6415 installer hangs EA OnInit under Wine.
+    srv_l = server_name.lower()
+    if "axi" in srv_l and os.path.isfile("/app/axi_servers.dat") and terminals:
+        generic_terms = [
+            t for t in terminals
+            if "exness" not in t.lower() and "fpmarkets" not in t.lower() and "axi" not in os.path.basename(os.path.dirname(t)).lower()
+        ]
+        base_term = os.path.dirname(generic_terms[0] if generic_terms else terminals[0])
+        srv_dat = os.path.join(base_term, "config", "servers.dat")
+        try:
+            os.makedirs(os.path.dirname(srv_dat), exist_ok=True)
+            shutil.copyfile("/app/axi_servers.dat", srv_dat)
+            shutil.chown(srv_dat, user="abc", group="abc")
+        except OSError:
+            pass
+        return base_term
 
     # If the broker is Axi and we have /app/axi_servers.dat staged, seed it into the generic/first
     # terminal so Axi-us50-demo / Axi-Live servers work without a separate Axi installer.
@@ -1103,41 +1103,26 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
             continue
 
     term_dir = find_terminal_dir(req.server)
+    is_axi = "axi" in req.server.lower()
 
-    if not terminal_matches_broker(term_dir, req.server):
-        # Launching a terminal that has never seen this broker stalls until MT5's own network
-        # timeout (~60s), which surfaces in the app as an unexplained "bridge unreachable".
-        # Install the broker's terminal first when its installer is staged in the image.
+    if not is_axi and not terminal_matches_broker(term_dir, req.server):
         named = find_broker_terminal(req.server)
         if named:
             term_dir = named
         elif install_for_broker(req.server):
             term_dir = find_broker_terminal(req.server) or find_terminal_dir(req.server)
 
-    # Only prefer another terminal if it ALSO matches this broker (never switch Axi -> Exness!).
-    preferred = preferred_terminal_dir()
-    if preferred and os.path.isfile(os.path.join(preferred, "MQL5", "Experts", "BridgeEA.ex5")):
-        if terminal_matches_broker(preferred, req.server) or preferred == find_broker_terminal(req.server):
-            term_dir = preferred
+    if not is_axi:
+        preferred = preferred_terminal_dir()
+        if preferred and os.path.isfile(os.path.join(preferred, "MQL5", "Experts", "BridgeEA.ex5")):
+            if terminal_matches_broker(preferred, req.server) or preferred == find_broker_terminal(req.server):
+                term_dir = preferred
 
-    # Ensure Axi terminal has servers.dat in /portable config/ folder
-    if "axi" in req.server.lower() and os.path.isfile("/app/axi_servers.dat"):
-        srv_dat = os.path.join(term_dir, "config", "servers.dat")
-        if not os.path.isfile(srv_dat):
-            try:
-                os.makedirs(os.path.dirname(srv_dat), exist_ok=True)
-                shutil.copyfile("/app/axi_servers.dat", srv_dat)
-                shutil.chown(srv_dat, user="abc", group="abc")
-            except OSError:
-                pass
-
-    # Last resort before refusing: a stale generic install that cannot serve this broker would
-    # otherwise be relaunched forever (its folder does not name the broker and it ships no servers).
-    if not terminal_matches_broker(term_dir, req.server) and not find_broker_terminal(req.server):
+    if not is_axi and not terminal_matches_broker(term_dir, req.server) and not find_broker_terminal(req.server):
         if install_for_broker(req.server):
             term_dir = find_broker_terminal(req.server) or term_dir
 
-    verified = ("axi" in req.server.lower() and os.path.isfile(os.path.join(term_dir, "config", "servers.dat"))) or terminal_matches_broker(term_dir, req.server) or term_dir == find_broker_terminal(req.server)
+    verified = (is_axi and os.path.isfile(os.path.join(term_dir, "config", "servers.dat"))) or terminal_matches_broker(term_dir, req.server) or term_dir == find_broker_terminal(req.server)
     if not verified:
         raise HTTPException(
             status_code=503,
