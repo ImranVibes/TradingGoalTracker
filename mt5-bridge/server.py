@@ -1095,11 +1095,10 @@ def debug_screenshot(authorization: Optional[str] = Header(default=None)):
 @app.get("/debug-mt5-rpc")
 def debug_mt5_rpc(authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
-    appdata = glob.glob("/config/.wine/drive_c/users/abc/AppData/Roaming/MetaQuotes/Terminal/*")
-    tools = {t: shutil.which(t) for t in ("xdotool", "wmctrl", "xwininfo", "import", "scrot", "xwd")}
-    # Check if Axi-us50-demo or Axi appears anywhere in any Config/servers.dat or bases/
-    bases_all = glob.glob("/config/.wine/drive_c/**/bases/*", recursive=True)
-    return {"appdata": appdata, "tools": tools, "bases_all": bases_all[:30]}
+    r = subprocess.run(["ss", "-tpn"], capture_output=True, text=True, timeout=5)
+    if r.returncode != 0:
+        r = subprocess.run(["cat", "/proc/net/tcp"], capture_output=True, text=True, timeout=5)
+    return {"net": r.stdout, "err": r.stderr}
 
 
 @app.get("/debug-logs")
