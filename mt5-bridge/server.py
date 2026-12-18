@@ -1007,36 +1007,44 @@ def _read_mt5_logs(term_dir: str) -> str:
 @app.get("/debug-mt5-rpc")
 def debug_mt5_rpc(authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
-    out = {}
-    for tdir in [os.path.dirname(p) for p in discover_terminals()]:
-        name = os.path.basename(tdir)
-        files = sorted(glob.glob(os.path.join(tdir, "logs", "*.log")), key=os.path.getmtime)
-        if files:
-            with open(files[-1], "rb") as f:
-                out[name] = f.read().decode("utf-16-le", errors="ignore")[-4000:]
-    # Also enumerate visible Wine windows to see if a login/server/disclaimer dialog is blocking MT5
+    probe_py = "/tmp/win_probe.py"
+    with open(probe_py, "w", encoding="utf-8") as f:
+        f.write(
+            "import ctypes\n"
+            "titles = []\n"
+            "EnumWindows = ctypes.windll.user32.EnumWindows\n"
+            "GetText = ctypes.windll.user32.GetWindowTextW\n"
+            "IsVis = ctypes.windll.user32.IsWindowVisible\n"
+            "CB = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)\n"
+            "def fn(h, l):\n"
+            "    b = ctypes.create_unicode_buffer(256)\n"
+            "    GetText(h, b, 256)\n"
+            "    if IsVis(h) and b.value:\n"
+            "        titles.append(b.value)\n"
+            "    return True\n"
+            "EnumWindows(CB(fn), 0)\n"
+            "print('WINDOWS:', titles)\n"
+            "import MetaTrader5 as mt5\n"
+            "ok = mt5.initialize(path=r'C:\\Program Files\\Axi MetaTrader 5 Terminal\\terminal64.exe', portable=True, timeout=10000)\n"
+            "print('INIT:', ok, 'ERR:', mt5.last_error())\n"
+            "if ok:\n"
+            "    print('TERM:', mt5.terminal_info())\n"
+            "    print('ACC:', mt5.account_info())\n"
+            "    if not mt5.account_info():\n"
+            "        lg = mt5.login(10082346, password=r'Hacked123@#', server='Axi-us50-demo', timeout=15000)\n"
+            "        print('LOGIN:', lg, 'ERR2:', mt5.last_error(), 'ACC2:', mt5.account_info())\n"
+            "    mt5.shutdown()\n"
+        )
     win_probe = subprocess.run(
         [
             "su", "-s", "/bin/bash", "abc", "-c",
-            'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" '
-            'timeout 8 wine python -c "'
-            'import ctypes; titles=[]; '
-            'EnumWindows=ctypes.windll.user32.EnumWindows; '
-            'GetText=ctypes.windll.user32.GetWindowTextW; '
-            'IsVis=ctypes.windll.user32.IsWindowVisible; '
-            'CB=ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p); '
-            'def fn(h,l): '
-            '  b=ctypes.create_unicode_buffer(256); GetText(h,b,256); '
-            '  if IsVis(h) and b.value: titles.append(b.value); '
-            '  return True; '
-            'EnumWindows(CB(fn), 0); print(titles)'
-            '"'
+            f'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" timeout 25 wine python {probe_py}'
         ],
         capture_output=True,
         text=True,
-        timeout=12,
+        timeout=30,
     )
-    return {"logs": out, "windows": win_probe.stdout.strip(), "win_err": win_probe.stderr[-500:]}
+    return {"rc": win_probe.returncode, "stdout": win_probe.stdout, "stderr": win_probe.stderr[-800:]}
 
 
 @app.get("/debug-logs")
