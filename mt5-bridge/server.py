@@ -1007,7 +1007,7 @@ def debug_screenshot(authorization: Optional[str] = Header(default=None)):
     import struct, zlib
     from fastapi.responses import Response
     raw = subprocess.check_output(["xwd", "-root", "-display", ":1", "-silent"], timeout=10)
-    hdr_size, _fv, _pf, depth, w, h, _xoff, _bo, _bu, _bbo, _bpu, bpl, bpp = struct.unpack(">13I", raw[:52])
+    hdr_size, _fv, _pf, depth, w, h, _xoff, _bo, _bu, _bbo, _bpu, bpp, bpl = struct.unpack(">13I", raw[:52])
     ncolors = struct.unpack(">I", raw[76:80])[0]
     pix_off = hdr_size + ncolors * 12
     pixels = raw[pix_off:]
