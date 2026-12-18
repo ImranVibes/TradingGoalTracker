@@ -54,7 +54,7 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      const mt5Cfg = await getGoldMt5Config(userId).catch(() => null);
+      const mt5Cfg = isGoldAdminId(userId) ? await getGoldMt5Config(userId).catch(() => null) : null;
       if (mt5Cfg?.enabled && mt5Cfg.login && mt5Cfg.server) {
         try {
           const snap = await getMt5GoldSnapshot(mt5Cfg);

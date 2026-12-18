@@ -1,9 +1,29 @@
 import { getSettingValue, setSettingValue } from "./db";
 import { goldScopedKey, isGoldAdminId } from "./goldTenant";
 import { decryptSecret, encryptSecret } from "./goldBinance";
+import { listGoldUsers } from "./goldUsers";
 import type { GoldCandle } from "./ctrader";
 
 const MT5_CONFIG_KEY = "gold_portal_mt5_config";
+let nonAdminPurgeDone = false;
+
+/**
+ * Remove any MT5 credentials saved for non-admin users so MT5 remains strictly admin-only.
+ */
+export async function purgeNonAdminMt5Configs(): Promise<void> {
+  if (nonAdminPurgeDone) return;
+  nonAdminPurgeDone = true;
+  try {
+    const users = await listGoldUsers();
+    for (const u of users) {
+      if (!isGoldAdminId(u.id)) {
+        await setSettingValue(goldScopedKey(MT5_CONFIG_KEY, u.id), "");
+      }
+    }
+  } catch {
+    nonAdminPurgeDone = false;
+  }
+}
 
 export interface StoredGoldMt5Config {
   enabled: boolean;
@@ -52,10 +72,11 @@ export interface Mt5GoldSnapshot {
 }
 
 export async function getGoldMt5Config(userId?: string): Promise<StoredGoldMt5Config | null> {
+  void purgeNonAdminMt5Configs();
+  if (!isGoldAdminId(userId)) return null;
   const key = goldScopedKey(MT5_CONFIG_KEY, userId);
   const raw = await getSettingValue(key);
   if (!raw) {
-    if (!isGoldAdminId(userId)) return null;
     // A redeploy replaces the container filesystem, so a saved account would silently vanish
     // and the bot would report "MT5 terminal not connected" until someone re-entered it.
     // Seed from the deployment environment once, then persist it like any other saved account.
@@ -84,6 +105,9 @@ export async function getGoldMt5Config(userId?: string): Promise<StoredGoldMt5Co
 }
 
 export async function saveGoldMt5Config(cfg: StoredGoldMt5Config | null, userId?: string): Promise<void> {
+  if (!isGoldAdminId(userId)) {
+    throw new Error("MetaTrader 5 is restricted to the Admin account.");
+  }
   const key = goldScopedKey(MT5_CONFIG_KEY, userId);
   if (!cfg) {
     await setSettingValue(key, "");

@@ -40,6 +40,14 @@ export async function GET(req: NextRequest) {
     const auth = await requireGoldUser(req);
     if (!auth.ok) return auth.response;
     const userId = auth.user.id;
+    if (!isGoldAdminId(userId)) {
+      return NextResponse.json({
+        success: true,
+        connected: false,
+        enabled: false,
+        adminOnly: true,
+      });
+    }
     const cfg = await getGoldMt5Config(userId);
     if (!cfg || !cfg.login || !cfg.server) {
       return NextResponse.json({
@@ -89,12 +97,18 @@ export async function POST(req: NextRequest) {
     const auth = await requireGoldUser(req);
     if (!auth.ok) return auth.response;
     userId = auth.user.id;
+    if (!isGoldAdminId(userId)) {
+      return NextResponse.json(
+        { success: false, error: "MetaTrader 5 is restricted to the Admin account." },
+        { status: 403 }
+      );
+    }
     const body = await req.json();
 
     if (body.action === "connect") {
       const login = String(body.login || "").trim();
       const password = String(body.password || "").trim();
-      const server = String(body.server || "").trim();
+      const server = String(body.server || "").trim().replace(/^server(?=axi)/i, "");
       if (!login || !password || !server) {
         return NextResponse.json(
           { success: false, error: "MT5 Login ID, Password, and Broker Server are required" },

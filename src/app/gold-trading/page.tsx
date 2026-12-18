@@ -1583,6 +1583,9 @@ export default function GoldTradingPortalPage() {
                       try {
                         if (exnessInfo?.hasCredentials || exnessInfo?.connected) {
                           if (!exnessInfo.enabled) {
+                            if (mt5Info?.enabled) {
+                              await fetch("/api/gold-portal/mt5", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "toggle", enabled: false }) }).catch(() => {});
+                            }
                             const res = await fetch("/api/gold-portal/exness", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "toggle", enabled: true }) });
                             if (!res.ok) throw new Error(`HTTP ${res.status}`);
                             showToast("ok", `Switched to ${exnessInfo.label || "Exness API"}`);
@@ -1621,51 +1624,56 @@ export default function GoldTradingPortalPage() {
                   )}
                 </div>
 
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      setAccountMenuOpen(false);
-                      try {
-                        if (mt5Info?.hasCredentials || mt5Info?.connected) {
-                          if (!mt5Info.enabled) {
-                            const res = await fetch("/api/gold-portal/mt5", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "toggle", enabled: true }) });
-                            if (!res.ok) throw new Error(`HTTP ${res.status}`);
-                            showToast("ok", `Switched to ${mt5Info.label || "MT5"}`);
-                            refreshPortal(selectedTf);
+                {goldUser?.role === "ADMIN" && (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setAccountMenuOpen(false);
+                        try {
+                          if (mt5Info?.hasCredentials || mt5Info?.connected) {
+                            if (!mt5Info.enabled) {
+                              if (exnessInfo?.enabled) {
+                                await fetch("/api/gold-portal/exness", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "toggle", enabled: false }) }).catch(() => {});
+                              }
+                              const res = await fetch("/api/gold-portal/mt5", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "toggle", enabled: true }) });
+                              if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                              showToast("ok", `Switched to ${mt5Info.label || "MT5"}`);
+                              refreshPortal(selectedTf);
+                            } else {
+                              setShowMt5Modal(true);
+                            }
                           } else {
                             setShowMt5Modal(true);
                           }
-                        } else {
-                          setShowMt5Modal(true);
+                        } catch (err: any) {
+                          showToast("err", err?.message || "Failed to switch to MT5");
                         }
-                      } catch (err: any) {
-                        showToast("err", err?.message || "Failed to switch to MT5");
-                      }
-                    }}
-                    className={`flex-1 flex items-center justify-between px-2.5 py-2 rounded-lg text-xs transition ${
-                      mt5Active ? "bg-indigo-500/20 text-indigo-200 font-semibold" : "text-slate-300 hover:bg-slate-800/80"
-                    }`}
-                  >
-                    <span className="flex items-center gap-1.5"><Activity className="w-3 h-3 text-indigo-400" /> MetaTrader 5</span>
-                    <span className="font-mono text-[11px]">
-                      {mt5Active ? `$${mt5Info.snapshot.balance.toFixed(2)}` : mt5Info?.hasCredentials ? "Paused" : "Connect"}
-                    </span>
-                  </button>
-                  {(mt5Info?.connected || mt5Info?.hasCredentials) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAccountMenuOpen(false);
-                        setShowMt5Modal(true);
                       }}
-                      className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 text-xs"
-                      title="MT5 Settings"
+                      className={`flex-1 flex items-center justify-between px-2.5 py-2 rounded-lg text-xs transition ${
+                        mt5Active ? "bg-indigo-500/20 text-indigo-200 font-semibold" : "text-slate-300 hover:bg-slate-800/80"
+                      }`}
                     >
-                      ⚙
+                      <span className="flex items-center gap-1.5"><Activity className="w-3 h-3 text-indigo-400" /> MetaTrader 5</span>
+                      <span className="font-mono text-[11px]">
+                        {mt5Active ? `$${mt5Info.snapshot.balance.toFixed(2)}` : mt5Info?.hasCredentials ? "Paused" : "Connect"}
+                      </span>
                     </button>
-                  )}
-                </div>
+                    {(mt5Info?.connected || mt5Info?.hasCredentials) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAccountMenuOpen(false);
+                          setShowMt5Modal(true);
+                        }}
+                        className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 text-xs"
+                        title="MT5 Settings"
+                      >
+                        ⚙
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -4739,6 +4747,8 @@ export default function GoldTradingPortalPage() {
                   ...(mt5Server
                     ? [{ label: mt5Label || mt5Server, server: mt5Server }]
                     : []),
+                  { label: "Axi Demo", server: "Axi-us50-demo" },
+                  { label: "Axi Live", server: "Axi-Live" },
                   { label: "Exness Demo", server: "Exness-MT5Trial7" },
                   { label: "Exness Live", server: "Exness-MT5Real8" },
                 ]
@@ -4849,6 +4859,7 @@ export default function GoldTradingPortalPage() {
                   setMt5Busy(true);
                   setMt5ModalFeedback(null);
                   try {
+                    const cleanServer = mt5Server.trim().replace(/^server(?=axi)/i, "");
                     const res = await fetch("/api/gold-portal/mt5", {
                       method: "POST",
                       headers: { "Content-Type": "application/json" },
@@ -4856,17 +4867,20 @@ export default function GoldTradingPortalPage() {
                         action: "connect",
                         login: mt5Login,
                         password: mt5Password,
-                        server: mt5Server,
+                        server: cleanServer,
                         symbol: mt5Symbol || undefined,
                         label:
                           mt5Label.trim() ||
-                          `${mt5Server || "MT5"} • ${mt5Login || "account"}`,
+                          `${cleanServer || "MT5"} • ${mt5Login || "account"}`,
                         bridgeUrl: mt5BridgeUrl || undefined,
                         bridgeToken: mt5BridgeToken || undefined,
                       }),
                     });
                     const d = await res.json();
                     if (d.success) {
+                      if (exnessInfo?.enabled) {
+                        await fetch("/api/gold-portal/exness", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "toggle", enabled: false }) }).catch(() => {});
+                      }
                       setMt5ModalFeedback({
                         type: "ok",
                         text: `Connected ${d.label}! Symbol: ${d.symbol} • Balance: $${d.snapshot?.balance?.toFixed(2) ?? "0.00"}`,

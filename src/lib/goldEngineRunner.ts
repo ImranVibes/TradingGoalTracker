@@ -260,7 +260,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
     const [binanceCfg, exnessCfg, mt5Cfg] = await Promise.all([
       isAdminUser ? getGoldBinanceConfig() : Promise.resolve(null),
       getGoldExnessConfig(userId),
-      getGoldMt5Config(userId),
+      isAdminUser ? getGoldMt5Config(userId) : Promise.resolve(null),
     ]);
 
     let binanceSnap: BinanceGoldSnapshot | null = null;

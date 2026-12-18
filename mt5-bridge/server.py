@@ -71,7 +71,7 @@ _PREWARMED = False
 # The proxy in front of the bridge gives up at ~100s, so a connect that cannot finish inside that
 # window would be reported as a gateway error even though MT5 was starting fine. Wait less than
 # the proxy and answer 503 with Retry-After instead: the app then retries while MT5 keeps booting.
-CONNECT_WAIT_SEC = float(os.environ.get("MT5_CONNECT_WAIT_SEC", "75"))
+CONNECT_WAIT_SEC = float(os.environ.get("MT5_CONNECT_WAIT_SEC", "45"))
 
 STATE = {
     "login": None,
@@ -415,6 +415,32 @@ def find_broker_terminal(server_name: str) -> Optional[str]:
     return best
 
 
+def normalize_server_name(server_name: str) -> str:
+    """Fix common copy-paste prefixes like 'ServerAxi-us50-demo' -> 'Axi-us50-demo'."""
+    srv = (server_name or "").strip()
+    return re.sub(r"^server(?=axi)", "", srv, flags=re.IGNORECASE)
+
+
+def _has_matching_installer(server_name: str) -> bool:
+    srv_l = normalize_server_name(server_name).lower()
+    hint = srv_l.split("-")[0].replace(".", "").replace(" ", "")
+    if not hint:
+        return False
+    for exe in staged_installers():
+        name = os.path.basename(exe).lower()
+        if hint in name:
+            return True
+        try:
+            with open(exe, "rb") as f:
+                head = f.read(4096)
+            blob = head.decode("utf-16-le", errors="ignore").lower() + head.decode("latin-1", errors="ignore").lower()
+            if hint in blob:
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def find_terminal_dir(server_name: str) -> str:
     """Pick the terminal that can actually serve this broker.
 
@@ -423,6 +449,7 @@ def find_terminal_dir(server_name: str) -> str:
     specific broker's folder name -- an EXNESS login must not resolve to the FP Markets
     terminal just because that is the only one on disk.
     """
+    server_name = normalize_server_name(server_name)
     terminals = discover_terminals()
     if not terminals:
         # Nothing installed yet. A fresh container (or a rebuilt image) has no Wine drive C, so
@@ -444,8 +471,8 @@ def find_terminal_dir(server_name: str) -> str:
 
     # If the broker is Axi and we have /app/axi_servers.dat staged, seed it into the generic/first
     # terminal so Axi-us50-demo / Axi-Live servers work without a separate Axi installer.
-    srv_l = (server_name or "").lower().strip()
-    if srv_l.startswith("axi") and os.path.isfile("/app/axi_servers.dat") and terminals:
+    srv_l = server_name.lower()
+    if "axi" in srv_l and os.path.isfile("/app/axi_servers.dat") and terminals:
         # Prefer the generic MetaTrader 5 terminal (never an Exness/FP-branded one)
         generic_terms = [t for t in terminals if "exness" not in t.lower() and "fpmarkets" not in t.lower()]
         base_term = os.path.dirname(generic_terms[0] if generic_terms else terminals[0])
@@ -463,14 +490,20 @@ def find_terminal_dir(server_name: str) -> str:
                 pass
         return base_term
 
-    # Nothing on disk can serve this broker -- typically the stock MetaQuotes terminal the
-    # image installs, which carries no broker servers. Install the broker's own terminal in
-    # the background and let the caller retry instead of failing a login against the wrong
-    # terminal (which is what produced "MT5 terminal not connected" after every deploy).
-    _install_broker_in_background(server_name)
+    if _has_matching_installer(server_name):
+        _install_broker_in_background(server_name)
+        raise HTTPException(
+            status_code=503,
+            detail=f"Installing the {server_name} terminal; MT5 will be ready in a few minutes",
+        )
+
     raise HTTPException(
-        status_code=503,
-        detail=f"Installing the {server_name} terminal; MT5 will be ready in a few minutes",
+        status_code=400,
+        detail=(
+            f"Unknown or unsupported MT5 server '{server_name}'. "
+            f"Check the exact server name (e.g. Axi-us50-demo, Exness-MT5Trial7). "
+            f"Detected on disk: {sorted_terminals_hint()}"
+        ),
     )
 
 
@@ -940,6 +973,7 @@ def _ensure_terminal_installed() -> None:
 
 def _connect(req: ConnectReq, authorization: Optional[str]):
     check_auth(authorization)
+    req.server = normalize_server_name(req.server)
     # Remember the account before anything can fail: a restart then knows which broker
     # terminal to install even if this very attempt is refused.
     _remember_session(req.login, req.password, req.server, req.symbol)
@@ -994,7 +1028,7 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
 
     # Prefer the install that actually carries BridgeEA, UNLESS this is an Axi server seeded
     # onto the generic MetaTrader 5 terminal (Exness-branded terminals cannot log into Axi).
-    axi_seeded = req.server.lower().strip().startswith("axi") and os.path.isfile("/app/axi_servers.dat")
+    axi_seeded = "axi" in req.server.lower().strip() and os.path.isfile("/app/axi_servers.dat")
     if not axi_seeded:
         preferred = preferred_terminal_dir()
         if preferred and os.path.isfile(os.path.join(preferred, "MQL5", "Experts", "BridgeEA.ex5")):
@@ -1018,15 +1052,13 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
             ),
         )
     ensure_bridge_ea_compiled(term_dir)
-    # Pre-warm the MQL5 library. A terminal that finds it stale recompiles 131 files on start
-    # (~60s on Wine) and cancels the EA that is still initialising, so the login never lands.
-    # Once per container: the compile stamp survives in the Wine volume, and repeating it on
-    # every reconnect just stalls the terminal for a minute.
+    # Pre-warm the MQL5 library in the background so /connect never blocks past proxy timeouts.
     global _PREWARMED
     if not _PREWARMED:
-        prewarm_mql5_library(term_dir)
         _PREWARMED = True
+        threading.Thread(target=prewarm_mql5_library, args=(term_dir,), daemon=True).start()
 
+    chart_symbol = (req.symbol or "").strip() or ("XAUUSD" if "axi" in req.server.lower() else "EURUSD")
     ini_path = "/config/.wine/drive_c/mt5_autologin.ini"
     with open(ini_path, "w", encoding="utf-8") as f:
         f.write(
@@ -1047,10 +1079,7 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
             f"Profile=0\n"
             f"[StartUp]\n"
             f"Expert=BridgeEA\n"
-            # The chart symbol must exist or the terminal opens no chart and never calls OnInit.
-            # Broker suffixes vary (XAUUSDm/XAUUSDc/...); the EA resolves the real gold symbol
-            # itself, so the chart only needs a symbol that is guaranteed to be listed.
-            f"Symbol=EURUSD\n"
+            f"Symbol={chart_symbol}\n"
             f"Period=M1\n"
             # A terminal that checks for MQL5 updates recompiles its library on start, which takes
             # ~1 minute on Wine and kills the EA that is still initializing ("execution canceled").
@@ -1221,8 +1250,11 @@ def _start_terminal_with_saved_login() -> None:
     creds = _load_creds_from_session_file() or _load_creds_from_ini()
     if not creds:
         return
-    server = str(creds.get("server") or "")
-    term_dir = find_broker_terminal(server) or ""
+    server = normalize_server_name(str(creds.get("server") or ""))
+    try:
+        term_dir = find_broker_terminal(server) or find_terminal_dir(server)
+    except Exception:
+        term_dir = ""
     if not term_dir or not os.path.isfile(os.path.join(term_dir, "terminal64.exe")):
         return
     running = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout.upper()
@@ -1276,8 +1308,8 @@ def _terminal_unavailable() -> str:
     warming MT5, and a 500 read as a hard failure while the terminal was still starting.
     """
     # A reconnect in flight is the normal reason /snapshot fails, so say so instead of "not connected".
-    if _BROKER_INSTALLING:
-        return "MT5 terminal is being installed for this broker; retry in a few minutes"
+    if _BROKER_INSTALLING.get("server"):
+        return f"MT5 terminal is being installed for {_BROKER_INSTALLING.get('server')}; retry in a few minutes"
     if not subprocess.run(["pgrep", "-u", "abc", "-f", "terminal64.exe"], capture_output=True).stdout.strip():
         _start_terminal_background()
         return "MT5 terminal is starting; retry in a minute"
