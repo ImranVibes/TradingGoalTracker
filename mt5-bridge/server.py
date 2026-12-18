@@ -1012,18 +1012,37 @@ def _read_mt5_logs(term_dir: str) -> str:
 @app.get("/debug-mt5-rpc")
 def debug_mt5_rpc(authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
-    py = (
-        "from mt5linux import MetaTrader5; "
-        "mt5 = MetaTrader5(host='127.0.0.1', port=8001); "
-        "ok = mt5.initialize(path=r'C:\\Program Files\\MetaTrader 5\\terminal64.exe', portable=True, timeout=15000); "
-        "print('INIT:', ok, 'ERR:', mt5.last_error()); "
-        "print('TERM:', mt5.terminal_info()); "
-        "print('ACC:', mt5.account_info()); "
-        "lg = mt5.login(10082346, password=r'Hacked123@#', server='Axi-us50-demo', timeout=15000) if ok else False; "
-        "print('LOGIN:', lg, 'ERR2:', mt5.last_error(), 'ACC2:', mt5.account_info())"
+    probe_py = "/tmp/win_children.py"
+    with open(probe_py, "w", encoding="utf-8") as f:
+        f.write(
+            "import ctypes\n"
+            "u32 = ctypes.windll.user32\n"
+            "CB = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)\n"
+            "out = []\n"
+            "def on_child(h, l):\n"
+            "    b = ctypes.create_unicode_buffer(256)\n"
+            "    u32.GetWindowTextW(h, b, 256)\n"
+            "    c = ctypes.create_unicode_buffer(128)\n"
+            "    u32.GetClassNameW(h, c, 128)\n"
+            "    if b.value:\n"
+            "        out.append((c.value, b.value))\n"
+            "    return True\n"
+            "def on_top(h, l):\n"
+            "    b = ctypes.create_unicode_buffer(256)\n"
+            "    u32.GetWindowTextW(h, b, 256)\n"
+            "    if u32.IsWindowVisible(h) and b.value:\n"
+            "        out.append(('TOP', b.value))\n"
+            "        u32.EnumChildWindows(h, CB(on_child), 0)\n"
+            "    return True\n"
+            "u32.EnumWindows(CB(on_top), 0)\n"
+            "for item in out[:60]:\n"
+            "    print(item)\n"
+        )
+    r = subprocess.run(
+        ["su", "-s", "/bin/bash", "abc", "-c", f'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all timeout 8 wine python {probe_py}'],
+        capture_output=True, text=True, timeout=12,
     )
-    r = subprocess.run(["python3", "-c", py], capture_output=True, text=True, timeout=35)
-    return {"rc": r.returncode, "stdout": r.stdout, "stderr": r.stderr[-800:]}
+    return {"rc": r.returncode, "stdout": r.stdout, "stderr": r.stderr[-500:]}
 
 
 @app.get("/debug-logs")
