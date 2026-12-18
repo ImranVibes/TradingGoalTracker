@@ -993,8 +993,30 @@ def debug_logs(authorization: Optional[str] = Header(default=None)):
     out = {}
     for path in discover_terminals():
         tdir = os.path.dirname(path)
-        out[os.path.basename(tdir)] = _read_mt5_logs(tdir)
-    return {"terminals": out, "snap": read_snapshot(max_age_sec=86400.0)}
+        cfg_dir = os.path.join(tdir, "config")
+        cfg_files = sorted(os.listdir(cfg_dir)) if os.path.isdir(cfg_dir) else []
+        out[os.path.basename(tdir)] = {
+            "logs": _read_mt5_logs(tdir),
+            "config_files": cfg_files[:30],
+        }
+    ps = subprocess.run(["ps", "-eo", "pid,user,args"], capture_output=True, text=True).stdout.splitlines()
+    procs = [l for l in ps if "terminal64" in l.lower() or "wine" in l.lower() or "meta" in l.lower()][:20]
+    snaps = []
+    for p in glob.glob("/config/.wine/drive_c/**/bridge/*", recursive=True):
+        try:
+            st = os.stat(p)
+            with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                head = f.read(300)
+            snaps.append({"path": p, "age_sec": round(time.time() - st.st_mtime, 1), "head": head})
+        except OSError:
+            pass
+    ini_masked = ""
+    try:
+        with open("/config/.wine/drive_c/mt5_autologin.ini", "r", encoding="utf-8", errors="ignore") as f:
+            ini_masked = re.sub(r"(Password=).*", r"\1***", f.read())
+    except OSError:
+        pass
+    return {"terminals": out, "procs": procs, "bridge_files": snaps, "ini": ini_masked, "snap": read_snapshot(max_age_sec=86400.0)}
 
 
 def _connect(req: ConnectReq, authorization: Optional[str]):
