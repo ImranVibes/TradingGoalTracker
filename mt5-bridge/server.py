@@ -1012,25 +1012,35 @@ def _read_mt5_logs(term_dir: str) -> str:
 @app.get("/debug-mt5-rpc")
 def debug_mt5_rpc(authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
-    subprocess.run(["pkill", "-KILL", "-u", "abc", "-f", "terminal64.exe"], check=False)
-    time.sleep(1.5)
-    probe_py = "/tmp/mt5_init_axi.py"
-    with open(probe_py, "w", encoding="utf-8") as f:
-        f.write(
-            "import MetaTrader5 as mt5\n"
-            "p = r'C:\\Program Files\\Axi MetaTrader 5 Terminal\\terminal64.exe'\n"
-            "ok = mt5.initialize(path=p, login=10082346, password=r'Hacked123@#', server='Axi-us50-demo', portable=True, timeout=20000)\n"
-            "print('OK:', ok, 'ERR:', mt5.last_error())\n"
-            "if ok:\n"
-            "    print('TERM:', mt5.terminal_info())\n"
-            "    print('ACC:', mt5.account_info())\n"
-            "mt5.shutdown()\n"
-        )
-    r = subprocess.run(
-        ["su", "-s", "/bin/bash", "abc", "-c", f'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" timeout 25 wine python {probe_py}'],
-        capture_output=True, text=True, timeout=30,
-    )
-    return {"rc": r.returncode, "stdout": r.stdout, "stderr": r.stderr[-800:]}
+    mt5_dir = "/config/.wine/drive_c/Program Files/MetaTrader 5"
+    out = {}
+    for name in ("common.ini", "terminal.ini"):
+        p = os.path.join(mt5_dir, "config", name)
+        if os.path.isfile(p):
+            try:
+                with open(p, "rb") as f:
+                    out[name] = f.read().decode("utf-16-le", errors="ignore")[:1500]
+            except OSError as e:
+                out[name] = str(e)
+    # Check if rpyc/mt5linux on 127.0.0.1:8001 is reachable
+    try:
+        import rpyc
+        conn = rpyc.connect("127.0.0.1", 8001, config={"allow_all_attrs": True})
+        mt5 = conn.root.import_module("MetaTrader5")
+        ok = mt5.initialize(path=r"C:\Program Files\Axi MetaTrader 5 Terminal\terminal64.exe", portable=True, timeout=8000)
+        out["rpc_init"] = ok
+        out["rpc_err"] = str(mt5.last_error())
+        if ok:
+            out["rpc_term"] = str(mt5.terminal_info())
+            out["rpc_acc"] = str(mt5.account_info())
+            if not mt5.account_info() or not getattr(mt5.terminal_info(), "connected", False):
+                out["rpc_login"] = mt5.login(10082346, password=r"Hacked123@#", server="Axi-us50-demo", timeout=10000)
+                out["rpc_err2"] = str(mt5.last_error())
+                out["rpc_acc2"] = str(mt5.account_info())
+        conn.close()
+    except Exception as e:
+        out["rpc_exc"] = str(e)
+    return out
 
 
 @app.get("/debug-logs")
