@@ -874,7 +874,7 @@ def _launch_terminal_with_config(term_dir: str) -> None:
         [
             "su", "-s", "/bin/bash", "abc", "-c",
             f'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" '
-            f'wine "{win_term}" /portable "/config:C:\\\\mt5_autologin.ini"',
+            f'wine "{win_term}" "/config:C:\\\\mt5_autologin.ini"',
         ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -1224,7 +1224,7 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
             [
                 "su", "-s", "/bin/bash", "abc", "-c",
                 f'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" '
-                f'wine "{win_term}" /portable "/config:C:\\\\mt5_autologin.ini"'
+                f'wine "{win_term}" "/config:C:\\\\mt5_autologin.ini"'
             ],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -1401,7 +1401,7 @@ def _start_terminal_with_saved_login() -> None:
         [
             "su", "-s", "/bin/bash", "abc", "-c",
             f'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" '
-            f'wine "{win_term}" /portable "/config:C:\\\\mt5_autologin.ini"',
+            f'wine "{win_term}" "/config:C:\\\\mt5_autologin.ini"',
         ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
