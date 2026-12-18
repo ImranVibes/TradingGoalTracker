@@ -1030,9 +1030,12 @@ def debug_mt5_rpc(authorization: Optional[str] = Header(default=None)):
         capture_output=True, text=True, timeout=12,
     )
     mt5_dir = "/config/.wine/drive_c/Program Files/MetaTrader 5"
+    axi_dir = "/config/.wine/drive_c/Program Files/Axi MetaTrader 5 Terminal"
     bases = os.listdir(os.path.join(mt5_dir, "bases")) if os.path.isdir(os.path.join(mt5_dir, "bases")) else []
+    axi_bases = os.listdir(os.path.join(axi_dir, "bases")) if os.path.isdir(os.path.join(axi_dir, "bases")) else []
     srv_size = os.path.getsize(os.path.join(mt5_dir, "config", "servers.dat")) if os.path.isfile(os.path.join(mt5_dir, "config", "servers.dat")) else -1
-    return {"windows": win_probe.stdout.strip(), "bases": bases, "srv_size": srv_size, "snap": read_snapshot(max_age_sec=60.0)}
+    axi_srv_size = os.path.getsize(os.path.join(axi_dir, "config", "servers.dat")) if os.path.isfile(os.path.join(axi_dir, "config", "servers.dat")) else -1
+    return {"windows": win_probe.stdout.strip(), "bases": bases, "axi_bases": axi_bases, "srv_size": srv_size, "axi_srv_size": axi_srv_size, "snap": read_snapshot(max_age_sec=60.0)}
 
 
 @app.get("/debug-logs")
