@@ -19,6 +19,7 @@ export interface ScalpSettingsConfig {
 }
 
 export const SCALP_STRATEGY_IDS: GoldStrategyId[] = [
+  "SCALP_ELITE_ALGO_13",
   "SCALP_SILVER_BULLET_NY",
   "SCALP_M15_IB_BREAK",
   "SCALP_DOUBLE_IB_BREAK",
@@ -39,26 +40,17 @@ export const SCALP_STRATEGY_IDS: GoldStrategyId[] = [
 ];
 
 export const DEFAULT_SCALP_SETTINGS: ScalpSettingsConfig = {
-  timeframes: ["1m", "3m", "5m"],
-  enabledStrategies: [
-    "SCALP_SILVER_BULLET_NY",
-    "SCALP_M15_IB_BREAK",
-    "SCALP_DOUBLE_IB_BREAK",
-    "SCALP_H1_M15_CONFLUENCE",
-    "SCALP_LONDON_FIX_REV",
-    "SCALP_BB_RSI_SNAPBACK",
-    "SCALP_STOCH_PULLBACK",
-    "SCALP_VOL_THRUST_RETRACE",
-  ],
+  timeframes: ["6m", "7m", "9m", "10m", "12m", "13m"],
+  enabledStrategies: ["SCALP_ELITE_ALGO_13"],
   riskPct: 2.0,
-  maxSlUsd: 4.0,
+  maxSlUsd: 8.0,
   tp1Pips: 25, // $2.50 per 0.01 lot
   tp2Pips: 45, // $4.50 per 0.01 lot
   tp3Pips: 80, // $8.00 per 0.01 lot
   maxSpreadUsd: 0.45,
-  commissionPer001Lot: 0, // $0 commission; spread-only ($0.20)
-  beExtraProfitUsd: 0.25, // +$0.25 net profit AFTER covering spread
-  maxPositions: 2,
+  commissionPer001Lot: 0.13, // Axi Premium / Exness Raw cost
+  beExtraProfitUsd: 0.25,
+  maxPositions: 1,
   cooldownMinutes: 3,
 };
 

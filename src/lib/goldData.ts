@@ -1,11 +1,19 @@
 import type { GoldCandle } from "./ctrader";
+import { resampleGoldCandlesFrom1m } from "./goldEliteAlgo13";
 
-export type SupportedTimeframe = "1m" | "3m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d";
+export type SupportedTimeframe = "1m" | "3m" | "5m" | "6m" | "7m" | "9m" | "10m" | "12m" | "13m" | "14m" | "15m" | "30m" | "1h" | "4h" | "1d";
 
 export const SUPPORTED_TIMEFRAMES: SupportedTimeframe[] = [
   "1m",
   "3m",
   "5m",
+  "6m",
+  "7m",
+  "9m",
+  "10m",
+  "12m",
+  "13m",
+  "14m",
   "15m",
   "30m",
   "1h",
@@ -17,11 +25,28 @@ const TF_SECONDS: Record<SupportedTimeframe, number> = {
   "1m": 60,
   "3m": 180,
   "5m": 300,
+  "6m": 360,
+  "7m": 420,
+  "9m": 540,
+  "10m": 600,
+  "12m": 720,
+  "13m": 780,
+  "14m": 840,
   "15m": 900,
   "30m": 1800,
   "1h": 3600,
   "4h": 14400,
   "1d": 86400,
+};
+
+const CUSTOM_RESAMPLE_MINUTES: Partial<Record<SupportedTimeframe, number>> = {
+  "6m": 6,
+  "7m": 7,
+  "9m": 9,
+  "10m": 10,
+  "12m": 12,
+  "13m": 13,
+  "14m": 14,
 };
 
 // Server-side short-lived cache for historical chunks to avoid redundant API hits
@@ -166,6 +191,25 @@ export async function fetchPaginatedGoldCandles(params: {
 }): Promise<HistoricalCandlesResult> {
   const timeframe = SUPPORTED_TIMEFRAMES.includes(params.timeframe) ? params.timeframe : "5m";
   const targetCount = Math.min(60000, Math.max(100, params.targetCount || 5000));
+
+  // Resample custom minute timeframes (6m, 7m, 9m, 10m, 12m, 13m) from real 1m bars
+  const customMin = CUSTOM_RESAMPLE_MINUTES[timeframe];
+  if (customMin) {
+    const base1m = await fetchPaginatedGoldCandles({
+      timeframe: "1m",
+      targetCount: Math.min(60000, targetCount * customMin),
+      endTimeSec: params.endTimeSec,
+    });
+    const resampled = resampleGoldCandlesFrom1m(base1m.candles, customMin).slice(-targetCount);
+    return {
+      candles: resampled,
+      totalLoaded: resampled.length,
+      oldestTimestamp: resampled.length > 0 ? resampled[0].time : null,
+      newestTimestamp: resampled.length > 0 ? resampled[resampled.length - 1].time : null,
+      hasMoreHistory: base1m.hasMoreHistory,
+      source: base1m.source,
+    };
+  }
 
   // For 1d deep backtests, Yahoo GC=F gives 26+ years back to 2000 (~6,600 daily bars)
   if (timeframe === "1d" && !params.endTimeSec && targetCount > 1500) {

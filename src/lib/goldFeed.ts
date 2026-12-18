@@ -8,8 +8,19 @@
  */
 import type { GoldCandle } from "./ctrader";
 import { fetchFallbackGoldCandlesDetailed } from "./ctrader";
+import { resampleGoldCandlesFrom1m } from "./goldEliteAlgo13";
 import { getExnessGoldCandles, getGoldExnessConfig } from "./goldExness";
 import { getMt5GoldCandles, getGoldMt5Config } from "./goldMt5";
+
+const CUSTOM_MINUTE_TFS: Record<string, number> = {
+  "6m": 6,
+  "7m": 7,
+  "9m": 9,
+  "10m": 10,
+  "12m": 12,
+  "13m": 13,
+  "14m": 14,
+};
 
 export type GoldFeedSource = "EXNESS_API" | "MT5_BROKER" | "YAHOO_GOLD" | "BINANCE_XAUUSDT";
 
@@ -57,6 +68,18 @@ export async function fetchGoldFeed(
   limit = 500,
   trackMeta = true
 ): Promise<GoldFeedResult> {
+  const customMin = CUSTOM_MINUTE_TFS[timeframe];
+  if (customMin) {
+    const base1m = await fetchSharedGoldFeed("1m", Math.min(1500, Math.max(400, limit * customMin)));
+    const resampled = resampleGoldCandlesFrom1m(base1m.candles, customMin);
+    const last = resampled[resampled.length - 1];
+    return {
+      ...base1m,
+      candles: resampled.slice(-limit),
+      staleMs: last ? Math.max(0, Date.now() - last.time * 1000) : base1m.staleMs,
+    };
+  }
+
   const exnessCfg = await getGoldExnessConfig().catch(() => null);
   let exnessErrMsg: string | null = null;
 

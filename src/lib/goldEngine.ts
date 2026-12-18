@@ -1,10 +1,11 @@
 import { getSettingValue, setSettingValue, updateSettingValue } from "./db";
-import { goldScopedKey } from "./goldTenant";
+import { goldScopedKey, isGoldAdminId } from "./goldTenant";
 import {
   DEFAULT_SCALP_SETTINGS,
   type ScalpSettingsConfig,
   type TradingStyleMode,
 } from "./goldScalping";
+import { evaluateEliteAlgo13Intraday, evaluateEliteAlgo13Scalp } from "./goldEliteAlgo13";
 import type { GoldCandle } from "./ctrader";
 import type { GoldStrategyId, GoldTimeframe } from "./goldConstants";
 import {
@@ -237,40 +238,42 @@ export const GOLD_STATE_KEY = "gold_portal_state_v1";
 
 export { ALL_GOLD_STRATEGIES } from "./goldConstants";
 
-// Proven profitable high-confluence Gold strategies enabled by default
+// Proven profitable 6-TF Scalping + 3-TF Intraday Elite Algo 13 setup (capped $5 SL for $80-$200 safety)
 export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
   mode: "SEMI_AUTO",
   frequency: "BALANCED",
-  timeframe: "15m",
-  enabledTimeframes: ["15m", "30m", "1h"],
+  timeframe: "12m",
+  enabledTimeframes: ["6m", "7m", "9m", "10m", "12m", "13m", "14m"],
   dynamicSizingEnabled: true,
   postNewsCooldownEnabled: true,
-  partialTpEnabled: true,
-  enabledStrategies: [...RECOMMENDED_SWING_STRATEGIES],
+  partialTpEnabled: false,
+  enabledStrategies: ["SCALP_ELITE_ALGO_13", "ELITE_ALGO_13_INTRADAY"],
   strategiesByTimeframe: {
-    "1m": ["SCALP_SILVER_BULLET_NY", "SCALP_BB_RSI_SNAPBACK", "ASIAN_LONDON_BREAKOUT"],
-    "3m": ["SCALP_M15_IB_BREAK", "SCALP_H1_M15_CONFLUENCE", "SCALP_VOL_THRUST_RETRACE", "NR7_BREAKOUT", "SCALP_BB_RSI_SNAPBACK"],
-    "5m": ["SCALP_DOUBLE_IB_BREAK", "SCALP_STOCH_PULLBACK", "SCALP_LONDON_FIX_REV", "SCALP_M15_IB_BREAK", "SCALP_BB_RSI_SNAPBACK"],
-    "15m": ["NR7_BREAKOUT", "ROUND_NUMBER_SWEEP", "INSIDE_BAR_BREAKOUT", "ASIAN_LONDON_BREAKOUT", "RANGE_RETEST"],
-    "30m": ["ROUND_NUMBER_SWEEP", "INSIDE_BAR_BREAKOUT", "ASIAN_LONDON_BREAKOUT", "MTF_DONCHIAN_VOL"],
-    "1h": ["TREND_PULLBACK", "TRIPLE_SCREEN", "MACD_IMPULSE", "EMA9_20_CROSS", "MTF_DONCHIAN_VOL", "RANGE_RETEST"],
+    "6m": ["SCALP_ELITE_ALGO_13"],
+    "7m": ["SCALP_ELITE_ALGO_13"],
+    "9m": ["SCALP_ELITE_ALGO_13"],
+    "10m": ["SCALP_ELITE_ALGO_13"],
+    "12m": ["SCALP_ELITE_ALGO_13", "ELITE_ALGO_13_INTRADAY"],
+    "13m": ["SCALP_ELITE_ALGO_13", "ELITE_ALGO_13_INTRADAY"],
+    "14m": ["ELITE_ALGO_13_INTRADAY"],
   },
-  riskPerTradePct: 1.0,
-  maxLots: 0.25,
+  riskPerTradePct: 6.0,
+  maxLots: 0.01,
   skipIfMinLotExceedsRisk: false,
-  defaultRrRatio: 2.5,
-  atrSlMultiplier: 1.35,
-  maxOpenPositions: 3,
-  maxDailyLossPct: 4.0,
+  defaultRrRatio: 2.0,
+  atrSlMultiplier: 1.5,
+  maxOpenPositions: 2,
+  maxDailyLossPct: 12.0,
+  maxRiskPerTradeUsd: 5.0,
   dailyProfitTargetEnabled: false,
   dailyProfitTargetUsd: 70,
   autoEquityLotScalingEnabled: false,
   maxSpreadUsd: 0.75,
   cooldownMinutes: 3,
-  autoBreakeven: true,
-  autoTrailingStop: true,
-  partialTp1Pct: 70,
-  partialTp2Pct: 30,
+  autoBreakeven: false,
+  autoTrailingStop: false,
+  partialTp1Pct: 100,
+  partialTp2Pct: 0,
   allowAsianSession: true,
   allowLondonSession: true,
   allowNySession: true,
@@ -278,10 +281,10 @@ export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
   dayOfWeekBiasEnabled: true,
   smartWickReentryEnabled: true,
   rollingAutoThrottleEnabled: true,
-  oppositeFlowEarlyExitEnabled: true,
-  progressiveTrailingEnabled: true,
+  oppositeFlowEarlyExitEnabled: false,
+  progressiveTrailingEnabled: false,
   strategySetVersion: STRATEGY_SET_VERSION,
-  tradingStyle: "INTRADAY",
+  tradingStyle: "BOTH",
   autoSessionSwitch: false,
   relaxHtfOnCleanStructure: true,
   intradayMaxSlUsd: 5.0,
@@ -326,15 +329,28 @@ export async function getGoldPortalConfig(userId?: string): Promise<GoldPortalCo
         }
         merged.strategiesByTimeframe = byTf;
       }
-    } else if (savedVersion < 8) {
-      merged.enabledStrategies = [...RECOMMENDED_SWING_STRATEGIES];
-      merged.enabledTimeframes = ["15m", "30m", "1h"];
+    } else if (savedVersion < 10 && (!userId || isGoldAdminId(userId))) {
+      merged.tradingStyle = "BOTH";
+      merged.timeframe = "12m";
+      merged.enabledStrategies = ["SCALP_ELITE_ALGO_13", "ELITE_ALGO_13_INTRADAY"];
+      merged.enabledTimeframes = ["6m", "7m", "9m", "10m", "12m", "13m", "14m"];
       merged.strategiesByTimeframe = { ...DEFAULT_GOLD_CONFIG.strategiesByTimeframe };
       merged.scalpSettings = { ...DEFAULT_SCALP_SETTINGS };
-      merged.defaultRrRatio = DEFAULT_GOLD_CONFIG.defaultRrRatio;
-      merged.partialTpEnabled = true;
-      merged.partialTp1Pct = 70;
-      merged.partialTp2Pct = 30;
+      merged.riskPerTradePct = 6.0;
+      merged.maxLots = 0.01;
+      merged.defaultRrRatio = 2.0;
+      merged.atrSlMultiplier = 1.5;
+      merged.maxOpenPositions = 2;
+      merged.maxRiskPerTradeUsd = 5.0;
+      merged.intradayMaxSlUsd = 5.0;
+      merged.maxDailyLossPct = 12.0;
+      merged.autoBreakeven = false;
+      merged.autoTrailingStop = false;
+      merged.partialTpEnabled = false;
+      merged.partialTp1Pct = 100;
+      merged.partialTp2Pct = 0;
+      merged.oppositeFlowEarlyExitEnabled = false;
+      merged.progressiveTrailingEnabled = false;
     } else if (Array.isArray(merged.enabledStrategies)) {
       // A hand-picked list keeps its picks, minus the rules that lost money every sample.
       const kept = merged.enabledStrategies.filter((id) => !RETIRED_STRATEGIES.includes(id));
@@ -1212,6 +1228,101 @@ export function analyzeGoldSignals(params: {
         : undefined,
     });
   };
+
+  // 0. Elite Algo 13 Non-Repainting (6-TF Scalping + 3-TF Intraday 3R)
+  const maxSlCap = Math.max(2.0, config.maxRiskPerTradeUsd ?? 5.0);
+  if (effectiveStrategies.includes("SCALP_ELITE_ALGO_13")) {
+    const eliteSig = evaluateEliteAlgo13Scalp(confirmedCandles, config.timeframe, maxSlCap);
+    if (eliteSig) {
+      const stopLoss = Number(
+        (eliteSig.side === "BUY" ? eliteSig.entryPrice - eliteSig.slDistance : eliteSig.entryPrice + eliteSig.slDistance).toFixed(2)
+      );
+      const tp1 = Number(
+        (eliteSig.side === "BUY" ? eliteSig.entryPrice + eliteSig.slDistance : eliteSig.entryPrice - eliteSig.slDistance).toFixed(2)
+      );
+      const tp2 = Number(
+        (eliteSig.side === "BUY" ? eliteSig.entryPrice + eliteSig.tpDistance : eliteSig.entryPrice - eliteSig.tpDistance).toFixed(2)
+      );
+      const sizing = calculateRiskLotSize({
+        equity,
+        riskPct: config.riskPerTradePct,
+        slDistanceUsd: eliteSig.slDistance,
+        maxLots: config.maxLots,
+      });
+      rawCandidates.push({
+        id: `SCALP_ELITE_ALGO_13_${eliteSig.side}_${cLast.time}`,
+        strategy: "SCALP_ELITE_ALGO_13",
+        strategyLabel: "Scalp: Elite Algo 13 NR (6-TF)",
+        side: eliteSig.side,
+        timeframe: config.timeframe,
+        confidence: 85,
+        confirmation: "CONFIRMED",
+        entryPrice: Number(eliteSig.entryPrice.toFixed(2)),
+        stopLoss,
+        takeProfit: tp2,
+        tp1,
+        tp2,
+        tp3: tp2,
+        slDistance: eliteSig.slDistance,
+        tpDistance: eliteSig.tpDistance,
+        rrRatio: 2.0,
+        suggestedLots: sizing.lots,
+        estimatedRiskUsd: sizing.estimatedRiskUsd,
+        marketDirection: eliteSig.side === "BUY" ? "BULLISH" : "BEARISH",
+        marketCondition: condition,
+        reason: eliteSig.reason,
+        timestamp: cLast.time * 1000,
+        status: "ACTIVE",
+        style: "SCALPING",
+      });
+    }
+  }
+  if (effectiveStrategies.includes("ELITE_ALGO_13_INTRADAY")) {
+    const intraSig = evaluateEliteAlgo13Intraday(confirmedCandles, config.timeframe, maxSlCap);
+    if (intraSig) {
+      const stopLoss = Number(
+        (intraSig.side === "BUY" ? intraSig.entryPrice - intraSig.slDistance : intraSig.entryPrice + intraSig.slDistance).toFixed(2)
+      );
+      const tp1 = Number(
+        (intraSig.side === "BUY" ? intraSig.entryPrice + intraSig.slDistance : intraSig.entryPrice - intraSig.slDistance).toFixed(2)
+      );
+      const tp2 = Number(
+        (intraSig.side === "BUY" ? intraSig.entryPrice + intraSig.tpDistance : intraSig.entryPrice - intraSig.tpDistance).toFixed(2)
+      );
+      const sizing = calculateRiskLotSize({
+        equity,
+        riskPct: config.riskPerTradePct,
+        slDistanceUsd: intraSig.slDistance,
+        maxLots: config.maxLots,
+      });
+      rawCandidates.push({
+        id: `ELITE_ALGO_13_INTRADAY_${intraSig.side}_${cLast.time}`,
+        strategy: "ELITE_ALGO_13_INTRADAY",
+        strategyLabel: "Elite Algo 13 NR (Intraday 3R)",
+        side: intraSig.side,
+        timeframe: config.timeframe,
+        confidence: 87,
+        confirmation: "CONFIRMED",
+        entryPrice: Number(intraSig.entryPrice.toFixed(2)),
+        stopLoss,
+        takeProfit: tp2,
+        tp1,
+        tp2,
+        tp3: tp2,
+        slDistance: intraSig.slDistance,
+        tpDistance: intraSig.tpDistance,
+        rrRatio: 3.0,
+        suggestedLots: sizing.lots,
+        estimatedRiskUsd: sizing.estimatedRiskUsd,
+        marketDirection: intraSig.side === "BUY" ? "BULLISH" : "BEARISH",
+        marketCondition: condition,
+        reason: intraSig.reason,
+        timestamp: cLast.time * 1000,
+        status: "ACTIVE",
+        style: "INTRADAY",
+      });
+    }
+  }
 
   // 1. Liquidity Sweep + FVG (High-conviction sweep + displacement + FVG + orderflow)
   const lookback20 = confirmedCandles.slice(-22, -2);
@@ -2443,6 +2554,22 @@ export function analyzeGoldSignals(params: {
         volRatio < 1.3
           ? { status: "WAITING", detail: `Needs Vol >= 1.3x (now ${volRatio.toFixed(2)}x) + squeeze expansion` }
           : { status: "WAITING", detail: "Waiting for a prior-bar Bollinger squeeze then band break" },
+    },
+    {
+      id: "SCALP_ELITE_ALGO_13",
+      name: "Scalp: Elite Algo 13 NR (6-TF)",
+      checkWait: () => ({
+        status: "WAITING",
+        detail: `Monitoring ${config.timeframe} ATR Trail + Supertrend Cloud + Vol Gate (1:2 RR, MaxSL $5)`,
+      }),
+    },
+    {
+      id: "ELITE_ALGO_13_INTRADAY",
+      name: "Elite Algo 13 NR (Intraday 3R)",
+      checkWait: () => ({
+        status: "WAITING",
+        detail: `Monitoring ${config.timeframe} Trend-Only ATR Trail (1:3 RR, MaxSL $5)`,
+      }),
     },
   ];
 
