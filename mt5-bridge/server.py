@@ -472,7 +472,7 @@ def find_terminal_dir(server_name: str) -> str:
     # If the broker is Axi and we have /app/axi_servers.dat staged, seed it into the generic/first
     # terminal so Axi-us50-demo / Axi-Live servers work without a separate Axi installer.
     srv_l = server_name.lower()
-    if "axi" in srv_l and os.path.isfile("/app/axi_servers.dat") and terminals:
+    if "axi" in srv_l and not _has_matching_installer(server_name) and os.path.isfile("/app/axi_servers.dat") and terminals:
         # Prefer the generic MetaTrader 5 terminal (never an Exness/FP-branded one)
         generic_terms = [t for t in terminals if "exness" not in t.lower() and "fpmarkets" not in t.lower()]
         base_term = os.path.dirname(generic_terms[0] if generic_terms else terminals[0])
@@ -1028,7 +1028,7 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
 
     # Prefer the install that actually carries BridgeEA, UNLESS this is an Axi server seeded
     # onto the generic MetaTrader 5 terminal (Exness-branded terminals cannot log into Axi).
-    axi_seeded = "axi" in req.server.lower().strip() and os.path.isfile("/app/axi_servers.dat")
+    axi_seeded = "axi" in req.server.lower().strip() and not _has_matching_installer(req.server) and os.path.isfile("/app/axi_servers.dat")
     if not axi_seeded:
         preferred = preferred_terminal_dir()
         if preferred and os.path.isfile(os.path.join(preferred, "MQL5", "Experts", "BridgeEA.ex5")):
