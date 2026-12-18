@@ -1007,35 +1007,25 @@ def _read_mt5_logs(term_dir: str) -> str:
 @app.get("/debug-mt5-rpc")
 def debug_mt5_rpc(authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
-    probe_py = "/tmp/win_probe2.py"
-    with open(probe_py, "w", encoding="utf-8") as f:
-        f.write(
-            "import ctypes\n"
-            "titles = []\n"
-            "EnumWindows = ctypes.windll.user32.EnumWindows\n"
-            "GetText = ctypes.windll.user32.GetWindowTextW\n"
-            "IsVis = ctypes.windll.user32.IsWindowVisible\n"
-            "CB = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)\n"
-            "def fn(h, l):\n"
-            "    b = ctypes.create_unicode_buffer(256)\n"
-            "    GetText(h, b, 256)\n"
-            "    if IsVis(h) and b.value:\n"
-            "        titles.append(b.value)\n"
-            "    return True\n"
-            "EnumWindows(CB(fn), 0)\n"
-            "print('WINDOWS:', titles)\n"
-        )
-    win_probe = subprocess.run(
-        ["su", "-s", "/bin/bash", "abc", "-c", f'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all timeout 8 wine python {probe_py}'],
+    import socket
+    net_ok = {}
+    for host in ("www.mql5.com", "api.axi.com", "mt5.exness.com"):
+        try:
+            net_ok[host] = socket.gethostbyname(host)
+        except Exception as e:
+            net_ok[host] = str(e)
+    wine_net = subprocess.run(
+        ["su", "-s", "/bin/bash", "abc", "-c", 'WINEPREFIX=/config/.wine WINEDEBUG=-all timeout 8 wine python -c "import socket; print(socket.gethostbyname(\'www.mql5.com\'))"'],
         capture_output=True, text=True, timeout=12,
     )
-    mt5_dir = "/config/.wine/drive_c/Program Files/MetaTrader 5"
-    axi_dir = "/config/.wine/drive_c/Program Files/Axi MetaTrader 5 Terminal"
-    bases = os.listdir(os.path.join(mt5_dir, "bases")) if os.path.isdir(os.path.join(mt5_dir, "bases")) else []
-    axi_bases = os.listdir(os.path.join(axi_dir, "bases")) if os.path.isdir(os.path.join(axi_dir, "bases")) else []
-    srv_size = os.path.getsize(os.path.join(mt5_dir, "config", "servers.dat")) if os.path.isfile(os.path.join(mt5_dir, "config", "servers.dat")) else -1
-    axi_srv_size = os.path.getsize(os.path.join(axi_dir, "config", "servers.dat")) if os.path.isfile(os.path.join(axi_dir, "config", "servers.dat")) else -1
-    return {"windows": win_probe.stdout.strip(), "bases": bases, "axi_bases": axi_bases, "srv_size": srv_size, "axi_srv_size": axi_srv_size, "snap": read_snapshot(max_age_sec=60.0)}
+    # Check if there are any other servers.dat in /config/.wine
+    srv_files = []
+    for p in glob.glob("/config/.wine/drive_c/**/servers.dat", recursive=True):
+        try:
+            srv_files.append({"path": p, "size": os.path.getsize(p)})
+        except OSError:
+            pass
+    return {"linux_dns": net_ok, "wine_dns": wine_net.stdout.strip(), "wine_err": wine_net.stderr[-300:], "srv_files": srv_files}
 
 
 @app.get("/debug-logs")
