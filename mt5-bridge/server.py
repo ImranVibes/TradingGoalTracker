@@ -784,7 +784,7 @@ def _restore_session() -> None:
             return
         print(f"[mt5-bridge] restoring MT5 session for {login} on {server}", flush=True)
         req = ConnectReq(login=login, password=password, server=server, symbol=data.get("symbol"))
-        _connect(req, None)
+        _connect(req, f"Bearer {BRIDGE_TOKEN}" if BRIDGE_TOKEN else None)
         print(f"[mt5-bridge] MT5 session restored for {login}", flush=True)
     except Exception as exc:  # noqa: BLE001 - restoration must never stop the bridge
         print(f"[mt5-bridge] session restore skipped: {exc}", flush=True)
@@ -1101,13 +1101,22 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
     # terminal from THIS install counts as already starting; anything else is replaced.
     running = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout.upper()
     ours = os.path.basename(term_dir).upper()
-    # A live terminal that is not writing snapshots is wedged (symbol sync, EA removed, ...), so
-    # it is replaced. Only a terminal that is actually reporting counts as "already starting".
-    already_running = bool(ours) and ours in running and read_snapshot(max_age_sec=30.0) is not None
+    cur_snap = read_snapshot(max_age_sec=30.0)
+    # Only reuse a running terminal if it is the EXACT folder (\terminal64.exe) AND the same login.
+    # Otherwise "METATRADER 5" would falsely match "METATRADER 5 EXNESS" or keep an old account alive.
+    exact_running = bool(ours) and f"{ours}\\TERMINAL64.EXE" in running
+    same_login = cur_snap is not None and int(cur_snap.get("login") or 0) == int(req.login)
+    already_running = exact_running and same_login
     if not already_running:
         subprocess.run(["pkill", "-TERM", "-u", "abc", "-f", "terminal64.exe"], check=False)
-        time.sleep(3)
+        for _ in range(16):
+            if not subprocess.run(["pgrep", "-u", "abc", "-f", "terminal64.exe"], capture_output=True).stdout.strip():
+                break
+            time.sleep(0.5)
+        subprocess.run(["pkill", "-KILL", "-u", "abc", "-f", "terminal64.exe"], check=False)
+        time.sleep(1)
         win_term = os.path.join(term_dir, "terminal64.exe").replace("/config/.wine/drive_c", "C:").replace("/", "\\")
+        print(f"[mt5-bridge] launching {win_term} for {req.login} @ {req.server}", flush=True)
         subprocess.Popen(
             [
                 "su", "-s", "/bin/bash", "abc", "-c",
