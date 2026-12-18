@@ -467,6 +467,15 @@ def find_terminal_dir(server_name: str) -> str:
     # A broker-named install is strong evidence even before it has launched (no servers.dat yet).
     named = find_broker_terminal(server_name)
     if named:
+        if "axi" in server_name.lower() and os.path.isfile("/app/axi_servers.dat"):
+            srv_dat = os.path.join(named, "config", "servers.dat")
+            if not os.path.isfile(srv_dat):
+                try:
+                    os.makedirs(os.path.dirname(srv_dat), exist_ok=True)
+                    shutil.copyfile("/app/axi_servers.dat", srv_dat)
+                    shutil.chown(srv_dat, user="abc", group="abc")
+                except OSError:
+                    pass
         return named
 
     # If the broker is Axi and we have /app/axi_servers.dat staged, seed it into the generic/first
@@ -802,8 +811,16 @@ def preferred_terminal_dir() -> str:
         wanted = m.group(1).strip() if m else ""
     except OSError:
         wanted = ""
-    # Prefer the brokers we actually use when several installs carry the EA.
-    for needle in ("EXNESS", "FP") if wanted else ("EXNESS", "FP"):
+    # Prefer the terminal matching the requested server first.
+    if wanted:
+        hint = wanted.lower().split("-")[0].replace(".", "").replace(" ", "")
+        for t in with_ea:
+            if hint and hint in t.lower().replace(" ", ""):
+                return t
+        for t in terms:
+            if hint and hint in t.lower().replace(" ", ""):
+                return t
+    for needle in ("EXNESS", "FP"):
         for t in with_ea:
             if needle.lower() in t.lower():
                 return t
@@ -1074,21 +1091,30 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
         elif install_for_broker(req.server):
             term_dir = find_broker_terminal(req.server) or find_terminal_dir(req.server)
 
-    # Prefer the install that actually carries BridgeEA, UNLESS this is an Axi server seeded
-    # onto the generic MetaTrader 5 terminal (Exness-branded terminals cannot log into Axi).
-    axi_seeded = "axi" in req.server.lower().strip() and not _has_matching_installer(req.server) and os.path.isfile("/app/axi_servers.dat")
-    if not axi_seeded:
-        preferred = preferred_terminal_dir()
-        if preferred and os.path.isfile(os.path.join(preferred, "MQL5", "Experts", "BridgeEA.ex5")):
+    # Only prefer another terminal if it ALSO matches this broker (never switch Axi -> Exness!).
+    preferred = preferred_terminal_dir()
+    if preferred and os.path.isfile(os.path.join(preferred, "MQL5", "Experts", "BridgeEA.ex5")):
+        if terminal_matches_broker(preferred, req.server) or preferred == find_broker_terminal(req.server):
             term_dir = preferred
+
+    # Ensure Axi terminal has servers.dat in /portable config/ folder
+    if "axi" in req.server.lower() and os.path.isfile("/app/axi_servers.dat"):
+        srv_dat = os.path.join(term_dir, "config", "servers.dat")
+        if not os.path.isfile(srv_dat):
+            try:
+                os.makedirs(os.path.dirname(srv_dat), exist_ok=True)
+                shutil.copyfile("/app/axi_servers.dat", srv_dat)
+                shutil.chown(srv_dat, user="abc", group="abc")
+            except OSError:
+                pass
 
     # Last resort before refusing: a stale generic install that cannot serve this broker would
     # otherwise be relaunched forever (its folder does not name the broker and it ships no servers).
-    if not axi_seeded and not terminal_matches_broker(term_dir, req.server) and not find_broker_terminal(req.server):
+    if not terminal_matches_broker(term_dir, req.server) and not find_broker_terminal(req.server):
         if install_for_broker(req.server):
             term_dir = find_broker_terminal(req.server) or term_dir
 
-    verified = axi_seeded or terminal_matches_broker(term_dir, req.server) or term_dir == find_broker_terminal(req.server)
+    verified = ("axi" in req.server.lower() and os.path.isfile(os.path.join(term_dir, "config", "servers.dat"))) or terminal_matches_broker(term_dir, req.server) or term_dir == find_broker_terminal(req.server)
     if not verified:
         raise HTTPException(
             status_code=503,
