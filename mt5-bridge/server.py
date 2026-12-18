@@ -460,20 +460,14 @@ def find_terminal_dir(server_name: str) -> str:
     if not terminals:
         raise HTTPException(status_code=503, detail="MT5 terminal64.exe not installed yet")
 
-    # Use Axi's own installed terminal (Axi MetaTrader 5 Terminal) with its native Config/servers.dat.
+    # Use build 6410 MetaTrader 5 for Axi (build 6415 Axi terminal requires WebView2 and stalls BridgeEA OnInit).
     srv_l = server_name.lower()
     if "axi" in srv_l and terminals:
-        named = find_broker_terminal(server_name)
-        if named:
-            # Remove any stale 60KB lowercase config/servers.dat so native Config/servers.dat wins.
-            stale = os.path.join(named, "config", "servers.dat")
-            real_srv = os.path.join(named, "Config", "servers.dat")
-            if os.path.isfile(stale) and os.path.isfile(real_srv) and os.path.getsize(stale) == 60000:
-                try:
-                    os.remove(stale)
-                except OSError:
-                    pass
-            return named
+        generic_terms = [
+            t for t in terminals
+            if "exness" not in t.lower() and "fpmarkets" not in t.lower() and "axi" not in os.path.basename(os.path.dirname(t)).lower()
+        ]
+        return os.path.dirname(generic_terms[0] if generic_terms else terminals[0])
 
     # If the broker is Axi and we have /app/axi_servers.dat staged, seed it into the generic/first
     # terminal so Axi-us50-demo / Axi-Live servers work without a separate Axi installer.
