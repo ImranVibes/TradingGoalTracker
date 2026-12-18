@@ -113,33 +113,41 @@ async function mt5FetchOnce<T = any>(
   timeoutMs = 15000
 ): Promise<T> {
   const baseUrl = getBridgeBaseUrl(cfg);
-  const url = `${baseUrl}${path}`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  let res: Response;
-  try {
-    res = await fetch(url, {
-      method,
-      headers: getBridgeHeaders(cfg),
-      body: body ? JSON.stringify(body) : undefined,
-      cache: "no-store",
-      signal: controller.signal,
-    });
-  } catch (err: any) {
+  const envFallback = (process.env.MT5_BRIDGE_URL?.trim() || "http://mt5-bridge:8000").replace(/\/+$/, "");
+  const urls = baseUrl !== envFallback ? [`${baseUrl}${path}`, `${envFallback}${path}`] : [`${baseUrl}${path}`];
+
+  let res: Response | null = null;
+  let lastNetworkErr: any = null;
+  for (const url of urls) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      res = await fetch(url, {
+        method,
+        headers: getBridgeHeaders(cfg),
+        body: body ? JSON.stringify(body) : undefined,
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      break;
+    } catch (err: any) {
+      lastNetworkErr = err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  if (!res) {
+    const err = lastNetworkErr;
     const cause = err?.cause?.code || err?.cause?.message || err?.message || "unknown error";
     const reason =
       err?.name === "AbortError"
         ? `timed out after ${Math.round(timeoutMs / 1000)}s`
         : cause;
-    // A timeout means the bridge accepted the request but MT5 is still starting (a first launch
-    // recompiles the MQL5 library). That is not the same as an unreachable container.
     const hint =
       err?.name === "AbortError"
         ? "The bridge answered but MT5 did not finish starting in time; the account is still logging in, retry shortly."
         : "Check that the bridge container is running and reachable from this app.";
     throw new Error(`MT5 bridge at ${baseUrl} (${reason}). ${hint}`);
-  } finally {
-    clearTimeout(timer);
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -229,9 +237,25 @@ export async function connectMt5Account(cfg: StoredGoldMt5Config, plainPassword?
  */
 const lastConnectAttemptByAccount = new Map<string, number>();
 let connectInFlight: Promise<any> | null = null;
-// A bridge restart takes ~2-4 minutes to bring MT5 up; retry after that instead of waiting out
-// a long cooldown and leaving the bot offline.
 const CONNECT_COOLDOWN_MS = 3 * 60 * 1000;
+const BOOT_RETRY_COOLDOWN_MS = 30 * 1000;
+
+function isMt5DisconnectError(err: any): boolean {
+  const msg = String(err?.message || "").toLowerCase();
+  const status = Number(err?.status || 0);
+  return (
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    msg.includes("not connected") ||
+    msg.includes("503") ||
+    msg.includes("502") ||
+    msg.includes("504") ||
+    msg.includes("timed out") ||
+    msg.includes("econnrefused") ||
+    msg.includes("fetch failed")
+  );
+}
 
 export async function ensureMt5Connected(cfg: StoredGoldMt5Config): Promise<boolean> {
   try {
@@ -247,7 +271,12 @@ export async function ensureMt5Connected(cfg: StoredGoldMt5Config): Promise<bool
   lastConnectAttemptByAccount.set(acctKey, Date.now());
   connectInFlight = connectMt5Account(cfg)
     .catch((err) => {
-      console.error("[MT5] Background reconnect failed:", err?.message || err);
+      const msg = String(err?.message || "");
+      if (msg.includes("Installing") || msg.includes("503")) {
+        // Allow faster retry while terminal is booting/installing
+        lastConnectAttemptByAccount.set(acctKey, Date.now() - (CONNECT_COOLDOWN_MS - BOOT_RETRY_COOLDOWN_MS));
+      }
+      console.error("[MT5] Background reconnect failed:", msg);
     })
     .finally(() => {
       connectInFlight = null;
@@ -260,8 +289,7 @@ export async function getMt5GoldSnapshot(cfg: StoredGoldMt5Config): Promise<Mt5G
   try {
     return await mt5Fetch<Mt5GoldSnapshot>(cfg, "GET", `/snapshot${qs}`, undefined, 15000, 2);
   } catch (err: any) {
-    // Only nudge a terminal that is not even running; otherwise let it finish its own startup.
-    if (String(err?.message || "").includes("not connected") || String(err?.message || "").includes("503")) {
+    if (isMt5DisconnectError(err)) {
       await ensureMt5Connected(cfg);
     }
     throw err;
@@ -286,8 +314,7 @@ export async function getMt5GoldCandles(
     const res = await mt5Fetch<{ candles: GoldCandle[] }>(cfg, "GET", `/candles${qs}`, undefined, 20000, 2);
     return (res.candles || []).filter((c) => Number.isFinite(c.close) && c.close > 0);
   } catch (err: any) {
-    const msg = String(err?.message || "");
-    if (msg.includes("not connected") || msg.includes("503")) {
+    if (isMt5DisconnectError(err)) {
       await ensureMt5Connected(cfg).catch(() => {});
     }
     throw err;
@@ -303,17 +330,24 @@ export async function getMt5GoldCandlesFresh(
 ): Promise<{ candles: GoldCandle[]; serverTimeMs: number | null }> {
   const qs = `?timeframe=${encodeURIComponent(timeframe)}&count=${count}` +
     (cfg.symbol ? `&symbol=${encodeURIComponent(cfg.symbol)}` : "");
-  const res = await mt5Fetch<{ candles: GoldCandle[]; serverTime?: number }>(
-    cfg,
-    "GET",
-    `/candles${qs}`,
-    undefined,
-    20000,
-    2
-  );
-  const candles = (res.candles || []).filter((c) => Number.isFinite(c.close) && c.close > 0);
-  const serverTimeMs = res.serverTime && Number(res.serverTime) > 0 ? Number(res.serverTime) : null;
-  return { candles, serverTimeMs };
+  try {
+    const res = await mt5Fetch<{ candles: GoldCandle[]; serverTime?: number }>(
+      cfg,
+      "GET",
+      `/candles${qs}`,
+      undefined,
+      20000,
+      2
+    );
+    const candles = (res.candles || []).filter((c) => Number.isFinite(c.close) && c.close > 0);
+    const serverTimeMs = res.serverTime && Number(res.serverTime) > 0 ? Number(res.serverTime) : null;
+    return { candles, serverTimeMs };
+  } catch (err: any) {
+    if (isMt5DisconnectError(err)) {
+      await ensureMt5Connected(cfg).catch(() => {});
+    }
+    throw err;
+  }
 }
 
 export async function getMt5GoldTrades(cfg: StoredGoldMt5Config, days = 14) {
@@ -342,27 +376,34 @@ export async function placeMt5GoldMarketOrder(
     cid?: string;
   }
 ) {
-  return mt5Fetch<{
-    success: boolean;
-    ticket: number;
-    deal: number;
-    lots: number;
-    price: number;
-    symbol: string;
-    sl?: number;
-    tp?: number;
-    margin?: number;
-    marginLevel?: number;
-    confirmed?: boolean;
-  }>(cfg, "POST", "/order", {
-    symbol: cfg.symbol || undefined,
-    side: params.side,
-    lots: params.lots,
-    sl: params.stopLossPrice || undefined,
-    tp: params.takeProfitPrice || undefined,
-    comment: params.comment || "GoldPortal",
-    cid: params.cid || undefined,
-  });
+  try {
+    return await mt5Fetch<{
+      success: boolean;
+      ticket: number;
+      deal: number;
+      lots: number;
+      price: number;
+      symbol: string;
+      sl?: number;
+      tp?: number;
+      margin?: number;
+      marginLevel?: number;
+      confirmed?: boolean;
+    }>(cfg, "POST", "/order", {
+      symbol: cfg.symbol || undefined,
+      side: params.side,
+      lots: params.lots,
+      sl: params.stopLossPrice || undefined,
+      tp: params.takeProfitPrice || undefined,
+      comment: params.comment || "GoldPortal",
+      cid: params.cid || undefined,
+    });
+  } catch (err: any) {
+    if (isMt5DisconnectError(err)) {
+      await ensureMt5Connected(cfg).catch(() => {});
+    }
+    throw err;
+  }
 }
 
 export async function amendMt5GoldSLTP(
@@ -371,22 +412,36 @@ export async function amendMt5GoldSLTP(
   stopLoss?: number,
   takeProfit?: number
 ) {
-  return mt5Fetch(
-    cfg,
-    "POST",
-    "/amend",
-    {
-      ticket,
-      sl: stopLoss !== undefined ? stopLoss : undefined,
-      tp: takeProfit !== undefined ? takeProfit : undefined,
-    },
-    15000,
-    2
-  );
+  try {
+    return await mt5Fetch(
+      cfg,
+      "POST",
+      "/amend",
+      {
+        ticket,
+        sl: stopLoss !== undefined ? stopLoss : undefined,
+        tp: takeProfit !== undefined ? takeProfit : undefined,
+      },
+      15000,
+      2
+    );
+  } catch (err: any) {
+    if (isMt5DisconnectError(err)) {
+      await ensureMt5Connected(cfg).catch(() => {});
+    }
+    throw err;
+  }
 }
 
 export async function closeMt5GoldPosition(cfg: StoredGoldMt5Config, ticket: number, pct = 100) {
-  return mt5Fetch(cfg, "POST", "/close", { ticket, pct }, 15000, 2);
+  try {
+    return await mt5Fetch(cfg, "POST", "/close", { ticket, pct }, 15000, 2);
+  } catch (err: any) {
+    if (isMt5DisconnectError(err)) {
+      await ensureMt5Connected(cfg).catch(() => {});
+    }
+    throw err;
+  }
 }
 
 export { encryptSecret };

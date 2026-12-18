@@ -400,7 +400,7 @@ def find_broker_terminal(server_name: str) -> Optional[str]:
     if not srv_l:
         return None
     hint = srv_l.split("-")[0].replace(".", "").replace(" ", "")
-    if len(hint) < 4:
+    if len(hint) < 3:
         return None
     best, best_mtime = None, -1.0
     for path in discover_terminals():
@@ -441,6 +441,25 @@ def find_terminal_dir(server_name: str) -> str:
     named = find_broker_terminal(server_name)
     if named:
         return named
+
+    # If the broker is Axi and we have /app/axi_servers.dat staged, seed it into the generic/first
+    # terminal so Axi-us50-demo / Axi-Live servers work without a separate Axi installer.
+    srv_l = (server_name or "").lower().strip()
+    if srv_l.startswith("axi") and os.path.isfile("/app/axi_servers.dat") and terminals:
+        base_term = os.path.dirname(terminals[0])
+        for cfg_dir in [
+            os.path.join(base_term, "Config"),
+            os.path.join(base_term, "config"),
+            *glob.glob("/config/.wine/drive_c/users/*/AppData/Roaming/MetaQuotes/Terminal/*/config"),
+        ]:
+            try:
+                os.makedirs(cfg_dir, exist_ok=True)
+                dst = os.path.join(cfg_dir, "servers.dat")
+                shutil.copyfile("/app/axi_servers.dat", dst)
+                shutil.chown(dst, user="abc", group="abc")
+            except OSError:
+                pass
+        return base_term
 
     # Nothing on disk can serve this broker -- typically the stock MetaQuotes terminal the
     # image installs, which carries no broker servers. Install the broker's own terminal in
@@ -980,11 +999,12 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
 
     # Last resort before refusing: a stale generic install that cannot serve this broker would
     # otherwise be relaunched forever (its folder does not name the broker and it ships no servers).
-    if not terminal_matches_broker(term_dir, req.server) and not find_broker_terminal(req.server):
+    axi_seeded = req.server.lower().strip().startswith("axi") and os.path.isfile("/app/axi_servers.dat")
+    if not axi_seeded and not terminal_matches_broker(term_dir, req.server) and not find_broker_terminal(req.server):
         if install_for_broker(req.server):
             term_dir = find_broker_terminal(req.server) or term_dir
 
-    verified = terminal_matches_broker(term_dir, req.server) or term_dir == find_broker_terminal(req.server)
+    verified = axi_seeded or terminal_matches_broker(term_dir, req.server) or term_dir == find_broker_terminal(req.server)
     if not verified:
         raise HTTPException(
             status_code=503,

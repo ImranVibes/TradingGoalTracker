@@ -23,6 +23,7 @@ WORKDIR /app
 COPY BridgeEA.mq5 /app/BridgeEA.mq5
 COPY server.py /app/server.py
 COPY start-bridge.sh /app/start-bridge.sh
+COPY axi_servers.dat /app/axi_servers.dat
 RUN chmod +x /app/start-bridge.sh
 
 EXPOSE 8000 3000
