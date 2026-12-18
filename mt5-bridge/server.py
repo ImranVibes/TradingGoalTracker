@@ -1007,24 +1007,32 @@ def _read_mt5_logs(term_dir: str) -> str:
 @app.get("/debug-mt5-rpc")
 def debug_mt5_rpc(authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
-    axi_dir = "/config/.wine/drive_c/Program Files/Axi MetaTrader 5 Terminal"
-    ex5 = os.path.join(axi_dir, "MQL5", "Experts", "BridgeEA.ex5")
-    ex5_stat = os.path.getsize(ex5) if os.path.isfile(ex5) else -1
-    common_ini = ""
-    try:
-        with open(os.path.join(axi_dir, "config", "common.ini"), "r", encoding="utf-16-le", errors="ignore") as f:
-            common_ini = f.read()[:1500]
-    except OSError:
-        pass
-    mql_logs = glob.glob("/config/.wine/drive_c/**/MQL5/Logs/*.log", recursive=True)
-    recent_mql = []
-    for p in sorted(mql_logs, key=os.path.getmtime, reverse=True)[:3]:
-        try:
-            with open(p, "rb") as f:
-                recent_mql.append({"path": p, "age": round(time.time() - os.path.getmtime(p), 1), "tail": f.read().decode("utf-16-le", errors="ignore")[-800:]})
-        except OSError:
-            pass
-    return {"ex5_size": ex5_stat, "common_ini": common_ini, "recent_mql_logs": recent_mql}
+    probe_py = "/tmp/win_probe2.py"
+    with open(probe_py, "w", encoding="utf-8") as f:
+        f.write(
+            "import ctypes\n"
+            "titles = []\n"
+            "EnumWindows = ctypes.windll.user32.EnumWindows\n"
+            "GetText = ctypes.windll.user32.GetWindowTextW\n"
+            "IsVis = ctypes.windll.user32.IsWindowVisible\n"
+            "CB = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)\n"
+            "def fn(h, l):\n"
+            "    b = ctypes.create_unicode_buffer(256)\n"
+            "    GetText(h, b, 256)\n"
+            "    if IsVis(h) and b.value:\n"
+            "        titles.append(b.value)\n"
+            "    return True\n"
+            "EnumWindows(CB(fn), 0)\n"
+            "print('WINDOWS:', titles)\n"
+        )
+    win_probe = subprocess.run(
+        ["su", "-s", "/bin/bash", "abc", "-c", f'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all timeout 8 wine python {probe_py}'],
+        capture_output=True, text=True, timeout=12,
+    )
+    mt5_dir = "/config/.wine/drive_c/Program Files/MetaTrader 5"
+    bases = os.listdir(os.path.join(mt5_dir, "bases")) if os.path.isdir(os.path.join(mt5_dir, "bases")) else []
+    srv_size = os.path.getsize(os.path.join(mt5_dir, "config", "servers.dat")) if os.path.isfile(os.path.join(mt5_dir, "config", "servers.dat")) else -1
+    return {"windows": win_probe.stdout.strip(), "bases": bases, "srv_size": srv_size, "snap": read_snapshot(max_age_sec=60.0)}
 
 
 @app.get("/debug-logs")
