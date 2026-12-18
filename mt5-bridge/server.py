@@ -1004,43 +1004,14 @@ def _read_mt5_logs(term_dir: str) -> str:
 @app.get("/debug-mt5-rpc")
 def debug_mt5_rpc(authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
-    probe_py = "/tmp/win_children.py"
-    with open(probe_py, "w", encoding="utf-8") as f:
-        f.write(
-            "import ctypes\n"
-            "u32 = ctypes.windll.user32\n"
-            "CB = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)\n"
-            "out = []\n"
-            "def on_child(h, l):\n"
-            "    c = ctypes.create_unicode_buffer(128)\n"
-            "    u32.GetClassNameW(h, c, 128)\n"
-            "    b = ctypes.create_unicode_buffer(256)\n"
-            "    u32.GetWindowTextW(h, b, 256)\n"
-            "    if 'status' in c.value.lower() or 'edit' in c.value.lower() or 'static' in c.value.lower():\n"
-            "        if b.value:\n"
-            "            out.append((c.value, b.value))\n"
-            "    if 'statusbar' in c.value.lower():\n"
-            "        for part in range(8):\n"
-            "            buf = ctypes.create_unicode_buffer(256)\n"
-            "            u32.SendMessageW(h, 0x040D, part, buf)\n"
-            "            if buf.value: out.append(('SB'+str(part), buf.value))\n"
-            "    return True\n"
-            "def on_top(h, l):\n"
-            "    b = ctypes.create_unicode_buffer(256)\n"
-            "    u32.GetWindowTextW(h, b, 256)\n"
-            "    if u32.IsWindowVisible(h) and b.value:\n"
-            "        out.append(('TOP', b.value))\n"
-            "        u32.EnumChildWindows(h, CB(on_child), 0)\n"
-            "    return True\n"
-            "u32.EnumWindows(CB(on_top), 0)\n"
-            "for item in out[:60]:\n"
-            "    print(item)\n"
-        )
-    r = subprocess.run(
-        ["su", "-s", "/bin/bash", "abc", "-c", f'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all timeout 8 wine python {probe_py}'],
-        capture_output=True, text=True, timeout=12,
-    )
-    return {"rc": r.returncode, "stdout": r.stdout, "stderr": r.stderr[-500:]}
+    out = {}
+    for p in sorted(glob.glob("/config/.wine/drive_c/users/*/AppData/Roaming/MetaQuotes/Terminal/*/logs/*.log"), key=os.path.getmtime, reverse=True)[:4]:
+        try:
+            with open(p, "rb") as f:
+                out[p] = {"age": round(time.time() - os.path.getmtime(p), 1), "tail": f.read().decode("utf-16-le", errors="ignore")[-2000:]}
+        except OSError:
+            pass
+    return out
 
 
 @app.get("/debug-logs")
