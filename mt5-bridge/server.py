@@ -460,22 +460,27 @@ def find_terminal_dir(server_name: str) -> str:
     if not terminals:
         raise HTTPException(status_code=503, detail="MT5 terminal64.exe not installed yet")
 
-    # Axi runs cleanly on the generic MetaTrader 5 (build 6410) terminal with axi_servers.dat;
-    # Axi's own build 6415 installer hangs EA OnInit under Wine.
+    # Axi runs cleanly on the generic MetaTrader 5 (build 6410) terminal with Axi's servers.dat;
+    # Axi's own build 6415 installer hangs EA OnInit under Wine, but its Config/servers.dat (61KB)
+    # holds the live Axi-us50-demo server list.
     srv_l = server_name.lower()
-    if "axi" in srv_l and os.path.isfile("/app/axi_servers.dat") and terminals:
+    if "axi" in srv_l and terminals:
         generic_terms = [
             t for t in terminals
             if "exness" not in t.lower() and "fpmarkets" not in t.lower() and "axi" not in os.path.basename(os.path.dirname(t)).lower()
         ]
         base_term = os.path.dirname(generic_terms[0] if generic_terms else terminals[0])
-        srv_dat = os.path.join(base_term, "config", "servers.dat")
-        try:
-            os.makedirs(os.path.dirname(srv_dat), exist_ok=True)
-            shutil.copyfile("/app/axi_servers.dat", srv_dat)
-            shutil.chown(srv_dat, user="abc", group="abc")
-        except OSError:
-            pass
+        axi_real_srv = "/config/.wine/drive_c/Program Files/Axi MetaTrader 5 Terminal/Config/servers.dat"
+        src_srv = axi_real_srv if os.path.isfile(axi_real_srv) else "/app/axi_servers.dat"
+        if os.path.isfile(src_srv):
+            for cfg_name in ("Config", "config"):
+                srv_dat = os.path.join(base_term, cfg_name, "servers.dat")
+                try:
+                    os.makedirs(os.path.dirname(srv_dat), exist_ok=True)
+                    shutil.copyfile(src_srv, srv_dat)
+                    shutil.chown(srv_dat, user="abc", group="abc")
+                except OSError:
+                    pass
         return base_term
 
     # If the broker is Axi and we have /app/axi_servers.dat staged, seed it into the generic/first
