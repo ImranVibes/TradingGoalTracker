@@ -460,28 +460,20 @@ def find_terminal_dir(server_name: str) -> str:
     if not terminals:
         raise HTTPException(status_code=503, detail="MT5 terminal64.exe not installed yet")
 
-    # Axi runs cleanly on the generic MetaTrader 5 (build 6410) terminal with Axi's servers.dat;
-    # Axi's own build 6415 installer hangs EA OnInit under Wine, but its Config/servers.dat (61KB)
-    # holds the live Axi-us50-demo server list.
+    # Use Axi's own installed terminal (Axi MetaTrader 5 Terminal) with its native Config/servers.dat.
     srv_l = server_name.lower()
     if "axi" in srv_l and terminals:
-        generic_terms = [
-            t for t in terminals
-            if "exness" not in t.lower() and "fpmarkets" not in t.lower() and "axi" not in os.path.basename(os.path.dirname(t)).lower()
-        ]
-        base_term = os.path.dirname(generic_terms[0] if generic_terms else terminals[0])
-        axi_real_srv = "/config/.wine/drive_c/Program Files/Axi MetaTrader 5 Terminal/Config/servers.dat"
-        src_srv = axi_real_srv if os.path.isfile(axi_real_srv) else "/app/axi_servers.dat"
-        if os.path.isfile(src_srv):
-            for cfg_name in ("Config", "config"):
-                srv_dat = os.path.join(base_term, cfg_name, "servers.dat")
+        named = find_broker_terminal(server_name)
+        if named:
+            # Remove any stale 60KB lowercase config/servers.dat so native Config/servers.dat wins.
+            stale = os.path.join(named, "config", "servers.dat")
+            real_srv = os.path.join(named, "Config", "servers.dat")
+            if os.path.isfile(stale) and os.path.isfile(real_srv) and os.path.getsize(stale) == 60000:
                 try:
-                    os.makedirs(os.path.dirname(srv_dat), exist_ok=True)
-                    shutil.copyfile(src_srv, srv_dat)
-                    shutil.chown(srv_dat, user="abc", group="abc")
+                    os.remove(stale)
                 except OSError:
                     pass
-        return base_term
+            return named
 
     # If the broker is Axi and we have /app/axi_servers.dat staged, seed it into the generic/first
     # terminal so Axi-us50-demo / Axi-Live servers work without a separate Axi installer.
@@ -1146,7 +1138,7 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
         if install_for_broker(req.server):
             term_dir = find_broker_terminal(req.server) or term_dir
 
-    verified = (is_axi and os.path.isfile(os.path.join(term_dir, "config", "servers.dat"))) or terminal_matches_broker(term_dir, req.server) or term_dir == find_broker_terminal(req.server)
+    verified = (is_axi and (os.path.isfile(os.path.join(term_dir, "Config", "servers.dat")) or term_dir == find_broker_terminal(req.server))) or terminal_matches_broker(term_dir, req.server) or term_dir == find_broker_terminal(req.server)
     if not verified:
         raise HTTPException(
             status_code=503,
