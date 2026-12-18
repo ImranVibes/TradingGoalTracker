@@ -1185,7 +1185,7 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
     running = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout.upper()
     ours = os.path.basename(term_dir).upper()
     cur_snap = read_snapshot(max_age_sec=30.0)
-    exact_running = bool(ours) and f"{ours}\\TERMINAL64.EXE" in running
+    exact_running = bool(ours) and f"{ours}\\TERMINAL64.EXE" in running and "MT5_AUTOLOGIN.INI" in running
     same_login = (
         (cur_snap is not None and int(cur_snap.get("login") or 0) == int(req.login))
         or (
@@ -1343,7 +1343,7 @@ def _start_terminal_with_saved_login() -> None:
         return
     server = normalize_server_name(str(creds.get("server") or ""))
     try:
-        term_dir = find_broker_terminal(server) or find_terminal_dir(server)
+        term_dir = find_terminal_dir(server)
     except Exception:
         term_dir = ""
     if not term_dir or not os.path.isfile(os.path.join(term_dir, "terminal64.exe")):
