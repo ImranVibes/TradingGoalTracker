@@ -116,8 +116,9 @@ export async function getGoldMt5Config(userId?: string): Promise<StoredGoldMt5Co
       await setSettingValue(key, JSON.stringify(upgraded));
       return upgraded;
     }
-    if (parsed.server && /^server(?=axi)/i.test(parsed.server)) {
+    if (parsed.server && (/^server(?=axi)/i.test(parsed.server) || parsed.server === "Axi-us50-demo")) {
       parsed.server = parsed.server.replace(/^server(?=axi)/i, "");
+      if (parsed.server.toLowerCase() === "axi-us50-demo") parsed.server = "Axi-US50-Demo";
       await setSettingValue(key, JSON.stringify(parsed));
     }
     return parsed;

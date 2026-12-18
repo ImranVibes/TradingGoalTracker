@@ -416,9 +416,11 @@ def find_broker_terminal(server_name: str) -> Optional[str]:
 
 
 def normalize_server_name(server_name: str) -> str:
-    """Fix common copy-paste prefixes like 'ServerAxi-us50-demo' -> 'Axi-us50-demo'."""
-    srv = (server_name or "").strip()
-    return re.sub(r"^server(?=axi)", "", srv, flags=re.IGNORECASE)
+    """Fix common copy-paste prefixes and canonical Axi server casing."""
+    srv = re.sub(r"^server(?=axi)", "", (server_name or "").strip(), flags=re.IGNORECASE)
+    if srv.lower() == "axi-us50-demo":
+        return "Axi-US50-Demo"
+    return srv
 
 
 def _has_matching_installer(server_name: str) -> bool:

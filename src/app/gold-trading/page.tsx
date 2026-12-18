@@ -4747,7 +4747,7 @@ export default function GoldTradingPortalPage() {
                   ...(mt5Server
                     ? [{ label: mt5Label || mt5Server, server: mt5Server }]
                     : []),
-                  { label: "Axi Demo", server: "Axi-us50-demo" },
+                  { label: "Axi Demo", server: "Axi-US50-Demo" },
                   { label: "Axi Live", server: "Axi-Live" },
                   { label: "Exness Demo", server: "Exness-MT5Trial7" },
                   { label: "Exness Live", server: "Exness-MT5Real8" },
