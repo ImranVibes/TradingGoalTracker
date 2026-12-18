@@ -860,7 +860,7 @@ def _launch_terminal_with_config(term_dir: str) -> None:
         [
             "su", "-s", "/bin/bash", "abc", "-c",
             f'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" '
-            f'wine "{win_term}" "/config:C:\\\\mt5_autologin.ini"',
+            f'wine "{win_term}" /portable "/config:C:\\\\mt5_autologin.ini"',
         ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -1112,7 +1112,7 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
             [
                 "su", "-s", "/bin/bash", "abc", "-c",
                 f'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" '
-                f'wine "{win_term}" "/config:C:\\\\mt5_autologin.ini"'
+                f'wine "{win_term}" /portable "/config:C:\\\\mt5_autologin.ini"'
             ],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -1272,7 +1272,7 @@ def _start_terminal_with_saved_login() -> None:
     # The chart symbol must be one this account actually streams. EURUSD was only a safe
     # placeholder, and its sync stalled (symbol synchronization timeout), so MT5 removed the EA
     # before OnInit ran. Gold is what the account trades, so the terminal keeps it synchronised.
-    chart_symbol = str(creds.get("symbol") or "XAUUSDm")
+    chart_symbol = str(creds.get("symbol") or ("XAUUSD" if "axi" in server.lower() else "XAUUSDm"))
     try:
         with open(ini_path, "w", encoding="utf-8") as f:
             f.write(
@@ -1294,7 +1294,7 @@ def _start_terminal_with_saved_login() -> None:
         [
             "su", "-s", "/bin/bash", "abc", "-c",
             f'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" '
-            f'wine "{win_term}" "/config:C:\\\\mt5_autologin.ini"',
+            f'wine "{win_term}" /portable "/config:C:\\\\mt5_autologin.ini"',
         ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
