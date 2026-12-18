@@ -1004,6 +1004,32 @@ def _read_mt5_logs(term_dir: str) -> str:
     return " || ".join(parts)
 
 
+@app.get("/debug-mt5-rpc")
+def debug_mt5_rpc(authorization: Optional[str] = Header(default=None)):
+    check_auth(authorization)
+    try:
+        r = subprocess.run(
+            [
+                "su", "-s", "/bin/bash", "abc", "-c",
+                'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" '
+                'timeout 20 wine python -c "'
+                'import MetaTrader5 as mt5; '
+                'ok = mt5.initialize(path=r\\"C:\\Program Files\\Axi MetaTrader 5 Terminal\\terminal64.exe\\", login=10082346, password=\\"Hacked123@#\\", server=\\"Axi-us50-demo\\", portable=True); '
+                'print(\\"INIT:\\", ok, \\"ERR:\\", mt5.last_error()); '
+                'print(\\"TERM:\\", mt5.terminal_info()); '
+                'print(\\"ACC:\\", mt5.account_info()); '
+                'mt5.shutdown()'
+                '"'
+            ],
+            capture_output=True,
+            text=True,
+            timeout=25,
+        )
+        return {"rc": r.returncode, "stdout": r.stdout, "stderr": r.stderr[-1500:]}
+    except Exception as exc:
+        return {"error": str(exc)}
+
+
 @app.get("/debug-logs")
 def debug_logs(authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
