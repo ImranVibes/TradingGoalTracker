@@ -1004,14 +1004,16 @@ def _read_mt5_logs(term_dir: str) -> str:
 @app.get("/debug-mt5-rpc")
 def debug_mt5_rpc(authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
-    out = {}
-    for p in sorted(glob.glob("/config/.wine/drive_c/users/*/AppData/Roaming/MetaQuotes/Terminal/*/logs/*.log"), key=os.path.getmtime, reverse=True)[:4]:
-        try:
-            with open(p, "rb") as f:
-                out[p] = {"age": round(time.time() - os.path.getmtime(p), 1), "tail": f.read().decode("utf-16-le", errors="ignore")[-2000:]}
-        except OSError:
-            pass
-    return out
+    py = (
+        "import urllib.request, ssl; "
+        "r = urllib.request.urlopen('https://www.mql5.com', timeout=8); "
+        "print('HTTPS:', r.status)"
+    )
+    r = subprocess.run(
+        ["su", "-s", "/bin/bash", "abc", "-c", f'WINEPREFIX=/config/.wine WINEDEBUG=-all timeout 12 wine python -c "{py}"'],
+        capture_output=True, text=True, timeout=15,
+    )
+    return {"rc": r.returncode, "stdout": r.stdout.strip(), "stderr": r.stderr[-500:]}
 
 
 @app.get("/debug-logs")
