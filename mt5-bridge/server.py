@@ -1004,16 +1004,11 @@ def _read_mt5_logs(term_dir: str) -> str:
 @app.get("/debug-mt5-rpc")
 def debug_mt5_rpc(authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
-    py = (
-        "import urllib.request, ssl; "
-        "r = urllib.request.urlopen('https://www.mql5.com', timeout=8); "
-        "print('HTTPS:', r.status)"
-    )
-    r = subprocess.run(
-        ["su", "-s", "/bin/bash", "abc", "-c", f'WINEPREFIX=/config/.wine WINEDEBUG=-all timeout 12 wine python -c "{py}"'],
-        capture_output=True, text=True, timeout=15,
-    )
-    return {"rc": r.returncode, "stdout": r.stdout.strip(), "stderr": r.stderr[-500:]}
+    appdata = glob.glob("/config/.wine/drive_c/users/abc/AppData/Roaming/MetaQuotes/Terminal/*")
+    tools = {t: shutil.which(t) for t in ("xdotool", "wmctrl", "xwininfo", "import", "scrot", "xwd")}
+    # Check if Axi-us50-demo or Axi appears anywhere in any Config/servers.dat or bases/
+    bases_all = glob.glob("/config/.wine/drive_c/**/bases/*", recursive=True)
+    return {"appdata": appdata, "tools": tools, "bases_all": bases_all[:30]}
 
 
 @app.get("/debug-logs")
