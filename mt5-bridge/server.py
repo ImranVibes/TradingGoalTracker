@@ -971,6 +971,32 @@ def _ensure_terminal_installed() -> None:
         print(f"[mt5-bridge] bootstrap install skipped: {exc}", flush=True)
 
 
+def _read_mt5_logs(term_dir: str) -> str:
+    parts = []
+    for label, d in [("terminal", os.path.join(term_dir, "logs")), ("mql5", os.path.join(term_dir, "MQL5", "Logs"))]:
+        files = sorted(glob.glob(os.path.join(d, "*.log")), key=os.path.getmtime)
+        if not files:
+            parts.append(f"{label}:none")
+            continue
+        try:
+            with open(files[-1], "rb") as f:
+                text = f.read().decode("utf-16-le", errors="ignore")[-800:]
+            parts.append(f"{label}:{text}")
+        except OSError as exc:
+            parts.append(f"{label}:err({exc})")
+    return " || ".join(parts)
+
+
+@app.get("/debug-logs")
+def debug_logs(authorization: Optional[str] = Header(default=None)):
+    check_auth(authorization)
+    out = {}
+    for path in discover_terminals():
+        tdir = os.path.dirname(path)
+        out[os.path.basename(tdir)] = _read_mt5_logs(tdir)
+    return {"terminals": out, "snap": read_snapshot(max_age_sec=86400.0)}
+
+
 def _connect(req: ConnectReq, authorization: Optional[str]):
     check_auth(authorization)
     req.server = normalize_server_name(req.server)
@@ -1172,17 +1198,7 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
     # the EA; killing it mid-flight logs "initializing of BridgeEA failed ... (execution canceled)"
     # and throws away the whole warm-up, so a retry could never converge. The terminal keeps
     # warming up and the next /connect returns immediately from the snapshot fast path.
-    log_dir = os.path.join(term_dir, "logs")
-    mql_log_dir = os.path.join(term_dir, "MQL5", "Logs")
-    log_tail = subprocess.getoutput(
-        "python3 -c \"import glob,os,sys; "
-        "out=[]; "
-        "for d in sys.argv[1:]: "
-        "  files=sorted(glob.glob(os.path.join(d,'*.log')), key=os.path.getmtime); "
-        "  out.append(os.path.basename(d)+':'+(open(files[-1],'rb').read().decode('utf-16-le', errors='ignore')[-800:] if files else 'none')); "
-        "print(' || '.join(out))\" "
-        + shlex.quote(log_dir) + " " + shlex.quote(mql_log_dir) + " 2>&1"
-    )
+    log_tail = _read_mt5_logs(term_dir)
     raise HTTPException(
         status_code=503,
         detail=(
