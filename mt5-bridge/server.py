@@ -1189,7 +1189,7 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
         (cur_snap is not None and int(cur_snap.get("login") or 0) == int(req.login))
         or (
             int(saved_ini.get("login") or 0) == int(req.login)
-            and normalize_server_name(str(saved_ini.get("server") or "")).lower() == req.server.lower()
+            and normalize_server_name(str(saved_ini.get("server") or "")) == req.server
         )
     )
     already_running = exact_running and same_login
