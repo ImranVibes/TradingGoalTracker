@@ -1014,23 +1014,21 @@ def debug_mt5_rpc(authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
     subprocess.run(["pkill", "-KILL", "-u", "abc", "-f", "terminal64.exe"], check=False)
     time.sleep(1.5)
-    probe_py = "/tmp/mt5_init_test.py"
+    probe_py = "/tmp/mt5_init_axi.py"
     with open(probe_py, "w", encoding="utf-8") as f:
         f.write(
             "import MetaTrader5 as mt5\n"
-            "for p in [r'C:\\Program Files\\MetaTrader 5\\terminal64.exe', r'C:\\Program Files\\Axi MetaTrader 5 Terminal\\terminal64.exe']:\n"
-            "    ok = mt5.initialize(path=p, login=10082346, password=r'Hacked123@#', server='Axi-us50-demo', portable=True, timeout=25000)\n"
-            "    print('PATH:', p, 'OK:', ok, 'ERR:', mt5.last_error())\n"
-            "    if ok:\n"
-            "        print('TERM:', mt5.terminal_info())\n"
-            "        print('ACC:', mt5.account_info())\n"
-            "        mt5.shutdown()\n"
-            "        break\n"
-            "    mt5.shutdown()\n"
+            "p = r'C:\\Program Files\\Axi MetaTrader 5 Terminal\\terminal64.exe'\n"
+            "ok = mt5.initialize(path=p, login=10082346, password=r'Hacked123@#', server='Axi-us50-demo', portable=True, timeout=20000)\n"
+            "print('OK:', ok, 'ERR:', mt5.last_error())\n"
+            "if ok:\n"
+            "    print('TERM:', mt5.terminal_info())\n"
+            "    print('ACC:', mt5.account_info())\n"
+            "mt5.shutdown()\n"
         )
     r = subprocess.run(
-        ["su", "-s", "/bin/bash", "abc", "-c", f'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" timeout 55 wine python {probe_py}'],
-        capture_output=True, text=True, timeout=60,
+        ["su", "-s", "/bin/bash", "abc", "-c", f'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" timeout 25 wine python {probe_py}'],
+        capture_output=True, text=True, timeout=30,
     )
     return {"rc": r.returncode, "stdout": r.stdout, "stderr": r.stderr[-800:]}
 
