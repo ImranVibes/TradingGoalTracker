@@ -1176,10 +1176,15 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
     running = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout.upper()
     ours = os.path.basename(term_dir).upper()
     cur_snap = read_snapshot(max_age_sec=30.0)
-    # Only reuse a running terminal if it is the EXACT folder (\terminal64.exe) AND the same login.
-    # Otherwise "METATRADER 5" would falsely match "METATRADER 5 EXNESS" or keep an old account alive.
+    saved_ini = _load_creds_from_ini() or {}
     exact_running = bool(ours) and f"{ours}\\TERMINAL64.EXE" in running
-    same_login = cur_snap is not None and int(cur_snap.get("login") or 0) == int(req.login)
+    same_login = (
+        (cur_snap is not None and int(cur_snap.get("login") or 0) == int(req.login))
+        or (
+            int(saved_ini.get("login") or 0) == int(req.login)
+            and normalize_server_name(str(saved_ini.get("server") or "")).lower() == req.server.lower()
+        )
+    )
     already_running = exact_running and same_login
     if not already_running:
         subprocess.run(["pkill", "-TERM", "-u", "abc", "-f", "terminal64.exe"], check=False)
