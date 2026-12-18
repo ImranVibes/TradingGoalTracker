@@ -1173,10 +1173,15 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
     # and throws away the whole warm-up, so a retry could never converge. The terminal keeps
     # warming up and the next /connect returns immediately from the snapshot fast path.
     log_dir = os.path.join(term_dir, "logs")
+    mql_log_dir = os.path.join(term_dir, "MQL5", "Logs")
     log_tail = subprocess.getoutput(
-        "python3 -c \"import glob,os,shlex,sys; d=sys.argv[1]; files=sorted(glob.glob(os.path.join(d,'*.log')), key=os.path.getmtime); "
-        "print(open(files[-1],'rb').read().decode('utf-16-le', errors='ignore')[-1500:] if files else 'no MT5 logs yet')\" "
-        + shlex.quote(log_dir) + " 2>&1"
+        "python3 -c \"import glob,os,sys; "
+        "out=[]; "
+        "for d in sys.argv[1:]: "
+        "  files=sorted(glob.glob(os.path.join(d,'*.log')), key=os.path.getmtime); "
+        "  out.append(os.path.basename(d)+':'+(open(files[-1],'rb').read().decode('utf-16-le', errors='ignore')[-800:] if files else 'none')); "
+        "print(' || '.join(out))\" "
+        + shlex.quote(log_dir) + " " + shlex.quote(mql_log_dir) + " 2>&1"
     )
     raise HTTPException(
         status_code=503,

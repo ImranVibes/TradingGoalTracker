@@ -574,6 +574,7 @@ int OnInit()
       FileClose(boot);
    }
    bool folderOk = FolderCreate("bridge", FILE_COMMON);
+   FolderCreate("bridge", 0);
    int folderErr = GetLastError();
    Print("BridgeEA init: FolderCreate=", folderOk, " err=", folderErr,
          " common=", TerminalInfoString(TERMINAL_COMMONDATA_PATH));
