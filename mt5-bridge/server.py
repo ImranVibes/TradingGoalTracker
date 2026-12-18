@@ -1176,7 +1176,7 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
         threading.Thread(target=prewarm_mql5_library, args=(term_dir,), daemon=True).start()
 
     saved_ini = _load_creds_from_ini() or {}
-    chart_symbol = (req.symbol or "").strip() or ("XAUUSD" if "axi" in req.server.lower() else "EURUSD")
+    chart_symbol = "EURUSD"
     ini_path = "/config/.wine/drive_c/mt5_autologin.ini"
     with open(ini_path, "w", encoding="utf-8") as f:
         f.write(
@@ -1398,7 +1398,7 @@ def _start_terminal_with_saved_login() -> None:
     # The chart symbol must be one this account actually streams. EURUSD was only a safe
     # placeholder, and its sync stalled (symbol synchronization timeout), so MT5 removed the EA
     # before OnInit ran. Gold is what the account trades, so the terminal keeps it synchronised.
-    chart_symbol = str(creds.get("symbol") or ("XAUUSD" if "axi" in server.lower() else "XAUUSDm"))
+    chart_symbol = "EURUSD"
     try:
         with open(ini_path, "w", encoding="utf-8") as f:
             f.write(
