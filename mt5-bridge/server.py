@@ -446,7 +446,9 @@ def find_terminal_dir(server_name: str) -> str:
     # terminal so Axi-us50-demo / Axi-Live servers work without a separate Axi installer.
     srv_l = (server_name or "").lower().strip()
     if srv_l.startswith("axi") and os.path.isfile("/app/axi_servers.dat") and terminals:
-        base_term = os.path.dirname(terminals[0])
+        # Prefer the generic MetaTrader 5 terminal (never an Exness/FP-branded one)
+        generic_terms = [t for t in terminals if "exness" not in t.lower() and "fpmarkets" not in t.lower()]
+        base_term = os.path.dirname(generic_terms[0] if generic_terms else terminals[0])
         for cfg_dir in [
             os.path.join(base_term, "Config"),
             os.path.join(base_term, "config"),
@@ -990,16 +992,16 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
         elif install_for_broker(req.server):
             term_dir = find_broker_terminal(req.server) or find_terminal_dir(req.server)
 
-    # Prefer the install that actually carries BridgeEA: the stock MetaQuotes terminal that a base
-    # image keeps in "Program Files/MetaTrader 5" has no EA and never prints for our config, and
-    # its first launch recompiles 131 MQL5 files, which is what kills the expert.
-    preferred = preferred_terminal_dir()
-    if preferred and os.path.isfile(os.path.join(preferred, "MQL5", "Experts", "BridgeEA.ex5")):
-        term_dir = preferred
+    # Prefer the install that actually carries BridgeEA, UNLESS this is an Axi server seeded
+    # onto the generic MetaTrader 5 terminal (Exness-branded terminals cannot log into Axi).
+    axi_seeded = req.server.lower().strip().startswith("axi") and os.path.isfile("/app/axi_servers.dat")
+    if not axi_seeded:
+        preferred = preferred_terminal_dir()
+        if preferred and os.path.isfile(os.path.join(preferred, "MQL5", "Experts", "BridgeEA.ex5")):
+            term_dir = preferred
 
     # Last resort before refusing: a stale generic install that cannot serve this broker would
     # otherwise be relaunched forever (its folder does not name the broker and it ships no servers).
-    axi_seeded = req.server.lower().strip().startswith("axi") and os.path.isfile("/app/axi_servers.dat")
     if not axi_seeded and not terminal_matches_broker(term_dir, req.server) and not find_broker_terminal(req.server):
         if install_for_broker(req.server):
             term_dir = find_broker_terminal(req.server) or term_dir
