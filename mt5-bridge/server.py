@@ -1089,10 +1089,40 @@ def debug_screenshot(authorization: Optional[str] = Header(default=None)):
 @app.get("/debug-mt5-rpc")
 def debug_mt5_rpc(authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
-    r = subprocess.run(["ss", "-tpn"], capture_output=True, text=True, timeout=5)
-    if r.returncode != 0:
-        r = subprocess.run(["cat", "/proc/net/tcp"], capture_output=True, text=True, timeout=5)
-    return {"net": r.stdout, "err": r.stderr}
+    probe_py = "/tmp/read_login_dlg.py"
+    with open(probe_py, "w", encoding="utf-8") as f:
+        f.write(
+            "import ctypes\n"
+            "u32 = ctypes.windll.user32\n"
+            "CB = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)\n"
+            "items = []\n"
+            "def on_c(h, l):\n"
+            "    c = ctypes.create_unicode_buffer(128)\n"
+            "    u32.GetClassNameW(h, c, 128)\n"
+            "    b = ctypes.create_unicode_buffer(256)\n"
+            "    u32.GetWindowTextW(h, b, 256)\n"
+            "    items.append((c.value, b.value))\n"
+            "    if 'combobox' in c.value.lower():\n"
+            "        cnt = u32.SendMessageW(h, 0x0146, 0, 0)\n"
+            "        for i in range(min(cnt, 40)):\n"
+            "            buf = ctypes.create_unicode_buffer(256)\n"
+            "            u32.SendMessageW(h, 0x0148, i, buf)\n"
+            "            items.append(('CB_ITEM', buf.value))\n"
+            "    return True\n"
+            "def on_w(h, l):\n"
+            "    b = ctypes.create_unicode_buffer(256)\n"
+            "    u32.GetWindowTextW(h, b, 256)\n"
+            "    if u32.IsWindowVisible(h) and b.value == 'Login':\n"
+            "        u32.EnumChildWindows(h, CB(on_c), 0)\n"
+            "    return True\n"
+            "u32.EnumWindows(CB(on_w), 0)\n"
+            "for x in items: print(x)\n"
+        )
+    r = subprocess.run(
+        ["su", "-s", "/bin/bash", "abc", "-c", f'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all timeout 8 wine python {probe_py}'],
+        capture_output=True, text=True, timeout=12,
+    )
+    return {"rc": r.returncode, "stdout": r.stdout, "stderr": r.stderr[-400:]}
 
 
 @app.get("/debug-logs")
