@@ -98,7 +98,29 @@ export async function getGoldMt5Config(userId?: string): Promise<StoredGoldMt5Co
     return seeded;
   }
   try {
-    return JSON.parse(raw) as StoredGoldMt5Config;
+    const parsed = JSON.parse(raw) as StoredGoldMt5Config;
+    const envLogin = (process.env.MT5_ACC_LOGIN || "").trim();
+    const envPassword = (process.env.MT5_ACC_PASSWORD || "").trim();
+    const envServer = (process.env.MT5_ACC_SERVER || "").trim();
+    if (parsed.login === "434615884" && envLogin && envLogin !== "434615884" && envPassword && envServer) {
+      const upgraded: StoredGoldMt5Config = {
+        enabled: true,
+        isDemo: !/real|live/i.test(envServer),
+        label: (process.env.MT5_ACC_LABEL || `${envServer} • ${envLogin}`).slice(0, 40),
+        login: envLogin,
+        encryptedPassword: encryptSecret(envPassword),
+        server: envServer,
+        symbol: (process.env.MT5_ACC_SYMBOL || "").trim() || undefined,
+        maxMarginUsagePct: parsed.maxMarginUsagePct ?? Number(process.env.MT5_ACC_MAX_MARGIN_PCT || 35),
+      };
+      await setSettingValue(key, JSON.stringify(upgraded));
+      return upgraded;
+    }
+    if (parsed.server && /^server(?=axi)/i.test(parsed.server)) {
+      parsed.server = parsed.server.replace(/^server(?=axi)/i, "");
+      await setSettingValue(key, JSON.stringify(parsed));
+    }
+    return parsed;
   } catch {
     return null;
   }
