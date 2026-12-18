@@ -1001,6 +1001,59 @@ def _read_mt5_logs(term_dir: str) -> str:
     return " || ".join(parts)
 
 
+@app.post("/debug-ui-action")
+def debug_ui_action(body: dict, authorization: Optional[str] = Header(default=None)):
+    check_auth(authorization)
+    actions = body.get("actions") or []
+    py_lines = [
+        "import ctypes, time",
+        "u32 = ctypes.windll.user32",
+        "def click(x, y, right=False):",
+        "    u32.SetCursorPos(int(x), int(y))",
+        "    time.sleep(0.1)",
+        "    d, u = (0x0008, 0x0010) if right else (0x0002, 0x0004)",
+        "    u32.mouse_event(d, 0, 0, 0, 0)",
+        "    time.sleep(0.05)",
+        "    u32.mouse_event(u, 0, 0, 0, 0)",
+        "    time.sleep(0.2)",
+        "def key(vk):",
+        "    u32.keybd_event(int(vk), 0, 0, 0)",
+        "    time.sleep(0.05)",
+        "    u32.keybd_event(int(vk), 0, 2, 0)",
+        "    time.sleep(0.1)",
+        "def type_str(s):",
+        "    for ch in s:",
+        "        vk = u32.VkKeyScanW(ord(ch))",
+        "        code = vk & 0xFF",
+        "        shift = (vk >> 8) & 1",
+        "        if shift: u32.keybd_event(0x10, 0, 0, 0)",
+        "        u32.keybd_event(code, 0, 0, 0)",
+        "        u32.keybd_event(code, 0, 2, 0)",
+        "        if shift: u32.keybd_event(0x10, 0, 2, 0)",
+        "        time.sleep(0.02)",
+    ]
+    for a in actions:
+        t = a.get("type")
+        if t == "click":
+            py_lines.append(f"click({int(a['x'])}, {int(a['y'])}, False)")
+        elif t == "rclick":
+            py_lines.append(f"click({int(a['x'])}, {int(a['y'])}, True)")
+        elif t == "key":
+            py_lines.append(f"key({int(a['vk'])})")
+        elif t == "type":
+            py_lines.append(f"type_str({repr(str(a['text']))})")
+        elif t == "sleep":
+            py_lines.append(f"time.sleep({float(a.get('sec', 1))})")
+    script_path = "/tmp/ui_act.py"
+    with open(script_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(py_lines) + "\n")
+    r = subprocess.run(
+        ["su", "-s", "/bin/bash", "abc", "-c", f'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all timeout 25 wine python {script_path}'],
+        capture_output=True, text=True, timeout=30,
+    )
+    return {"rc": r.returncode, "stderr": r.stderr[-400:]}
+
+
 @app.get("/debug-screenshot")
 def debug_screenshot(authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
