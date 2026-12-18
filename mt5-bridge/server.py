@@ -1089,25 +1089,22 @@ def debug_screenshot(authorization: Optional[str] = Header(default=None)):
 @app.get("/debug-mt5-rpc")
 def debug_mt5_rpc(authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
-    probe_py = "/tmp/read_login_dlg.py"
+    probe_py = "/tmp/do_login_dlg.py"
     with open(probe_py, "w", encoding="utf-8") as f:
         f.write(
-            "import ctypes\n"
+            "import ctypes, time\n"
             "u32 = ctypes.windll.user32\n"
             "CB = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)\n"
-            "items = []\n"
+            "edits, combos, ok_btn = [], [], [None]\n"
             "def on_c(h, l):\n"
             "    c = ctypes.create_unicode_buffer(128)\n"
             "    u32.GetClassNameW(h, c, 128)\n"
             "    b = ctypes.create_unicode_buffer(256)\n"
             "    u32.GetWindowTextW(h, b, 256)\n"
-            "    items.append((c.value, b.value))\n"
-            "    if 'combobox' in c.value.lower():\n"
-            "        cnt = u32.SendMessageW(h, 0x0146, 0, 0)\n"
-            "        for i in range(min(cnt, 40)):\n"
-            "            buf = ctypes.create_unicode_buffer(256)\n"
-            "            u32.SendMessageW(h, 0x0148, i, buf)\n"
-            "            items.append(('CB_ITEM', buf.value))\n"
+            "    cl = c.value.lower()\n"
+            "    if cl == 'edit': edits.append(h)\n"
+            "    elif 'combobox' in cl: combos.append(h)\n"
+            "    elif cl == 'button' and b.value == 'OK': ok_btn[0] = h\n"
             "    return True\n"
             "def on_w(h, l):\n"
             "    b = ctypes.create_unicode_buffer(256)\n"
@@ -1116,13 +1113,23 @@ def debug_mt5_rpc(authorization: Optional[str] = Header(default=None)):
             "        u32.EnumChildWindows(h, CB(on_c), 0)\n"
             "    return True\n"
             "u32.EnumWindows(CB(on_w), 0)\n"
-            "for x in items: print(x)\n"
+            "print('FOUND:', len(edits), len(combos), ok_btn[0])\n"
+            "if len(combos) >= 2:\n"
+            "    u32.SendMessageW(combos[0], 0x000C, 0, '10082346')\n"
+            "    idx = u32.SendMessageW(combos[1], 0x014C, -1, 'Axi-US50-Demo')\n"
+            "    print('SRV_IDX:', idx)\n"
+            "    if idx >= 0: u32.SendMessageW(combos[1], 0x014E, idx, 0)\n"
+            "if len(edits) >= 2:\n"
+            "    u32.SendMessageW(edits[1], 0x000C, 0, 'Hacked123@#')\n"
+            "if ok_btn[0]:\n"
+            "    u32.SendMessageW(ok_btn[0], 0x00F5, 0, 0)\n"
         )
     r = subprocess.run(
         ["su", "-s", "/bin/bash", "abc", "-c", f'WINEPREFIX=/config/.wine DISPLAY=:1 WINEDEBUG=-all timeout 8 wine python {probe_py}'],
         capture_output=True, text=True, timeout=12,
     )
-    return {"rc": r.returncode, "stdout": r.stdout, "stderr": r.stderr[-400:]}
+    time.sleep(8)
+    return {"rc": r.returncode, "stdout": r.stdout, "snap": read_snapshot(max_age_sec=30.0), "log": _read_mt5_logs("/config/.wine/drive_c/Program Files/MetaTrader 5")}
 
 
 @app.get("/debug-logs")
