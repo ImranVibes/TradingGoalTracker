@@ -78,6 +78,7 @@ export interface GoldTelegramSignalConfig {
   milestoneAlertsEnabled: boolean;
   autoWrapCardEnabled: boolean;
   tradingStyle: "INTRADAY" | "SCALPING" | "BOTH";
+  tgSettingsVersion?: number;
 }
 
 export const DEFAULT_GOLD_TG_SIGNAL_CONFIG: GoldTelegramSignalConfig = {
@@ -102,13 +103,13 @@ export const DEFAULT_GOLD_TG_SIGNAL_CONFIG: GoldTelegramSignalConfig = {
   signalExpiryMinutes: 60,
   invalidationDistanceUsd: 8.0,
   pipSize: 0.1,
-  trailingEnabled: true,
+  trailingEnabled: false,
   trailingStartPips: 25,
   trailingDistancePips: 15,
-  trailingNotifyEnabled: true,
-  breakevenEnabled: true,
+  trailingNotifyEnabled: false,
+  breakevenEnabled: false,
   breakevenTriggerPips: 15,
-  profitLockEnabled: true,
+  profitLockEnabled: false,
   profitLockTriggerPips: 35,
   profitLockOffsetPips: 12,
   dailyReportEnabled: true,
@@ -122,11 +123,12 @@ export const DEFAULT_GOLD_TG_SIGNAL_CONFIG: GoldTelegramSignalConfig = {
   showBalanceInReports: true,
   sendChartOnEntry: true,
   sendChartOnClose: true,
-  partialTpAccountingEnabled: false,
+  partialTpAccountingEnabled: true,
   autoPinActiveSignal: false,
   milestoneAlertsEnabled: false,
   autoWrapCardEnabled: false,
   tradingStyle: "INTRADAY",
+  tgSettingsVersion: 2,
 };
 
 export type TelegramSignalStatus =
@@ -255,6 +257,16 @@ export async function getGoldTelegramSignalConfig(): Promise<GoldTelegramSignalC
   merged.entryZoneDistance = Math.max(0.1, Number(merged.entryZoneDistance) || 0.5);
   merged.pipSize = Math.max(0.001, Number(merged.pipSize) || 0.1);
   merged.tpTargetsCount = merged.tpTargetsCount === 1 || merged.tpTargetsCount === 2 ? merged.tpTargetsCount : 3;
+  // One-time v2 migration: turn off trailing/BE (proven net-negative on gold) & enable weighted TP1/TP2/TP3 accounting
+  if (saved && (saved.tgSettingsVersion ?? 1) < 2) {
+    merged.trailingEnabled = false;
+    merged.trailingNotifyEnabled = false;
+    merged.breakevenEnabled = false;
+    merged.profitLockEnabled = false;
+    merged.partialTpAccountingEnabled = true;
+    merged.tgSettingsVersion = 2;
+    await setSettingValue(GOLD_TG_SIGNAL_CONFIG_KEY, merged);
+  }
   return merged;
 }
 
@@ -936,7 +948,21 @@ export async function processTelegramSignalTick(params: {
             ? "Breakeven Stop Hit"
             : "Stop Loss Hit";
       const reasonShort = sig.netPips > 1 ? "PROFIT LOCK" : Math.abs(sig.netPips) <= 1 ? "BREAKEVEN" : "SL HIT";
-      const caption = `${emoji} ${label}: ${sig.side} closed @ ${sig.currentSl.toFixed(2)} (${sign}${sig.netPips.toFixed(1)} pips)${formatCloseBalanceLine(sig, cfg, state)}\n\n${formatTodaySummaryBlock(state.completedSignals, now)}`;
+      const tpSecuredParts: string[] = [];
+      const entryPx = sig.filledPrice ?? sig.entryMid;
+      if (sig.tp1Hit) {
+        const tp1P = priceDeltaToPips(Math.abs(sig.tp1 - entryPx), cfg.pipSize);
+        tpSecuredParts.push(`TP1 +${tp1P.toFixed(1)}p`);
+      }
+      if (sig.tp2Hit && sig.tp2 !== null) {
+        const tp2P = priceDeltaToPips(Math.abs(sig.tp2 - entryPx), cfg.pipSize);
+        tpSecuredParts.push(`TP2 +${tp2P.toFixed(1)}p`);
+      }
+      const partialNote =
+        tpSecuredParts.length > 0
+          ? `\n🎯 Secured before close: ${tpSecuredParts.join(" · ")} (counted in weighted net)`
+          : "";
+      const caption = `${emoji} ${label}: ${sig.side} closed @ ${sig.currentSl.toFixed(2)}\n📊 Weighted Net: ${sign}${sig.netPips.toFixed(1)} pips${partialNote}${formatCloseBalanceLine(sig, cfg, state)}\n\n${formatTodaySummaryBlock(state.completedSignals, now)}`;
       await handleClosedSignalExtras({
         cfg,
         state,

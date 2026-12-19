@@ -74,11 +74,11 @@ export const DEFAULT_GOLD_TG_SIGNAL_CONFIG: GoldTelegramSignalConfig = {
   signalExpiryMinutes: 60,
   invalidationDistanceUsd: 8.0,
   pipSize: 0.1,
-  trailingEnabled: true,
+  trailingEnabled: false,
   trailingStartPips: 60,
   trailingDistancePips: 25,
-  trailingNotifyEnabled: true,
-  breakevenEnabled: true,
+  trailingNotifyEnabled: false,
+  breakevenEnabled: false,
   breakevenTriggerPips: 40,
   profitLockEnabled: false,
   profitLockTriggerPips: 50,
@@ -94,7 +94,7 @@ export const DEFAULT_GOLD_TG_SIGNAL_CONFIG: GoldTelegramSignalConfig = {
   showBalanceInReports: true,
   sendChartOnEntry: true,
   sendChartOnClose: true,
-  partialTpAccountingEnabled: false,
+  partialTpAccountingEnabled: true,
   autoPinActiveSignal: false,
   milestoneAlertsEnabled: false,
   autoWrapCardEnabled: false,
@@ -175,6 +175,9 @@ export interface SignalPnlReportStats {
   rawWins: number;
   rawLosses: number;
   rawPendingCount: number;
+  tp1Hits: number;
+  tp2Hits: number;
+  tp3Hits: number;
 }
 
 export function normalizeChannelId(raw?: string | null): string {
@@ -292,41 +295,53 @@ export function formatTelegramSignalMessage(sig: {
   tp2Hit?: boolean;
   tp3Hit?: boolean;
   netPips?: number;
+  pipSize?: number;
 }): string {
-  const baseHeader = sig.side === "BUY" ? "🟢 BUY SIGNAL" : "🔴 SELL SIGNAL";
+  const pipSize = Math.max(0.001, sig.pipSize || 0.1);
+  const entryMid = (sig.entryLow + sig.entryHigh) * 0.5;
+  const tpDistPips = (tp: number) => priceDeltaToPips(Math.abs(tp - entryMid), pipSize);
+  const slDistPips = priceDeltaToPips(Math.abs(entryMid - sig.initialSl), pipSize);
+
+  const baseHeader = sig.side === "BUY" ? "🟢 BUY SIGNAL • XAU/USD" : "🔴 SELL SIGNAL • XAU/USD";
   let statusBadge = "";
-  if (sig.status === "TP3_HIT") statusBadge = " • 🏆 FULL TARGET";
-  else if (sig.status === "TP2_HIT") statusBadge = " • 🎯 TP2 HIT";
-  else if (sig.status === "TP1_HIT") statusBadge = " • 🎯 TP1 HIT";
+  if (sig.status === "TP3_HIT") statusBadge = "\n🏆 FULL TARGET HIT (TP1 + TP2 + TP3)";
+  else if (sig.status === "TP2_HIT") statusBadge = "\n🎯 TP2 HIT (TP1 + TP2 secured)";
+  else if (sig.status === "TP1_HIT") statusBadge = "\n🎯 TP1 HIT (partial profit banked)";
   else if (sig.status === "SL_HIT") {
     const pips = sig.netPips ?? 0;
     const sign = pips >= 0 ? "+" : "";
-    statusBadge = ` • ${pips > 1 ? "🔒 LOCKED" : "🛑 CLOSED"} (${sign}${pips.toFixed(1)} Pips)`;
-  } else if (sig.status === "EXPIRED") statusBadge = " • ⏰ EXPIRED";
-  else if (sig.status === "CANCELLED") statusBadge = " • 🚫 CANCELLED";
+    const hitNote = sig.tp2Hit ? " [incl. TP1+TP2]" : sig.tp1Hit ? " [incl. TP1]" : "";
+    statusBadge = `\n${pips > 1 ? "🔒 CLOSED IN PROFIT" : Math.abs(pips) <= 1 ? "⚖️ BREAKEVEN" : "🛑 STOP LOSS"} (${sign}${pips.toFixed(1)} Pips${hitNote})`;
+  } else if (sig.status === "EXPIRED") statusBadge = "\n⏰ EXPIRED (Zone not reached)";
+  else if (sig.status === "CANCELLED") statusBadge = "\n🚫 CANCELLED";
 
   const slVal = sig.currentSl !== undefined ? sig.currentSl : sig.initialSl;
   const slChanged = Math.abs(slVal - sig.initialSl) >= 0.01;
   const slLine = slChanged
-    ? `🛑 Stop Loss: ${slVal.toFixed(2)} (was ${sig.initialSl.toFixed(2)})`
-    : `🛑 Stop Loss: ${slVal.toFixed(2)}`;
+    ? `🛑 SL: ${slVal.toFixed(2)} (was ${sig.initialSl.toFixed(2)})`
+    : `🛑 SL: ${slVal.toFixed(2)} (-${slDistPips.toFixed(0)}p)`;
 
-  const tpLines: string[] = [`• TP1: ${sig.tp1.toFixed(2)}${sig.tp1Hit ? " ✅" : ""}`];
+  const tpLines: string[] = [
+    `  TP1: ${sig.tp1.toFixed(2)} (+${tpDistPips(sig.tp1).toFixed(0)}p)${sig.tp1Hit ? " ✅" : ""}`,
+  ];
   if (sig.tpTargetsCount >= 2 && sig.tp2 !== null && sig.tp2 !== undefined) {
-    tpLines.push(`• TP2: ${sig.tp2.toFixed(2)}${sig.tp2Hit ? " ✅" : ""}`);
+    tpLines.push(
+      `  TP2: ${sig.tp2.toFixed(2)} (+${tpDistPips(sig.tp2).toFixed(0)}p)${sig.tp2Hit ? " ✅" : ""}`
+    );
   }
   if (sig.tpTargetsCount >= 3 && sig.tp3 !== null && sig.tp3 !== undefined) {
-    tpLines.push(`• TP3: ${sig.tp3.toFixed(2)}${sig.tp3Hit ? " ✅" : ""}`);
+    tpLines.push(
+      `  TP3: ${sig.tp3.toFixed(2)} (+${tpDistPips(sig.tp3).toFixed(0)}p)${sig.tp3Hit ? " ✅" : ""}`
+    );
   }
 
   return [
     `${baseHeader}${statusBadge}`,
-    "",
-    `📍 Entry Zone: ${sig.entryLow.toFixed(2)} – ${sig.entryHigh.toFixed(2)}`,
-    "",
+    "━━━━━━━━━━━━━━",
+    `📍 Entry: ${sig.entryLow.toFixed(2)} – ${sig.entryHigh.toFixed(2)}`,
     slLine,
     "",
-    "🎯 Take Profit:",
+    "🎯 Targets (weighted 40/30/30):",
     ...tpLines,
     "",
     `⚖️ Risk/Reward: 1:${Number(sig.rrRatio.toFixed(1))}`,
@@ -357,8 +372,14 @@ export function computeSignalPnlStats(
   let rawWinningPips = 0;
   let rawLosingPips = 0;
   let rawPendingCount = 0;
+  let tp1Hits = 0;
+  let tp2Hits = 0;
+  let tp3Hits = 0;
 
   for (const s of filtered) {
+    if (s.tp1Hit) tp1Hits += 1;
+    if (s.tp2Hit) tp2Hits += 1;
+    if (s.tp3Hit) tp3Hits += 1;
     if (s.outcome === "WIN" && s.netPips > 0) {
       wins += 1;
       winningPips += s.netPips;
@@ -409,6 +430,9 @@ export function computeSignalPnlStats(
     rawWins,
     rawLosses,
     rawPendingCount,
+    tp1Hits,
+    tp2Hits,
+    tp3Hits,
   };
 }
 
@@ -500,22 +524,22 @@ export function formatTelegramPerformanceReport(
 
   const lines = [
     `📊 ${title}`,
+    "━━━━━━━━━━━━━━",
+    `🟢 Winning Pips: ${winStr} Pips`,
+    `🔴 Losing Pips: ${lossStr} Pips`,
+    `💰 Net Result: ${netStr} Pips`,
     "",
-    `🟢 Winning Pips: ${winStr}`,
-    `🔴 Losing Pips: ${lossStr}`,
-    "",
-    `💰 Net Profit: ${netStr} Pips`,
-    "",
-    `✅ Wins: ${stats.wins}`,
-    `❌ Losses: ${stats.losses}`,
-    `⚖️ Breakeven: ${stats.breakevens}`,
-    "",
-    `🎯 Win Rate: ${stats.winRate.toFixed(2)}%`,
-    "",
-    `🔄 Trailing SL vs. Raw (No-Trail):`,
-    `• With Trailing SL: ${netStr} Pips (${winStr} / ${lossStr})`,
-    `• Raw (No Trailing): ${rawNetStr} Pips (${rawWinStr} / ${rawLossStr})${stats.rawPendingCount > 0 ? ` [${stats.rawPendingCount} pending]` : ""}`,
+    `✅ Wins: ${stats.wins}  |  ❌ Losses: ${stats.losses}  |  ⚖️ BE: ${stats.breakevens}`,
+    `🎯 TP Hits: TP1 ${stats.tp1Hits} · TP2 ${stats.tp2Hits} · TP3 ${stats.tp3Hits}`,
+    `📈 Win Rate: ${stats.winRate.toFixed(1)}%`,
   ];
+
+  if (Math.abs(stats.rawNetPips - stats.netPips) >= 1) {
+    lines.push(
+      "",
+      `ℹ️ Raw (No-Trail): ${rawNetStr} Pips (${rawWinStr} / ${rawLossStr})${stats.rawPendingCount > 0 ? ` [${stats.rawPendingCount} pending]` : ""}`
+    );
+  }
 
   if (balanceInfo?.showBalance && balanceInfo.initialBalanceUsd > 0) {
     const netUsd = balanceInfo.currentBalanceUsd - balanceInfo.initialBalanceUsd;
@@ -543,10 +567,11 @@ export function formatTodaySummaryBlock(
   const stats = computeSignalPnlStats(completedSignals, "Today", dayStart, now);
   const netSign = stats.netPips >= 0 ? "+" : "";
   return [
-    "📊 Today's Summary:",
+    "📊 Today's Summary",
+    "━━━━━━━━━━━━━━",
     `• Trades: ${stats.totalSignals} (✅ ${stats.wins}W / ❌ ${stats.losses}L${stats.breakevens > 0 ? ` / ⚖️ ${stats.breakevens}BE` : ""})`,
-    `• Profit: +${stats.winningPips.toFixed(1)} Pips`,
-    `• Loss: -${stats.losingPips.toFixed(1)} Pips`,
+    `• TPs Hit: TP1 ${stats.tp1Hits} · TP2 ${stats.tp2Hits} · TP3 ${stats.tp3Hits}`,
+    `• Profit: +${stats.winningPips.toFixed(1)}p  |  Loss: -${stats.losingPips.toFixed(1)}p`,
     `• Net: ${netSign}${stats.netPips.toFixed(1)} Pips`,
   ].join("\n");
 }
