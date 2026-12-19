@@ -157,7 +157,8 @@ export default function BacktesterPage() {
   const [toast, setToast] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Layout
-  const [rightTab, setRightTab] = useState<"script" | "inputs" | "data">("script");
+  const [rightTab, setRightTab] = useState<"script" | "inputs" | "data">("inputs");
+  const [showVisualInputs, setShowVisualInputs] = useState(false);
   const [bottomTab, setBottomTab] = useState<"summary" | "equity" | "trades" | "combos" | "heatmap">("summary");
   const [bottomOpen, setBottomOpen] = useState(true);
   const [focusTime, setFocusTime] = useState<number | null>(null);
@@ -211,23 +212,40 @@ export default function BacktesterPage() {
     });
   }, [inputDefs]);
 
-  const comboCount = useMemo(() => {
+  const isVisualInput = (d: BtInputDef): boolean => {
+    if (d.group && /visual/i.test(d.group)) return true;
+    return /^(show|plot|enableMomentum)|color$/i.test(d.key) || /\bshow\b|\bcolor\b/i.test(d.label);
+  };
+
+  const getOptionCount = useCallback((d: BtInputDef): number => {
+    const sp = sweeps[d.key];
+    if (!sp?.enabled) return 1;
+    if (sp.values && sp.values.length > 0) return sp.values.length;
+    if (d.type === "bool") return 2;
+    if (d.type === "string" && d.options?.length) return d.options.length;
+    if (d.type === "int" || d.type === "float") {
+      const mn = Number(sp.min ?? d.min ?? d.defaultValue);
+      const mx = Number(sp.max ?? d.max ?? d.defaultValue);
+      const st = Math.max(d.type === "int" ? 1 : 0.01, Number(sp.step ?? d.step ?? 1));
+      return Math.max(1, Math.min(400, Math.floor((mx - mn) / st + 1e-9) + 1));
+    }
+    return 1;
+  }, [sweeps]);
+
+  const comboBreakdown = useMemo(() => {
+    const parts: Array<{ label: string; count: number }> = [];
     let total = 1;
     for (const d of inputDefs) {
-      const sp = sweeps[d.key];
-      if (!sp?.enabled) continue;
-      if (d.type === "bool") total *= 2;
-      else if (d.type === "string" && d.options?.length) total *= d.options.length;
-      else if (d.type === "int" || d.type === "float") {
-        const mn = Number(sp.min ?? d.min ?? d.defaultValue);
-        const mx = Number(sp.max ?? d.max ?? d.defaultValue);
-        const st = Math.max(d.type === "int" ? 1 : 0.01, Number(sp.step ?? d.step ?? 1));
-        const cnt = Math.max(1, Math.min(400, Math.floor((mx - mn) / st + 1e-9) + 1));
+      const cnt = getOptionCount(d);
+      if (cnt > 1) {
+        parts.push({ label: d.label.split(" ")[0], count: cnt });
         total *= cnt;
       }
     }
-    return total;
-  }, [inputDefs, sweeps]);
+    return { total, parts };
+  }, [inputDefs, getOptionCount]);
+
+  const comboCount = comboBreakdown.total;
 
   const getFromTime = useCallback((): number | undefined => {
     const end = dataStatus?.toTime || Math.floor(Date.now() / 1000);
@@ -1011,8 +1029,8 @@ export default function BacktesterPage() {
         <aside className="w-80 xl:w-96 shrink-0 border-l border-slate-800/90 bg-[#0b101b] flex flex-col min-h-0">
           <div className="h-10 grid grid-cols-3 border-b border-slate-800/90 shrink-0">
             {([
+              { id: "inputs", label: "Settings", icon: Sliders },
               { id: "script", label: "Script", icon: Code2 },
-              { id: "inputs", label: "Optimizer", icon: Sliders },
               { id: "data", label: "Data", icon: Database },
             ] as const).map((t) => {
               const Icon = t.icon;
@@ -1146,61 +1164,176 @@ export default function BacktesterPage() {
 
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-bold text-slate-400 uppercase">Script Inputs ({inputDefs.length})</span>
+                    <span className="text-[10px] font-bold text-slate-400 uppercase">Indicator Settings</span>
                     <span className="text-[10px] font-mono text-sky-300">{comboCount.toLocaleString()} combos</span>
                   </div>
-                  {inputDefs.map((d) => {
-                    const sp = sweeps[d.key];
+                  {(() => {
+                    const signalInputs = inputDefs.filter((d) => !isVisualInput(d));
+                    const visualInputs = inputDefs.filter((d) => isVisualInput(d));
+                    const shown = showVisualInputs ? [...signalInputs, ...visualInputs] : signalInputs;
                     return (
-                      <div key={d.key} className="rounded-lg bg-slate-900/60 border border-slate-800 p-2 space-y-1.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-medium text-slate-200 truncate">{d.label}</span>
-                          <label className="flex items-center gap-1 text-[10px] text-sky-400 cursor-pointer shrink-0">
-                            <input
-                              type="checkbox"
-                              checked={Boolean(sp?.enabled)}
-                              onChange={(e) => setSweeps((prev) => ({
-                                ...prev,
-                                [d.key]: {
-                                  enabled: e.target.checked,
-                                  min: d.min ?? Number(d.defaultValue),
-                                  max: d.max ?? Number(d.defaultValue),
-                                  step: d.step ?? 1,
-                                },
-                              }))}
-                            />
-                            Sweep
-                          </label>
-                        </div>
-                        {!sp?.enabled ? (
-                          d.type === "bool" ? (
-                            <input type="checkbox" checked={Boolean(inputs[d.key])} onChange={(e) => setInputs((p) => ({ ...p, [d.key]: e.target.checked }))} />
-                          ) : d.type === "string" && d.options ? (
-                            <select value={String(inputs[d.key] ?? d.defaultValue)} onChange={(e) => setInputs((p) => ({ ...p, [d.key]: e.target.value }))} className="w-full bg-[#070b13] border border-slate-800 rounded px-2 py-1">
-                              {d.options.map((o) => <option key={o} value={o}>{o}</option>)}
-                            </select>
-                          ) : (
-                            <input
-                              type="number"
-                              step={d.step ?? 0.1}
-                              value={Number(inputs[d.key] ?? d.defaultValue)}
-                              onChange={(e) => setInputs((p) => ({ ...p, [d.key]: d.type === "int" ? Math.round(Number(e.target.value)) : Number(e.target.value) }))}
-                              className="w-full bg-[#070b13] border border-slate-800 rounded px-2 py-1 font-mono"
-                            />
-                          )
-                        ) : (d.type === "int" || d.type === "float") ? (
-                          <div className="grid grid-cols-3 gap-1">
-                            <input type="number" placeholder="Min" value={sp.min ?? ""} onChange={(e) => setSweeps((p) => ({ ...p, [d.key]: { ...p[d.key], min: Number(e.target.value) } }))} className="bg-[#070b13] border border-slate-700 rounded px-1.5 py-0.5 font-mono text-[10px]" />
-                            <input type="number" placeholder="Max" value={sp.max ?? ""} onChange={(e) => setSweeps((p) => ({ ...p, [d.key]: { ...p[d.key], max: Number(e.target.value) } }))} className="bg-[#070b13] border border-slate-700 rounded px-1.5 py-0.5 font-mono text-[10px]" />
-                            <input type="number" step="0.01" placeholder="Step" value={sp.step ?? ""} onChange={(e) => setSweeps((p) => ({ ...p, [d.key]: { ...p[d.key], step: Number(e.target.value) } }))} className="bg-[#070b13] border border-slate-700 rounded px-1.5 py-0.5 font-mono text-[10px]" />
-                          </div>
-                        ) : (
-                          <div className="text-[10px] text-slate-400">Sweeping all options</div>
+                      <>
+                        {shown.map((d) => {
+                          const sp = sweeps[d.key];
+                          const cnt = getOptionCount(d);
+                          const selectedVals = sp?.values && sp.values.length > 0
+                            ? sp.values
+                            : d.type === "bool"
+                              ? [true, false]
+                              : d.options || [];
+                          const toggleVal = (val: string | boolean) => {
+                            const exists = selectedVals.includes(val);
+                            const next = exists
+                              ? selectedVals.filter((x) => x !== val)
+                              : [...selectedVals, val];
+                            if (next.length === 0) return;
+                            setSweeps((prev) => ({
+                              ...prev,
+                              [d.key]: { enabled: next.length > 1, values: next },
+                            }));
+                            if (next.length === 1) {
+                              setInputs((p) => ({ ...p, [d.key]: next[0] }));
+                            }
+                          };
+
+                          return (
+                            <div key={d.key} className={`rounded-lg border p-2.5 space-y-2 transition ${sp?.enabled ? "bg-sky-950/25 border-sky-500/40" : "bg-slate-900/60 border-slate-800"}`}>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-semibold text-slate-100 truncate">
+                                  {d.label}
+                                  {cnt > 1 && <span className="ml-1.5 text-[10px] font-mono text-sky-300">({cnt})</span>}
+                                </span>
+                                <label className="flex items-center gap-1 text-[10px] text-sky-300 cursor-pointer shrink-0 select-none">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(sp?.enabled)}
+                                    onChange={(e) => {
+                                      const on = e.target.checked;
+                                      setSweeps((prev) => ({
+                                        ...prev,
+                                        [d.key]: d.type === "bool"
+                                          ? { enabled: on, values: on ? [true, false] : [Boolean(inputs[d.key])] }
+                                          : d.type === "string" && d.options
+                                            ? { enabled: on, values: on ? [...d.options] : [String(inputs[d.key] ?? d.defaultValue)] }
+                                            : {
+                                                enabled: on,
+                                                min: d.min ?? Number(d.defaultValue),
+                                                max: d.max ?? Number(d.defaultValue),
+                                                step: d.step ?? 1,
+                                              },
+                                      }));
+                                    }}
+                                  />
+                                  Test multiple
+                                </label>
+                              </div>
+
+                              {!sp?.enabled ? (
+                                d.type === "bool" ? (
+                                  <div className="flex gap-1.5">
+                                    {([true, false] as const).map((v) => (
+                                      <button
+                                        key={String(v)}
+                                        type="button"
+                                        onClick={() => setInputs((p) => ({ ...p, [d.key]: v }))}
+                                        className={`flex-1 py-1 rounded text-[10px] font-semibold border transition ${
+                                          Boolean(inputs[d.key]) === v
+                                            ? "bg-sky-500/20 border-sky-500/50 text-sky-200"
+                                            : "bg-[#070b13] border-slate-800 text-slate-400 hover:text-white"
+                                        }`}
+                                      >
+                                        {v ? "ON" : "OFF"}
+                                      </button>
+                                    ))}
+                                  </div>
+                                ) : d.type === "string" && d.options ? (
+                                  <select
+                                    value={String(inputs[d.key] ?? d.defaultValue)}
+                                    onChange={(e) => setInputs((p) => ({ ...p, [d.key]: e.target.value }))}
+                                    className="w-full bg-[#070b13] border border-slate-800 rounded px-2 py-1 text-slate-100"
+                                  >
+                                    {d.options.map((o) => <option key={o} value={o}>{o}</option>)}
+                                  </select>
+                                ) : (
+                                  <input
+                                    type="number"
+                                    step={d.step ?? 0.1}
+                                    value={Number(inputs[d.key] ?? d.defaultValue)}
+                                    onChange={(e) => setInputs((p) => ({ ...p, [d.key]: d.type === "int" ? Math.round(Number(e.target.value)) : Number(e.target.value) }))}
+                                    className="w-full bg-[#070b13] border border-slate-800 rounded px-2 py-1 font-mono text-white"
+                                  />
+                                )
+                              ) : (d.type === "int" || d.type === "float") ? (
+                                <div className="grid grid-cols-3 gap-1.5">
+                                  <label className="text-[9px] text-slate-400">From
+                                    <input type="number" value={sp.min ?? ""} onChange={(e) => setSweeps((p) => ({ ...p, [d.key]: { ...p[d.key], min: Number(e.target.value) } }))} className="w-full mt-0.5 bg-[#070b13] border border-slate-700 rounded px-1.5 py-1 font-mono text-[10px] text-white" />
+                                  </label>
+                                  <label className="text-[9px] text-slate-400">To
+                                    <input type="number" value={sp.max ?? ""} onChange={(e) => setSweeps((p) => ({ ...p, [d.key]: { ...p[d.key], max: Number(e.target.value) } }))} className="w-full mt-0.5 bg-[#070b13] border border-slate-700 rounded px-1.5 py-1 font-mono text-[10px] text-white" />
+                                  </label>
+                                  <label className="text-[9px] text-slate-400">Step
+                                    <input type="number" step="0.01" value={sp.step ?? ""} onChange={(e) => setSweeps((p) => ({ ...p, [d.key]: { ...p[d.key], step: Number(e.target.value) } }))} className="w-full mt-0.5 bg-[#070b13] border border-slate-700 rounded px-1.5 py-1 font-mono text-[10px] text-white" />
+                                  </label>
+                                </div>
+                              ) : d.type === "bool" ? (
+                                <div className="flex gap-1.5">
+                                  {([true, false] as const).map((v) => {
+                                    const active = selectedVals.includes(v);
+                                    return (
+                                      <button
+                                        key={String(v)}
+                                        type="button"
+                                        onClick={() => toggleVal(v)}
+                                        className={`flex-1 py-1 rounded text-[10px] font-semibold border transition ${
+                                          active ? "bg-emerald-500/20 border-emerald-500/50 text-emerald-200" : "bg-[#070b13] border-slate-800 text-slate-500"
+                                        }`}
+                                      >
+                                        {active ? "✓ " : ""}{v ? "ON" : "OFF"}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              ) : (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {(d.options || []).map((o) => {
+                                    const active = selectedVals.includes(o);
+                                    return (
+                                      <button
+                                        key={o}
+                                        type="button"
+                                        onClick={() => toggleVal(o)}
+                                        className={`px-2 py-1 rounded text-[10px] font-semibold border transition ${
+                                          active ? "bg-emerald-500/20 border-emerald-500/50 text-emerald-200" : "bg-[#070b13] border-slate-800 text-slate-500"
+                                        }`}
+                                      >
+                                        {active ? "✓ " : ""}{o}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                        {visualInputs.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setShowVisualInputs((v) => !v)}
+                            className="w-full py-1 text-[10px] text-slate-500 hover:text-slate-300 border border-dashed border-slate-800 rounded-lg"
+                          >
+                            {showVisualInputs ? "Hide" : "Show"} visual-only settings ({visualInputs.length})
+                          </button>
                         )}
-                      </div>
+                      </>
                     );
-                  })}
+                  })()}
                 </div>
+
+                {comboBreakdown.parts.length > 0 && (
+                  <div className="rounded-lg bg-sky-950/30 border border-sky-500/30 px-2.5 py-1.5 font-mono text-[10px] text-sky-200">
+                    {comboBreakdown.parts.map((p) => `${p.count} (${p.label})`).join(" × ")} = <strong>{comboBreakdown.total.toLocaleString()}</strong> combos
+                  </div>
+                )}
 
                 <div className="rounded-lg bg-slate-900/70 border border-slate-800 p-2.5 space-y-2">
                   <div className="grid grid-cols-2 gap-1.5">
