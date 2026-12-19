@@ -32,6 +32,7 @@ import {
   Zap,
 } from "lucide-react";
 import { BtChart } from "@/components/backtester/BtChart";
+import { BT_SYMBOL_CATALOG } from "@/lib/btSymbols";
 import {
   BT_BROKER_PROFILES,
   BT_TIMEFRAMES,
@@ -114,7 +115,8 @@ function formatDateShort(ts: number | null): string {
 }
 
 export default function BacktesterPage() {
-  const [symbol] = useState("XAUUSD");
+  const [symbol, setSymbol] = useState("XAUUSD");
+  const [cachedSymbols, setCachedSymbols] = useState<Array<{ symbol: string; sizeBytes: number; daysOld: number; permanent: boolean }>>([]);
   const [timeframe, setTimeframe] = useState<BtTimeframe>("5m");
   const [rangeLabel, setRangeLabel] = useState("Max");
   const [customNum, setCustomNum] = useState("30");
@@ -291,6 +293,7 @@ export default function BacktesterPage() {
       }
       if (Array.isArray(drR?.drawings)) setDrawings(drR.drawings);
       if (daR?.status) setDataStatus(daR.status);
+      if (Array.isArray(daR?.cachedSymbols)) setCachedSymbols(daR.cachedSymbols);
       if (Array.isArray(daR?.candles)) setCandles(daR.candles);
     })();
   }, [symbol]);
@@ -319,6 +322,62 @@ export default function BacktesterPage() {
     }, intervalMs);
     return () => { if (replayTimerRef.current) clearInterval(replayTimerRef.current); };
   }, [replayOn, replayPlaying, replaySpeed, candles.length]);
+
+  const handleSwitchSymbol = async (nextSym: string) => {
+    const clean = nextSym.trim().toUpperCase();
+    if (!clean || clean === symbol) return;
+    setSymbol(clean);
+    setResult(null);
+    setOptRows([]);
+    setCandles([]);
+    try {
+      const drR = await fetch(`/api/bt/drawings?symbol=${clean}`).then((r) => r.json()).catch(() => null);
+      if (Array.isArray(drR?.drawings)) setDrawings(drR.drawings);
+      const chk = await fetch(`/api/bt/data?symbol=${clean}&candles=1&tf=${timeframe}&limit=2500`).then((r) => r.json()).catch(() => null);
+      if (chk?.status) setDataStatus(chk.status);
+      if (Array.isArray(chk?.cachedSymbols)) setCachedSymbols(chk.cachedSymbols);
+      if (Array.isArray(chk?.candles) && chk.candles.length > 0) {
+        setCandles(chk.candles);
+      } else {
+        // Auto-download when switching to a symbol that isn't cached yet
+        setSyncing(true);
+        showToast(true, `Downloading ${clean} historical data…`);
+        const sR = await fetch("/api/bt/data", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "sync", symbol: clean, days: 29 }),
+        }).then((r) => r.json());
+        if (sR?.success) {
+          setDataStatus(sR.status);
+          if (Array.isArray(sR.cachedSymbols)) setCachedSymbols(sR.cachedSymbols);
+          showToast(true, sR.note || `Downloaded ${clean}.`);
+          const reload = await fetch(`/api/bt/data?symbol=${clean}&candles=1&tf=${timeframe}&limit=2500`).then((r) => r.json()).catch(() => null);
+          if (Array.isArray(reload?.candles)) setCandles(reload.candles);
+        } else {
+          showToast(false, sR?.error || `Failed to download ${clean}`);
+        }
+        setSyncing(false);
+      }
+    } catch {
+      setSyncing(false);
+    }
+  };
+
+  const handleCleanupUnused = async () => {
+    try {
+      const r = await fetch("/api/bt/data", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "cleanup", maxAgeDays: 7 }),
+      }).then((x) => x.json());
+      if (r?.success) {
+        if (Array.isArray(r.cachedSymbols)) setCachedSymbols(r.cachedSymbols);
+        showToast(true, r.note || "Cleanup complete.");
+      }
+    } catch {
+      showToast(false, "Cleanup failed.");
+    }
+  };
 
   const handleSyncData = async () => {
     setSyncing(true);
@@ -594,8 +653,22 @@ export default function BacktesterPage() {
           <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-sky-400 to-indigo-600 flex items-center justify-center shadow shadow-sky-500/20">
             <BarChart2 className="w-4 h-4 text-white" />
           </div>
-          <div className="font-bold tracking-tight text-sm text-white">
-            Backtester <span className="text-[10px] font-mono font-normal text-sky-400 ml-1">XAUUSD</span>
+          <div className="font-bold tracking-tight text-sm text-white flex items-center gap-1.5">
+            Backtester
+            <select
+              value={symbol}
+              onChange={(e) => handleSwitchSymbol(e.target.value)}
+              className="bg-slate-900 border border-sky-500/40 rounded-md px-2 py-0.5 text-[11px] font-mono text-sky-300 font-semibold"
+              title="Switch Asset (Metals, Forex, Crypto, Indices)"
+            >
+              {(["Metals", "Forex", "Crypto", "Indices"] as const).map((cat) => (
+                <optgroup key={cat} label={cat}>
+                  {BT_SYMBOL_CATALOG.filter((s) => s.category === cat).map((s) => (
+                    <option key={s.symbol} value={s.symbol}>{s.symbol} — {s.label}</option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
           </div>
           <div className="h-5 w-px bg-slate-800 mx-1" />
           {/* Timeframe pills */}
@@ -1363,7 +1436,7 @@ export default function BacktesterPage() {
             {rightTab === "data" && (
               <div className="space-y-3">
                 <div className="rounded-lg bg-slate-900/70 border border-slate-800 p-3 space-y-1.5 font-mono text-[11px]">
-                  <div className="text-[10px] font-bold text-slate-400 uppercase font-sans mb-1">XAUUSD 1m Master Archive</div>
+                  <div className="text-[10px] font-bold text-slate-400 uppercase font-sans mb-1">{symbol} Archive</div>
                   <div className="flex justify-between"><span className="text-slate-400">Source</span><span className="text-sky-300">{dataStatus?.source || "—"}</span></div>
                   <div className="flex justify-between"><span className="text-slate-400">1m Candles</span><span>{(dataStatus?.candleCount || 0).toLocaleString()}</span></div>
                   <div className="flex justify-between"><span className="text-slate-400">Months</span><span>{dataStatus?.months || 0}</span></div>
@@ -1379,6 +1452,29 @@ export default function BacktesterPage() {
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`} /> Sync Latest Candles
                 </button>
+                <div className="rounded-lg bg-slate-900/70 border border-slate-800 p-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold text-slate-400 uppercase">Cached Assets (7d Auto-Clean)</span>
+                    <button onClick={handleCleanupUnused} className="text-[10px] text-amber-300 hover:text-amber-200 font-semibold">
+                      Clean &gt;7d
+                    </button>
+                  </div>
+                  <div className="space-y-1 max-h-36 overflow-auto font-mono text-[10px]">
+                    {cachedSymbols.length === 0 ? (
+                      <div className="text-slate-500">No cached assets yet.</div>
+                    ) : cachedSymbols.map((cs) => (
+                      <div key={cs.symbol} className="flex items-center justify-between py-0.5 border-b border-slate-800/50">
+                        <span className="text-slate-200">{cs.symbol}</span>
+                        <span className="text-slate-400">{(cs.sizeBytes / 1024 / 1024).toFixed(2)} MB</span>
+                        {cs.permanent ? (
+                          <span className="px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-300 text-[9px]">Permanent</span>
+                        ) : (
+                          <span className="text-slate-500">{cs.daysOld}d old</span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
                 <div className="rounded-lg bg-slate-900/60 border border-dashed border-slate-700 p-3 text-center space-y-2">
                   <Upload className="w-5 h-5 text-slate-400 mx-auto" />
                   <div className="text-[11px] text-slate-300 font-semibold">Import Dukascopy / HistData / MT5 1m CSV</div>

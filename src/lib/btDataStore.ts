@@ -1,8 +1,98 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { BtCandle, BtDataStatus, BtTimeframe } from "./btTypes";
+import { resolveSymbolDef } from "./btSymbols";
 
 const STORE_DIR = path.join(process.cwd(), "data", "bt_store");
+const PERMANENT_SYMBOLS = new Set(["XAUUSD"]);
+const DEFAULT_CLEANUP_DAYS = 7;
+let lastAutoCleanupAt = 0;
+
+export interface BtCachedSymbolInfo {
+  symbol: string;
+  sizeBytes: number;
+  lastAccessedAt: string;
+  daysOld: number;
+  permanent: boolean;
+}
+
+export function touchSymbolAccess(symbol: string): void {
+  const sym = safeSymbol(symbol);
+  const fp = metaPath(sym);
+  if (!fs.existsSync(fp)) return;
+  try {
+    const meta = JSON.parse(fs.readFileSync(fp, "utf8"));
+    meta.lastAccessedAt = new Date().toISOString();
+    fs.writeFileSync(fp, JSON.stringify(meta, null, 2));
+  } catch {}
+}
+
+export function listCachedSymbols(): BtCachedSymbolInfo[] {
+  ensureStoreDir();
+  const files = fs.readdirSync(STORE_DIR);
+  const symSet = new Set<string>();
+  for (const f of files) {
+    const m = f.match(/^([A-Za-z0-9._-]+?)_(1m_|native_|meta\.)/);
+    if (m) symSet.add(m[1].toUpperCase());
+  }
+  const now = Date.now();
+  const out: BtCachedSymbolInfo[] = [];
+  for (const sym of Array.from(symSet).sort()) {
+    let sizeBytes = 0;
+    let lastAccessedAt = new Date(0).toISOString();
+    for (const f of files) {
+      if (!f.startsWith(`${sym}_`)) continue;
+      try {
+        const st = fs.statSync(path.join(STORE_DIR, f));
+        sizeBytes += st.size;
+        if (st.mtimeMs > Date.parse(lastAccessedAt)) lastAccessedAt = new Date(st.mtimeMs).toISOString();
+      } catch {}
+    }
+    const meta = readMeta(sym) as (BtDataStatus & { lastAccessedAt?: string }) | null;
+    if (meta?.lastAccessedAt && Date.parse(meta.lastAccessedAt) > Date.parse(lastAccessedAt)) {
+      lastAccessedAt = meta.lastAccessedAt;
+    }
+    const daysOld = Math.max(0, Number(((now - Date.parse(lastAccessedAt)) / 86400000).toFixed(1)));
+    out.push({
+      symbol: sym,
+      sizeBytes,
+      lastAccessedAt,
+      daysOld,
+      permanent: PERMANENT_SYMBOLS.has(sym),
+    });
+  }
+  return out;
+}
+
+export function cleanupStaleSymbols(maxAgeDays = DEFAULT_CLEANUP_DAYS): { removed: string[]; freedBytes: number } {
+  ensureStoreDir();
+  const list = listCachedSymbols();
+  const files = fs.readdirSync(STORE_DIR);
+  const removed: string[] = [];
+  let freedBytes = 0;
+  for (const item of list) {
+    if (item.permanent || item.daysOld < maxAgeDays) continue;
+    for (const f of files) {
+      if (!f.startsWith(`${item.symbol}_`)) continue;
+      try {
+        const fp = path.join(STORE_DIR, f);
+        freedBytes += fs.statSync(fp).size;
+        fs.unlinkSync(fp);
+      } catch {}
+    }
+    removed.push(item.symbol);
+  }
+  return { removed, freedBytes };
+}
+
+export function maybeAutoCleanup(): void {
+  const now = Date.now();
+  if (now - lastAutoCleanupAt < 3600 * 1000) return;
+  lastAutoCleanupAt = now;
+  try {
+    cleanupStaleSymbols(DEFAULT_CLEANUP_DAYS);
+  } catch {}
+}
 
 function ensureStoreDir() {
   if (!fs.existsSync(STORE_DIR)) fs.mkdirSync(STORE_DIR, { recursive: true });
@@ -320,10 +410,50 @@ export function loadCandlesForTf(symbol: string, tf: BtTimeframe, fromTime?: num
 
 export async function syncNativeTfHistory(symbol: string): Promise<{ counts: Record<string, number> }> {
   const sym = safeSymbol(symbol);
-  const ticker = sym === "XAUUSD" ? "GC%3DF" : sym;
+  const def = resolveSymbolDef(sym);
   const now = Math.floor(Date.now() / 1000);
   const counts: Record<string, number> = {};
 
+  if (def.provider === "binance") {
+    // Binance Spot REST API — free, no auth, 1000 bars/req, pull 1 full year of 1h + 60d 5m + 5y 1d!
+    const binSpecs: Array<{ tf: "5m" | "1h" | "1d"; maxBars: number }> = [
+      { tf: "5m", maxBars: 4000 }, // ~14d 5m fast
+      { tf: "1h", maxBars: 8760 }, // 1 full year of 1h (and 4h!)
+      { tf: "1d", maxBars: 1825 }, // 5 full years of 1d
+    ];
+    for (const s of binSpecs) {
+      try {
+        const collected: BtCandle[] = [];
+        let endMs = Date.now();
+        while (collected.length < s.maxBars) {
+          const limit = Math.min(1000, s.maxBars - collected.length);
+          const url = `https://api.binance.com/api/v3/klines?symbol=${def.providerTicker}&interval=${s.tf}&endTime=${endMs}&limit=${limit}`;
+          const res = await fetch(url, { cache: "no-store" });
+          if (!res.ok) break;
+          const rows: any[] = await res.json();
+          if (!Array.isArray(rows) || rows.length === 0) break;
+          for (const row of rows) {
+            collected.push({
+              time: Math.floor(Number(row[0]) / 1000),
+              open: Number(row[1]),
+              high: Number(row[2]),
+              low: Number(row[3]),
+              close: Number(row[4]),
+              volume: Number(row[5] || 0),
+            });
+          }
+          const oldestMs = Number(rows[0][0]);
+          if (!Number.isFinite(oldestMs) || oldestMs >= endMs) break;
+          endMs = oldestMs - 1;
+          if (rows.length < limit) break;
+        }
+        if (collected.length > 0) counts[s.tf] = saveNativeTf(sym, s.tf, collected);
+      } catch {}
+    }
+    return { counts };
+  }
+
+  const ticker = def.providerTicker;
   const specs: Array<{ tf: "5m" | "1h" | "1d"; interval: string; start: number }> = [
     { tf: "5m", interval: "5m", start: now - 58 * 86400 },
     { tf: "1h", interval: "1h", start: now - 720 * 86400 },
@@ -354,57 +484,88 @@ export async function syncNativeTfHistory(symbol: string): Promise<{ counts: Rec
 }
 
 /**
- * Sync latest 1m candles + deep native 5m (60d), 1h (2y -> 4h!), and 1d (25y) archives.
+ * Sync latest 1m candles + deep native 5m, 1h (1-2y), and 1d (5-25y) archives.
  * Never mixes two different price bases into the same archive!
  */
 export async function syncLatestFromSource(symbol: string, days = 29): Promise<{ status: BtDataStatus; added: number; note: string }> {
+  maybeAutoCleanup();
   const sym = safeSymbol(symbol);
+  const def = resolveSymbolDef(sym);
   const existing = readMeta(sym);
   const now = Math.floor(Date.now() / 1000);
-  const ticker = sym === "XAUUSD" ? "GC%3DF" : sym;
 
   const chunks: BtCandle[] = [];
-  const targetDays = Math.min(29, Math.max(1, days));
-  for (let d = 7; d <= targetDays + 6; d += 7) {
-    const end = now - (d - 7) * 86400;
-    const start = now - Math.min(d, targetDays) * 86400;
-    if (end <= start) continue;
-    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${ticker}?interval=1m&period1=${start}&period2=${end}&includePrePost=false`;
-    try {
-      const res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0" }, cache: "no-store" });
-      if (!res.ok) continue;
-      const j = await res.json();
-      const r = j?.chart?.result?.[0];
-      const q = r?.indicators?.quote?.[0];
-      if (!r?.timestamp || !q) continue;
-      for (let i = 0; i < r.timestamp.length; i++) {
-        const o = q.open[i], h = q.high[i], l = q.low[i], c = q.close[i], v = q.volume[i];
-        if ([o, h, l, c].some((x) => typeof x !== "number")) continue;
-        chunks.push({ time: r.timestamp[i], open: o, high: h, low: l, close: c, volume: v || 0 });
-      }
-    } catch {}
+  if (def.provider === "binance") {
+    // Pull last ~7,000 1m bars (~5 days) rapidly from Binance Spot
+    let endMs = Date.now();
+    for (let page = 0; page < 7; page++) {
+      try {
+        const url = `https://api.binance.com/api/v3/klines?symbol=${def.providerTicker}&interval=1m&endTime=${endMs}&limit=1000`;
+        const res = await fetch(url, { cache: "no-store" });
+        if (!res.ok) break;
+        const rows: any[] = await res.json();
+        if (!Array.isArray(rows) || rows.length === 0) break;
+        for (const row of rows) {
+          chunks.push({
+            time: Math.floor(Number(row[0]) / 1000),
+            open: Number(row[1]),
+            high: Number(row[2]),
+            low: Number(row[3]),
+            close: Number(row[4]),
+            volume: Number(row[5] || 0),
+          });
+        }
+        const oldestMs = Number(rows[0][0]);
+        if (!Number.isFinite(oldestMs) || oldestMs >= endMs) break;
+        endMs = oldestMs - 1;
+      } catch { break; }
+    }
+  } else {
+    const ticker = def.providerTicker;
+    const targetDays = Math.min(29, Math.max(1, days));
+    for (let d = 7; d <= targetDays + 6; d += 7) {
+      const end = now - (d - 7) * 86400;
+      const start = now - Math.min(d, targetDays) * 86400;
+      if (end <= start) continue;
+      const url = `https://query1.finance.yahoo.com/v8/finance/chart/${ticker}?interval=1m&period1=${start}&period2=${end}&includePrePost=false`;
+      try {
+        const res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0" }, cache: "no-store" });
+        if (!res.ok) continue;
+        const j = await res.json();
+        const r = j?.chart?.result?.[0];
+        const q = r?.indicators?.quote?.[0];
+        if (!r?.timestamp || !q) continue;
+        for (let i = 0; i < r.timestamp.length; i++) {
+          const o = q.open[i], h = q.high[i], l = q.low[i], c = q.close[i], v = q.volume[i];
+          if ([o, h, l, c].some((x) => typeof x !== "number")) continue;
+          chunks.push({ time: r.timestamp[i], open: o, high: h, low: l, close: c, volume: v || 0 });
+        }
+      } catch {}
+    }
   }
 
-  // Also pull deep native 5m (60d), 1h (2y for 1h & 4h!), and 1d (since 2000!)
+  // Also pull deep native 5m, 1h (1-2y for 1h & 4h!), and 1d (5-25y)
   const { counts } = await syncNativeTfHistory(sym);
 
   if (chunks.length === 0 && Object.keys(counts).length === 0) {
     return {
       status: getDataStatus(sym),
       added: 0,
-      note: "Remote feed returned 0 bars. Upload a Dukascopy / HistData / MT5 1m CSV in Data Manager for 15–23yr archives.",
+      note: `Remote feed returned 0 bars for ${sym}. Upload a CSV in Data Manager if needed.`,
     };
   }
 
   const prevCount = existing?.candleCount || 0;
+  const sourceLabel = def.provider === "binance" ? `Binance Spot (${sym})` : `Yahoo Finance (${sym})`;
   const status = chunks.length > 0
-    ? appendCandlesToStore(sym, chunks, existing?.source && existing.source !== "Not synced yet" ? existing.source : "Yahoo Finance (GC=F)")
+    ? appendCandlesToStore(sym, chunks, existing?.source && existing.source !== "Not synced yet" ? existing.source : sourceLabel)
     : getDataStatus(sym);
+  touchSymbolAccess(sym);
   const added = Math.max(0, status.candleCount - prevCount);
   const extra = Object.entries(counts).map(([k, v]) => `${k}:${v}`).join(", ");
   return {
     status,
     added,
-    note: `Synced 1m (+${added} new)${extra ? ` + deep native (${extra})` : ""}. Upload a 1m CSV anytime for 17–23yr 1m–14m history.`,
+    note: `${sym}: synced 1m (+${added} new)${extra ? ` + deep (${extra})` : ""}.${PERMANENT_SYMBOLS.has(sym) ? " Permanent archive." : " Auto-cleans if unused >7d."}`,
   };
 }

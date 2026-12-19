@@ -38,7 +38,9 @@ export async function POST(req: NextRequest) {
       lossStreakPauseHours: Number(body.options?.lossStreakPauseHours ?? 4),
     };
 
-    const candles = loadCandlesForTf(symbol, timeframe, fromTime, toTime);
+    const rawCandles = loadCandlesForTf(symbol, timeframe, fromTime, toTime);
+    const MAX_RUN_BARS = 120_000;
+    const candles = rawCandles.length > MAX_RUN_BARS ? rawCandles.slice(-MAX_RUN_BARS) : rawCandles;
     if (candles.length < 30) {
       return NextResponse.json(
         { success: false, error: `Only ${candles.length} ${timeframe} candles available. Click "Sync Data" or upload a CSV in Data Manager.` },
