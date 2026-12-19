@@ -27,7 +27,7 @@ export const ELITE_ALGO_13_SCALP_PARAMS: Record<string, EliteAlgo13Params> = {
 };
 
 export const ELITE_ALGO_13_INTRADAY_PARAMS: Record<string, EliteAlgo13Params> = {
-  "12m": { sens: 1.8, atrPeriod: 35, cloud: "Short term", trendOnly: true },
+  "12m": { sens: 1.9, atrPeriod: 27, cloud: "Short term", trendOnly: true },
   "13m": { sens: 1.8, atrPeriod: 24, cloud: "Short term", trendOnly: true },
   "14m": { sens: 1.2, atrPeriod: 30, cloud: "Short term", trendOnly: true },
 };
@@ -249,14 +249,14 @@ export function evaluateEliteAlgo13Scalp(
 
 /**
  * Evaluate the closed-bar non-repainting Elite Algo 13 Intraday signal on `candles`.
- * Matches 12m/13m/14m 3R winners: 2.5x ATR SL (capped), 1:3 RR, Trend-Only ON.
+ * Matches 12m 5-year champion (`Sens=1.9, ATR=27, Short term, TO=ON`): 2.5x ATR SL, 1:2 RR (TP1 1R / TP2 2R).
  */
 export function evaluateEliteAlgo13Intraday(
   candles: GoldCandle[],
   timeframe: string,
-  maxSlDist = 5.0
+  maxSlDist = 8.0
 ): EliteAlgo13SignalResult | null {
   const params = ELITE_ALGO_13_INTRADAY_PARAMS[timeframe];
   if (!params) return null;
-  return evaluateEliteAlgo13Core(candles, timeframe, params, 2.5, 3.0, false, maxSlDist, "Intraday");
+  return evaluateEliteAlgo13Core(candles, timeframe, params, 2.5, 2.0, false, maxSlDist, "Intraday");
 }

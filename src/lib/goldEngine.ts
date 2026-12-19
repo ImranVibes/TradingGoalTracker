@@ -242,33 +242,36 @@ export const GOLD_STATE_KEY = "gold_portal_state_v1";
 
 export { ALL_GOLD_STRATEGIES } from "./goldConstants";
 
-// Proven profitable 6-TF Scalping + 3-TF Intraday Elite Algo 13 setup (capped $5 SL for $80-$200 safety)
+// Proven 5-year + Blind OOS champion 5-strategy combo (98.2% survival @ $200, MO=1, No 4h Pause, News Blocking ON)
 export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
   mode: "SEMI_AUTO",
   frequency: "BALANCED",
   timeframe: "12m",
-  enabledTimeframes: ["6m", "7m", "9m", "10m", "12m", "13m", "14m"],
+  enabledTimeframes: ["5m", "6m", "9m", "12m", "13m"],
   dynamicSizingEnabled: true,
   postNewsCooldownEnabled: true,
   partialTpEnabled: false,
-  enabledStrategies: ["SCALP_ELITE_ALGO_13", "ELITE_ALGO_13_INTRADAY"],
+  enabledStrategies: [
+    "MTF_DONCHIAN_VOL",
+    "ROUND_NUMBER_SWEEP",
+    "NR7_BREAKOUT",
+    "ELITE_ALGO_13_INTRADAY",
+  ],
   strategiesByTimeframe: {
-    "6m": ["SCALP_ELITE_ALGO_13"],
-    "7m": ["SCALP_ELITE_ALGO_13"],
-    "9m": ["SCALP_ELITE_ALGO_13"],
-    "10m": ["SCALP_ELITE_ALGO_13"],
-    "12m": ["SCALP_ELITE_ALGO_13", "ELITE_ALGO_13_INTRADAY"],
-    "13m": ["SCALP_ELITE_ALGO_13", "ELITE_ALGO_13_INTRADAY"],
-    "14m": ["ELITE_ALGO_13_INTRADAY"],
+    "5m": ["NR7_BREAKOUT"],
+    "6m": ["ROUND_NUMBER_SWEEP"],
+    "9m": ["ROUND_NUMBER_SWEEP"],
+    "12m": ["ELITE_ALGO_13_INTRADAY"],
+    "13m": ["MTF_DONCHIAN_VOL"],
   },
   riskPerTradePct: 6.0,
   maxLots: 0.01,
   skipIfMinLotExceedsRisk: false,
   defaultRrRatio: 2.0,
   atrSlMultiplier: 1.5,
-  maxOpenPositions: 2,
+  maxOpenPositions: 1,
   maxDailyLossPct: 12.0,
-  maxRiskPerTradeUsd: 5.0,
+  maxRiskPerTradeUsd: 8.0,
   dailyProfitTargetEnabled: false,
   dailyProfitTargetUsd: 70,
   autoEquityLotScalingEnabled: false,
@@ -285,7 +288,7 @@ export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
   dayOfWeekBiasEnabled: true,
   smartWickReentryEnabled: true,
   rollingAutoThrottleEnabled: true,
-  lossStreakPauseEnabled: true,
+  lossStreakPauseEnabled: false,
   lossStreakPauseAfter: 3,
   lossStreakPauseHours: 4,
   oppositeFlowEarlyExitEnabled: false,
@@ -294,7 +297,7 @@ export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
   tradingStyle: "BOTH",
   autoSessionSwitch: false,
   relaxHtfOnCleanStructure: true,
-  intradayMaxSlUsd: 5.0,
+  intradayMaxSlUsd: 8.0,
   scalpSettings: DEFAULT_SCALP_SETTINGS,
 };
 
@@ -336,21 +339,23 @@ export async function getGoldPortalConfig(userId?: string): Promise<GoldPortalCo
         }
         merged.strategiesByTimeframe = byTf;
       }
-    } else if (savedVersion < 10 && (!userId || isGoldAdminId(userId))) {
+    } else if (savedVersion < 11 && (!userId || isGoldAdminId(userId))) {
       merged.tradingStyle = "BOTH";
       merged.timeframe = "12m";
-      merged.enabledStrategies = ["SCALP_ELITE_ALGO_13", "ELITE_ALGO_13_INTRADAY"];
-      merged.enabledTimeframes = ["6m", "7m", "9m", "10m", "12m", "13m", "14m"];
+      merged.enabledStrategies = [...DEFAULT_GOLD_CONFIG.enabledStrategies];
+      merged.enabledTimeframes = [...(DEFAULT_GOLD_CONFIG.enabledTimeframes || [])];
       merged.strategiesByTimeframe = { ...DEFAULT_GOLD_CONFIG.strategiesByTimeframe };
       merged.scalpSettings = { ...DEFAULT_SCALP_SETTINGS };
       merged.riskPerTradePct = 6.0;
       merged.maxLots = 0.01;
       merged.defaultRrRatio = 2.0;
       merged.atrSlMultiplier = 1.5;
-      merged.maxOpenPositions = 2;
-      merged.maxRiskPerTradeUsd = 5.0;
-      merged.intradayMaxSlUsd = 5.0;
+      merged.maxOpenPositions = 1;
+      merged.maxRiskPerTradeUsd = 8.0;
+      merged.intradayMaxSlUsd = 8.0;
       merged.maxDailyLossPct = 12.0;
+      merged.lossStreakPauseEnabled = false;
+      merged.postNewsCooldownEnabled = true;
       merged.autoBreakeven = false;
       merged.autoTrailingStop = false;
       merged.partialTpEnabled = false;

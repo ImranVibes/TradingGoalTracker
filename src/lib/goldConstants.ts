@@ -235,7 +235,7 @@ export const LEGACY_DEFAULT_STRATEGIES: GoldStrategyId[] = [
   "VOLUME_PROFILE",
 ];
 
-export const STRATEGY_SET_VERSION = 10;
+export const STRATEGY_SET_VERSION = 11;
 
 // Walk-forward verdict, 31,552 candles (5m 13,331 / 15m 4,459 / 1h 13,762). Costs are now the
 // account's own: 0.30 spread charged on every fill, 0.05 slippage, overnight swap, no commission
