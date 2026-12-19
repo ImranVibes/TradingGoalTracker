@@ -855,6 +855,14 @@ export default function BacktesterPage() {
                 drawTfScope={drawTfScope}
                 focusTime={focusTime}
                 onAddDrawing={handleAddDrawing}
+                onUpdateDrawings={(next) => {
+                  setDrawings(next);
+                  fetch("/api/bt/drawings", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ symbol, drawings: next }),
+                  }).catch(() => {});
+                }}
               />
             )}
             {result?.warnings && result.warnings.length > 0 && (
