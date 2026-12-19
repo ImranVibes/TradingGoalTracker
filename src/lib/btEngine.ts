@@ -208,6 +208,144 @@ function isInBuiltInNewsWindow(tsSec: number, highMins: number, medMins: number)
 }
 
 /**
+ * Compile & run Fib Trend Retracement Pro (Golden Pocket pullback + EMA + ADX + RSI + confirmation candle).
+ * 100% causal, non-repainting, plots EMA50, EMA200, Fib 0.50 & 0.618 lines, BUY/SELL markers, and SL/TP levels.
+ */
+function runFibTrendPine(
+  candles: BtCandle[],
+  inputs: Record<string, number | boolean | string>,
+  includeVisuals: boolean
+): StrategyArtifacts {
+  const n = candles.length;
+  const swingLen = Math.max(10, Math.floor(Number(inputs.swingLen ?? 40)));
+  const fibEntry = String(inputs.fibEntry ?? "0.50-0.618");
+  const emaFastLen = Math.max(5, Math.floor(Number(inputs.emaFastLen ?? 50)));
+  const emaSlowLen = Math.max(emaFastLen + 10, Math.floor(Number(inputs.emaSlowLen ?? 200)));
+  const minAdx = Number(inputs.minAdx ?? 18);
+  const useRsi = inputs.useRsiFilter !== false;
+  const slAtrMult = Math.max(0.5, Number(inputs.slAtrMult ?? 1.5));
+  const rrTarget = Math.max(0.8, Number(inputs.rrTarget ?? 2.0));
+  const maxSlUsd = Math.max(1.0, Number(inputs.maxSlUsd ?? 6.0));
+  const showFib = inputs.showFibLines !== false;
+
+  const fibTopRatio = fibEntry === "0.382-0.618" ? 0.382 : 0.5;
+  const fibBotRatio = fibEntry === "0.50-0.786" ? 0.786 : 0.618;
+
+  const closes = new Float64Array(n);
+  const highs = new Float64Array(n);
+  const lows = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    closes[i] = candles[i].close;
+    highs[i] = candles[i].high;
+    lows[i] = candles[i].low;
+  }
+
+  const emaFast = btTa.ema(closes, emaFastLen);
+  const emaSlow = btTa.ema(closes, emaSlowLen);
+  const atr14 = btTa.atr(candles, 14);
+  const adx14 = btTa.adx(candles, 14);
+  const rsi14 = btTa.rsi(closes, 14);
+  const swHi = btTa.highest(highs, swingLen);
+  const swLo = btTa.lowest(lows, swingLen);
+
+  const signals: RawSignal[] = [];
+  const markers: BtMarker[] = [];
+  const fastPts = [];
+  const slowPts = [];
+  const fib50Pts = [];
+  const fib618Pts = [];
+
+  const warmup = Math.max(emaSlowLen + 5, swingLen + 15);
+  let lastSigIdx = -999;
+
+  for (let i = 0; i < n; i++) {
+    const k = candles[i];
+    const t = k.time;
+
+    // Causal swing range from previous closed bars [i-swingLen .. i-1]
+    const pHi = i > 0 ? swHi[i - 1] : NaN;
+    const pLo = i > 0 ? swLo[i - 1] : NaN;
+    const rng = pHi - pLo;
+
+    if (includeVisuals) {
+      if (Number.isFinite(emaFast[i])) fastPts.push({ time: t, value: Number(emaFast[i].toFixed(2)) });
+      if (Number.isFinite(emaSlow[i])) slowPts.push({ time: t, value: Number(emaSlow[i].toFixed(2)) });
+      if (showFib && rng > 0 && Number.isFinite(emaFast[i]) && Number.isFinite(emaSlow[i])) {
+        const isUp = emaFast[i] > emaSlow[i];
+        const f50 = isUp ? pHi - rng * 0.5 : pLo + rng * 0.5;
+        const f618 = isUp ? pHi - rng * 0.618 : pLo + rng * 0.618;
+        fib50Pts.push({ time: t, value: Number(f50.toFixed(2)) });
+        fib618Pts.push({ time: t, value: Number(f618.toFixed(2)) });
+      }
+    }
+
+    if (i < warmup || i - lastSigIdx < 4) continue;
+    if (!Number.isFinite(atr14[i]) || atr14[i] <= 0 || !Number.isFinite(rng) || rng < atr14[i] * 2.5) continue;
+    if (minAdx > 0 && (!Number.isFinite(adx14[i]) || adx14[i] < minAdx)) continue;
+
+    const uptrend = emaFast[i] > emaSlow[i] && k.close > emaSlow[i];
+    const downtrend = emaFast[i] < emaSlow[i] && k.close < emaSlow[i];
+    const prev = candles[i - 1];
+
+    if (uptrend) {
+      const zoneHigh = pHi - rng * fibTopRatio;
+      const zoneLow = pHi - rng * fibBotRatio;
+      const touchedZone = (k.low <= zoneHigh && k.low >= zoneLow - atr14[i] * 0.3) || (prev.low <= zoneHigh && prev.low >= zoneLow - atr14[i] * 0.3);
+      const bullishConfirm = k.close > k.open && k.close > prev.close && k.close >= zoneLow;
+      const rsiOk = !useRsi || (Number.isFinite(rsi14[i]) && rsi14[i] >= 35 && rsi14[i] <= 62);
+      if (touchedZone && bullishConfirm && rsiOk) {
+        const slDist = Number(Math.min(maxSlUsd, Math.max(0.8, atr14[i] * slAtrMult)).toFixed(2));
+        signals.push({
+          i,
+          side: "BUY",
+          slDist,
+          tp1Dist: Number((slDist * rrTarget).toFixed(2)),
+          tp1Pct: 100,
+          comment: `Fib ${fibEntry} Pullback Long`,
+          tag: "FIB",
+        });
+        if (includeVisuals) {
+          markers.push({ time: t, position: "belowBar", color: "#10b981", shape: "labelUp", text: "Fib BUY" });
+        }
+        lastSigIdx = i;
+      }
+    } else if (downtrend) {
+      const zoneLow = pLo + rng * fibTopRatio;
+      const zoneHigh = pLo + rng * fibBotRatio;
+      const touchedZone = (k.high >= zoneLow && k.high <= zoneHigh + atr14[i] * 0.3) || (prev.high >= zoneLow && prev.high <= zoneHigh + atr14[i] * 0.3);
+      const bearishConfirm = k.close < k.open && k.close < prev.close && k.close <= zoneHigh;
+      const rsiOk = !useRsi || (Number.isFinite(rsi14[i]) && rsi14[i] <= 65 && rsi14[i] >= 38);
+      if (touchedZone && bearishConfirm && rsiOk) {
+        const slDist = Number(Math.min(maxSlUsd, Math.max(0.8, atr14[i] * slAtrMult)).toFixed(2));
+        signals.push({
+          i,
+          side: "SELL",
+          slDist,
+          tp1Dist: Number((slDist * rrTarget).toFixed(2)),
+          tp1Pct: 100,
+          comment: `Fib ${fibEntry} Pullback Short`,
+          tag: "FIB",
+        });
+        if (includeVisuals) {
+          markers.push({ time: t, position: "aboveBar", color: "#f43f5e", shape: "labelDown", text: "Fib SELL" });
+        }
+        lastSigIdx = i;
+      }
+    }
+  }
+
+  const plots: BtPlotSeries[] = [];
+  if (includeVisuals) {
+    if (fastPts.length) plots.push({ id: "ema_fast", title: `EMA ${emaFastLen}`, color: "#38bdf8", lineWidth: 2, style: "line", points: fastPts });
+    if (slowPts.length) plots.push({ id: "ema_slow", title: `EMA ${emaSlowLen}`, color: "#f59e0b", lineWidth: 2, style: "line", points: slowPts });
+    if (fib50Pts.length) plots.push({ id: "fib_50", title: "Fib 0.50", color: "#a855f7", lineWidth: 1, style: "dashed", points: fib50Pts });
+    if (fib618Pts.length) plots.push({ id: "fib_618", title: "Fib 0.618", color: "#22d3ee", lineWidth: 1, style: "dashed", points: fib618Pts });
+  }
+
+  return { signals, plots, fills: [], hlines: [], markers, labels: [], barColors: [], warnings: [], showAreas: true };
+}
+
+/**
  * Compile & run Elite Algo 13 | Non-Repainting Pine v6 natively with 100% chart fidelity.
  */
 function runEliteAlgo13Pine(
@@ -936,10 +1074,13 @@ export function runBacktest(
     if (language === "JS") {
       artifacts = runJsStrategy(candles, code, inputs, includeVisuals);
     } else if (language === "PINE" || language === "MQL5") {
+      const isFib = /Fib Trend Retracement|fibEntry/i.test(code);
       const isElite13 = /entryAtrMultiplier|Elite Algo 13|entryAtrPeriod/i.test(code);
-      artifacts = isElite13
-        ? runEliteAlgo13Pine(candles, inputs, includeVisuals)
-        : runGenericPine(candles, code, inputs, includeVisuals);
+      artifacts = isFib
+        ? runFibTrendPine(candles, inputs, includeVisuals)
+        : isElite13
+          ? runEliteAlgo13Pine(candles, inputs, includeVisuals)
+          : runGenericPine(candles, code, inputs, includeVisuals);
       if (language === "MQL5") {
         artifacts.warnings.unshift("MQL5 imported via Pine-compatible indicator rules. Review plots/signals carefully.");
       }

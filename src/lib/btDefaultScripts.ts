@@ -36,6 +36,29 @@ longTrendOK = not atrCloudFilter or direction == -1
 shortTrendOK = not atrCloudFilter or direction == 1
 `;
 
+export const FIB_TREND_PINE = `//@version=6
+strategy("Fib Trend Retracement Pro", shorttitle="Fib Trend Pro", overlay=true)
+
+// Trend & Swing Settings
+swingLen = input.int(40, "Swing Lookback Bars", minval=15, maxval=120, step=5, group="Fibonacci")
+fibEntry = input.string("0.50-0.618", "Fib Entry Zone", options=["0.382-0.618", "0.50-0.618", "0.50-0.786"], group="Fibonacci")
+emaFastLen = input.int(50, "Trend Fast EMA", minval=10, maxval=100, step=10, group="Confluence")
+emaSlowLen = input.int(200, "Trend Slow EMA", minval=50, maxval=300, step=50, group="Confluence")
+minAdx = input.int(18, "Min ADX (0 = off)", minval=0, maxval=35, step=5, group="Confluence")
+useRsiFilter = input.bool(true, "RSI Pullback Filter", group="Confluence")
+
+// Risk Management
+slAtrMult = input.float(1.5, "SL ATR Multiplier", minval=0.8, maxval=4.0, step=0.25, group="Risk")
+rrTarget = input.float(2.0, "TP R:R Target", minval=1.0, maxval=4.0, step=0.5, group="Risk")
+maxSlUsd = input.float(6.0, "Max SL Cap ($)", minval=2.0, maxval=15.0, step=1.0, group="Risk")
+showFibLines = input.bool(true, "Show Fib Zone Lines", group="Visual Settings")
+
+emaFast = ta.ema(close, emaFastLen)
+emaSlow = ta.ema(close, emaSlowLen)
+hi = ta.highest(high, swingLen)
+lo = ta.lowest(low, swingLen)
+`;
+
 export const EMA_RSI_PINE = `//@version=6
 strategy("EMA Cross + RSI Filter", overlay=true)
 fastLen = input.int(9, "Fast EMA", minval=2, maxval=100, step=1, group="EMA")
@@ -127,6 +150,29 @@ result = {
 `;
 
 export const BUILT_IN_BT_SCRIPTS: BtSavedScript[] = [
+  {
+    id: "builtin_fib_trend_pro",
+    userId: "SYSTEM",
+    name: "Fib Trend Retracement Pro",
+    description: "Non-repainting Golden Pocket (0.382/0.50/0.618/0.786) pullback strategy with EMA trend, ADX chop gate, RSI pullback & rejection candle confirmation",
+    language: "PINE",
+    code: FIB_TREND_PINE,
+    isBuiltIn: true,
+    defaultParams: {
+      swingLen: 40,
+      fibEntry: "0.50-0.618",
+      emaFastLen: 50,
+      emaSlowLen: 200,
+      minAdx: 18,
+      useRsiFilter: true,
+      slAtrMult: 1.5,
+      rrTarget: 2.0,
+      maxSlUsd: 6.0,
+      showFibLines: true,
+    },
+    createdAt: "2026-12-20T00:00:00Z",
+    updatedAt: "2026-12-20T00:00:00Z",
+  },
   {
     id: "builtin_elite_algo_13",
     userId: "SYSTEM",
