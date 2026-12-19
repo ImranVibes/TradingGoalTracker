@@ -15,6 +15,7 @@ import {
   StoredGoldMt5Config,
 } from "@/lib/goldMt5";
 import { decryptSecret } from "@/lib/goldBinance";
+import { getGoldExnessConfig, saveGoldExnessConfig } from "@/lib/goldExness";
 import { getGoldEngineState, saveGoldEngineState } from "@/lib/goldEngine";
 import {
   acquireGoldLock,
@@ -172,6 +173,11 @@ export async function POST(req: NextRequest) {
         );
       }
       await connectMt5Account(cfg, password);
+      const exnCfg = await getGoldExnessConfig(userId).catch(() => null);
+      if (exnCfg?.enabled) {
+        exnCfg.enabled = false;
+        await saveGoldExnessConfig(exnCfg, userId).catch(() => {});
+      }
       cfg.enabled = true;
       await saveGoldMt5Config(cfg, userId);
       const snapshot = await getMt5GoldSnapshot(cfg);
@@ -199,6 +205,13 @@ export async function POST(req: NextRequest) {
 
     if (body.action === "toggle") {
       cfg.enabled = Boolean(body.enabled);
+      if (cfg.enabled) {
+        const exnCfg = await getGoldExnessConfig(userId).catch(() => null);
+        if (exnCfg?.enabled) {
+          exnCfg.enabled = false;
+          await saveGoldExnessConfig(exnCfg, userId).catch(() => {});
+        }
+      }
       await saveGoldMt5Config(cfg, userId);
       return NextResponse.json({ success: true, enabled: cfg.enabled });
     }

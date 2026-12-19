@@ -2119,7 +2119,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
         forensics: binanceForensics,
       },
       exness: {
-        connected: isExnessLive,
+        connected: Boolean(exnessSnap),
         hasCredentials: Boolean(exnessCfg?.apiKey && exnessCfg?.accountId),
         enabled: Boolean(exnessCfg?.enabled),
         isDemo: Boolean(exnessCfg?.isDemo),
@@ -2134,7 +2134,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
         forensics: exnessForensics,
       },
       mt5: {
-        connected: isMt5Live,
+        connected: Boolean(mt5Snap),
         hasCredentials: Boolean(mt5Cfg?.login),
         enabled: Boolean(mt5Cfg?.enabled),
         isDemo: Boolean(mt5Cfg?.isDemo),

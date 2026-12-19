@@ -146,6 +146,17 @@ export async function POST(req: NextRequest) {
     if (body.action === "toggle") {
       cfg.enabled = Boolean(body.enabled);
       await saveGoldExnessConfig(cfg, userId);
+      if (cfg.enabled) {
+        const { getGoldMt5Config, saveGoldMt5Config } = await import("@/lib/goldMt5");
+        const { isGoldAdminId } = await import("@/lib/goldTenant");
+        if (isGoldAdminId(userId)) {
+          const mt5Cfg = await getGoldMt5Config(userId).catch(() => null);
+          if (mt5Cfg?.enabled) {
+            mt5Cfg.enabled = false;
+            await saveGoldMt5Config(mt5Cfg, userId).catch(() => {});
+          }
+        }
+      }
       return NextResponse.json({ success: true, enabled: cfg.enabled });
     }
 
