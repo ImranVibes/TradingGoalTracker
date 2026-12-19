@@ -61,7 +61,9 @@ const RANGE_PRESETS: Array<{ label: string; seconds: number | null }> = [
   { label: "1mo", seconds: 30 * 86400 },
   { label: "2mo", seconds: 60 * 86400 },
   { label: "3mo", seconds: 90 * 86400 },
+  { label: "5mo", seconds: 150 * 86400 },
   { label: "6mo", seconds: 180 * 86400 },
+  { label: "10mo", seconds: 300 * 86400 },
   { label: "1y", seconds: 365 * 86400 },
   { label: "2y", seconds: 2 * 365 * 86400 },
   { label: "3y", seconds: 3 * 365 * 86400 },
@@ -154,7 +156,7 @@ export default function BacktesterPage() {
   const [optimizing, setOptimizing] = useState(false);
   const [result, setResult] = useState<BtRunResult | null>(null);
   const [optRows, setOptRows] = useState<BtComboRow[]>([]);
-  const [optMeta, setOptMeta] = useState<{ totalPlanned: number; tested: number; capped: boolean; durationMs: number } | null>(null);
+  const [optMeta, setOptMeta] = useState<{ symbol: string; timeframe: string; rangeLabel: string; totalPlanned: number; tested: number; capped: boolean; durationMs: number } | null>(null);
   const [heatmap, setHeatmap] = useState<{ xKey: string; yKey: string; cells: BtHeatmapCell[] } | null>(null);
   const [toast, setToast] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -547,7 +549,7 @@ export default function BacktesterPage() {
       const d = await r.json();
       if (d.success) {
         setOptRows(d.top || []);
-        setOptMeta({ totalPlanned: d.totalPlanned, tested: d.tested, capped: d.capped, durationMs: d.durationMs });
+        setOptMeta({ symbol, timeframe, rangeLabel, totalPlanned: d.totalPlanned, tested: d.tested, capped: d.capped, durationMs: d.durationMs });
         setHeatmap(d.heatmap || null);
         setBottomTab("combos");
         setBottomOpen(true);
@@ -868,9 +870,9 @@ export default function BacktesterPage() {
               <div className="flex items-center gap-1">
                 {([
                   { id: "summary", label: "Summary" },
-                  { id: "equity", label: "Equity & DD" },
+                  { id: "equity", label: "Balance & Drawdown" },
                   { id: "trades", label: `Trades (${result?.trades.length ?? 0})` },
-                  { id: "combos", label: `Optimizer (${optRows.length})` },
+                  { id: "combos", label: `Results (${optRows.length})` },
                   { id: "heatmap", label: "Heatmap" },
                 ] as const).map((t) => (
                   <button
@@ -897,9 +899,9 @@ export default function BacktesterPage() {
                   ) : (
                     <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
                       {([
-                        { title: "OVERALL", m: result.overall, cls: "border-slate-700" },
-                        { title: `IN-SAMPLE (${isOosSplitPct}%)`, m: result.inSample, cls: "border-sky-500/40" },
-                        { title: `BLIND OOS (${100 - isOosSplitPct}%)`, m: result.outOfSample, cls: "border-emerald-500/40" },
+                        { title: `ALL TRADES (${result.symbol} • ${result.timeframe})`, m: result.overall, cls: "border-slate-700" },
+                        { title: `TRAINING / PAST (${isOosSplitPct}%)`, m: result.inSample, cls: "border-sky-500/40" },
+                        { title: `BLIND TEST / NEW (${100 - isOosSplitPct}%)`, m: result.outOfSample, cls: "border-emerald-500/40" },
                       ]).map(({ title, m, cls }) => (
                         <div key={title} className={`rounded-lg bg-slate-900/70 border ${cls} p-3`}>
                           <div className="text-[10px] font-bold text-slate-400 mb-2">{title}</div>
@@ -1003,8 +1005,9 @@ export default function BacktesterPage() {
                   <div>
                     {optMeta && (
                       <div className="text-[11px] text-slate-400 mb-2">
-                        Tested <strong className="text-white">{optMeta.tested}</strong> / {optMeta.totalPlanned} combinations in {(optMeta.durationMs / 1000).toFixed(1)}s
-                        {optMeta.capped && <span className="text-amber-300 ml-2">(capped at limit)</span>}
+                        <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 font-mono mr-2">{optMeta.symbol} • {optMeta.timeframe} • {optMeta.rangeLabel}</span>
+                        Tested <strong className="text-white">{optMeta.tested}</strong> / {optMeta.totalPlanned} combos in {(optMeta.durationMs / 1000).toFixed(1)}s — click any row to view its balance &amp; drawdown graph
+                        {optMeta.capped && <span className="text-amber-300 ml-2">(capped)</span>}
                       </div>
                     )}
                     <table className="w-full text-left font-mono text-[11px]">
@@ -1013,16 +1016,24 @@ export default function BacktesterPage() {
                           <th className="py-1 pr-2">Parameters</th>
                           <th className="py-1 pr-2">Trd</th>
                           <th className="py-1 pr-2">WR</th>
-                          <th className="py-1 pr-2">PF</th>
-                          <th className="py-1 pr-2">OOS PF</th>
-                          <th className="py-1 pr-2">OOS Net</th>
+                          <th className="py-1 pr-2">Total PF</th>
+                          <th className="py-1 pr-2">Blind PF</th>
+                          <th className="py-1 pr-2">Blind Profit</th>
                           <th className="py-1 pr-2">Max DD</th>
-                          <th className="py-1 text-right">Actions</th>
+                          <th className="py-1 text-right">Graph</th>
                         </tr>
                       </thead>
                       <tbody>
                         {optRows.slice(0, 60).map((r, i) => (
-                          <tr key={i} className="border-b border-slate-900 hover:bg-slate-800/50">
+                          <tr
+                            key={i}
+                            onClick={async () => {
+                              setInputs(r.params);
+                              await handleRunBacktest(r.params);
+                              setBottomTab("equity");
+                            }}
+                            className="border-b border-slate-900 hover:bg-slate-800/50 cursor-pointer"
+                          >
                             <td className="py-1 pr-2 text-slate-300 truncate max-w-[260px]">
                               {Object.entries(r.params).map(([k, v]) => `${k}=${v}`).join(", ")}
                             </td>
@@ -1034,19 +1045,8 @@ export default function BacktesterPage() {
                               {r.outOfSample.netProfit >= 0 ? "+" : ""}${r.outOfSample.netProfit.toFixed(2)}
                             </td>
                             <td className="py-1 pr-2 text-rose-300">${r.overall.maxDrawdown.toFixed(2)}</td>
-                            <td className="py-1 text-right space-x-1 whitespace-nowrap">
-                              <button
-                                onClick={() => { setInputs(r.params); handleRunBacktest(r.params); }}
-                                className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 hover:bg-sky-500/30"
-                              >
-                                Apply
-                              </button>
-                              <button
-                                onClick={() => handleExportToGoldPortal(r.params)}
-                                className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 hover:bg-amber-500/30"
-                              >
-                                → Gold
-                              </button>
+                            <td className="py-1 text-right whitespace-nowrap">
+                              <span className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 text-[10px]">View Curve</span>
                             </td>
                           </tr>
                         ))}
@@ -1202,7 +1202,38 @@ export default function BacktesterPage() {
             {rightTab === "inputs" && (
               <>
                 <div className="rounded-lg bg-slate-900/70 border border-slate-800 p-2.5 space-y-2">
-                  <div className="text-[10px] font-bold text-slate-400 uppercase">Broker Cost & Risk</div>
+                  <div className="text-[10px] font-bold text-slate-400 uppercase">Asset, Timeframe &amp; Data Range</div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <label className="text-[10px] text-slate-400">Timeframe
+                      <select value={timeframe} onChange={(e) => setTimeframe(e.target.value as BtTimeframe)} className="w-full mt-0.5 bg-[#070b13] border border-slate-800 rounded px-2 py-1 text-white font-mono">
+                        {BT_TIMEFRAMES.map((tf) => <option key={tf} value={tf}>{tf}</option>)}
+                      </select>
+                    </label>
+                    <label className="text-[10px] text-slate-400">Data Range
+                      <select value={rangeLabel} onChange={(e) => setRangeLabel(e.target.value)} className="w-full mt-0.5 bg-[#070b13] border border-slate-800 rounded px-2 py-1 text-white">
+                        {RANGE_PRESETS.map((p) => <option key={p.label} value={p.label}>{p.label === "Max" ? "All Available (Max)" : `Last ${p.label}`}</option>)}
+                        <option value="Custom">Custom…</option>
+                      </select>
+                    </label>
+                  </div>
+                  {rangeLabel === "Custom" && (
+                    <div className="flex items-center gap-1.5">
+                      <input type="number" min={1} value={customNum} onChange={(e) => setCustomNum(e.target.value)} className="flex-1 bg-[#070b13] border border-slate-700 rounded px-2 py-1 text-white font-mono" />
+                      <select value={customUnit} onChange={(e) => setCustomUnit(e.target.value as any)} className="bg-[#070b13] border border-slate-700 rounded px-2 py-1 text-white">
+                        <option value="h">Hours</option>
+                        <option value="d">Days</option>
+                        <option value="mo">Months</option>
+                        <option value="y">Years</option>
+                      </select>
+                    </div>
+                  )}
+                  <div className="text-[10px] text-slate-500 font-mono">
+                    Testing <strong className="text-sky-300">{symbol}</strong> ({candles.length.toLocaleString()} {timeframe} bars loaded)
+                  </div>
+                </div>
+
+                <div className="rounded-lg bg-slate-900/70 border border-slate-800 p-2.5 space-y-2">
+                  <div className="text-[10px] font-bold text-slate-400 uppercase">Broker Cost &amp; Risk</div>
                   <select value={brokerProfileId} onChange={(e) => setBrokerProfileId(e.target.value)} className="w-full bg-[#070b13] border border-slate-800 rounded px-2 py-1">
                     {BT_BROKER_PROFILES.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                   </select>
@@ -1213,9 +1244,12 @@ export default function BacktesterPage() {
                     <label className="text-[10px] text-slate-400">Lot
                       <input type="number" step="0.01" value={lotSize} onChange={(e) => setLotSize(Number(e.target.value) || 0.01)} className="w-full mt-0.5 bg-[#070b13] border border-slate-800 rounded px-1.5 py-1 text-white" />
                     </label>
-                    <label className="text-[10px] text-slate-400">IS Split %
+                    <label className="text-[10px] text-slate-400" title="First % is training data; remaining % is hidden blind test">Train %
                       <input type="number" min={20} max={90} value={isOosSplitPct} onChange={(e) => setIsOosSplitPct(Number(e.target.value) || 70)} className="w-full mt-0.5 bg-[#070b13] border border-slate-800 rounded px-1.5 py-1 text-white" />
                     </label>
+                  </div>
+                  <div className="text-[9.5px] text-slate-500">
+                    First {isOosSplitPct}% = Training (past), last {100 - isOosSplitPct}% = Blind Test (future check).
                   </div>
                   <div className="flex items-center justify-between text-[11px] pt-1">
                     <label className="flex items-center gap-1.5 cursor-pointer">
@@ -1410,12 +1444,12 @@ export default function BacktesterPage() {
 
                 <div className="rounded-lg bg-slate-900/70 border border-slate-800 p-2.5 space-y-2">
                   <div className="grid grid-cols-2 gap-1.5">
-                    <label className="text-[10px] text-slate-400">Rank By
+                    <label className="text-[10px] text-slate-400">Sort Results By
                       <select value={optRankBy} onChange={(e) => setOptRankBy(e.target.value as any)} className="w-full mt-0.5 bg-[#070b13] border border-slate-800 rounded px-1 py-1 text-white">
-                        <option value="oosPf">Blind OOS PF</option>
-                        <option value="oosNet">Blind OOS Net</option>
-                        <option value="overallPf">Overall PF</option>
-                        <option value="overallNet">Overall Net</option>
+                        <option value="oosPf">Blind Test Profit Factor</option>
+                        <option value="oosNet">Blind Test Profit ($)</option>
+                        <option value="overallPf">Total Profit Factor</option>
+                        <option value="overallNet">Total Profit ($)</option>
                       </select>
                     </label>
                     <label className="text-[10px] text-slate-400">Min Trades
