@@ -172,10 +172,13 @@ export async function POST(req: NextRequest) {
         );
       }
       await connectMt5Account(cfg, password);
+      cfg.enabled = true;
+      await saveGoldMt5Config(cfg, userId);
       const snapshot = await getMt5GoldSnapshot(cfg);
       return NextResponse.json({
         success: true,
         connected: true,
+        enabled: true,
         label: cfg.label,
         login: cfg.login,
         server: cfg.server,

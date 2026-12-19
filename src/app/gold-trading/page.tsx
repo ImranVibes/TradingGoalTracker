@@ -1632,7 +1632,7 @@ export default function GoldTradingPortalPage() {
                         setAccountMenuOpen(false);
                         try {
                           if (mt5Info?.hasCredentials || mt5Info?.connected) {
-                            if (!mt5Info.enabled) {
+                            if (!mt5Info.enabled || exnessInfo?.enabled) {
                               if (exnessInfo?.enabled) {
                                 await fetch("/api/gold-portal/exness", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "toggle", enabled: false }) }).catch(() => {});
                               }
@@ -4699,18 +4699,54 @@ export default function GoldTradingPortalPage() {
                 )}
 
                 <div className="flex items-center gap-2 pt-1">
+                  {(!mt5Info.enabled || exnessInfo?.enabled) && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (exnessInfo?.enabled) {
+                          await fetch("/api/gold-portal/exness", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ action: "toggle", enabled: false }),
+                          }).catch(() => {});
+                        }
+                        const res = await fetch("/api/gold-portal/mt5", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ action: "toggle", enabled: true }),
+                        });
+                        if (res.ok) {
+                          setMt5ModalFeedback({ type: "ok", text: "MT5 selected as active account!" });
+                          showToast("ok", `Switched to ${mt5Info.label || "MT5"}`);
+                          await refreshPortal(selectedTf);
+                          setShowMt5Modal(false);
+                        }
+                      }}
+                      className="flex-1 py-2 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 font-semibold"
+                    >
+                      Use MT5 (Select)
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={async () => {
+                      const nextEnabled = !mt5Info.enabled;
+                      if (nextEnabled && exnessInfo?.enabled) {
+                        await fetch("/api/gold-portal/exness", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ action: "toggle", enabled: false }),
+                        }).catch(() => {});
+                      }
                       const res = await fetch("/api/gold-portal/mt5", {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ action: "toggle", enabled: !mt5Info.enabled }),
+                        body: JSON.stringify({ action: "toggle", enabled: nextEnabled }),
                       });
                       if (res.ok) {
                         setMt5ModalFeedback({
                           type: "ok",
-                          text: mt5Info.enabled ? "MT5 paused — reverted to Binance/Demo." : "MT5 execution resumed!",
+                          text: nextEnabled ? "MT5 selected & resumed!" : "MT5 paused — reverted to Binance/Demo.",
                         });
                         refreshPortal(selectedTf);
                       }
@@ -4917,11 +4953,25 @@ export default function GoldTradingPortalPage() {
                     });
                     const d = await res.json();
                     if (d.success) {
+                      if (exnessInfo?.enabled) {
+                        await fetch("/api/gold-portal/exness", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ action: "toggle", enabled: false }),
+                        }).catch(() => {});
+                      }
+                      await fetch("/api/gold-portal/mt5", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ action: "toggle", enabled: true }),
+                      }).catch(() => {});
                       setMt5ModalFeedback({
                         type: "ok",
-                        text: `Resumed ${d.label} • ${d.symbol} • $${d.snapshot?.balance?.toFixed(2) ?? "0.00"}`,
+                        text: `Resumed & selected ${d.label} • ${d.symbol} • $${d.snapshot?.balance?.toFixed(2) ?? "0.00"}`,
                       });
-                      refreshPortal(selectedTf);
+                      showToast("ok", `Switched to ${d.label || "MT5"}`);
+                      await refreshPortal(selectedTf);
+                      setShowMt5Modal(false);
                     } else {
                       setMt5ModalFeedback({ type: "err", text: d.error || "Could not resume the account" });
                     }
