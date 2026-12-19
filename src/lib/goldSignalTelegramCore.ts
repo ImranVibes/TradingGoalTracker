@@ -63,8 +63,8 @@ export const DEFAULT_GOLD_TG_SIGNAL_CONFIG: GoldTelegramSignalConfig = {
   slMethod: "ATR_STRUCTURE",
   slAtrMultiplier: 1.35,
   fixedSlPips: 40,
-  tpTargetsCount: 3,
-  tp1Rr: 1.0,
+  tpTargetsCount: 1,
+  tp1Rr: 2.0,
   tp2Rr: 1.8,
   tp3Rr: 2.5,
   maxSignalsPerDay: 12,
@@ -335,14 +335,18 @@ export function formatTelegramSignalMessage(sig: {
     );
   }
 
+  const tpBlock =
+    sig.tpTargetsCount === 1
+      ? [`🎯 TP: ${sig.tp1.toFixed(2)} (+${tpDistPips(sig.tp1).toFixed(0)}p)${sig.tp1Hit ? " ✅" : ""}`]
+      : ["🎯 Targets (weighted 40/30/30):", ...tpLines];
+
   return [
     `${baseHeader}${statusBadge}`,
     "━━━━━━━━━━━━━━",
     `📍 Entry: ${sig.entryLow.toFixed(2)} – ${sig.entryHigh.toFixed(2)}`,
     slLine,
     "",
-    "🎯 Targets (weighted 40/30/30):",
-    ...tpLines,
+    ...tpBlock,
     "",
     `⚖️ Risk/Reward: 1:${Number(sig.rrRatio.toFixed(1))}`,
   ].join("\n");

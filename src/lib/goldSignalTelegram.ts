@@ -92,8 +92,8 @@ export const DEFAULT_GOLD_TG_SIGNAL_CONFIG: GoldTelegramSignalConfig = {
   slMethod: "ATR_STRUCTURE",
   slAtrMultiplier: 1.35,
   fixedSlPips: 40,
-  tpTargetsCount: 3,
-  tp1Rr: 1.0,
+  tpTargetsCount: 1,
+  tp1Rr: 2.0,
   tp2Rr: 1.8,
   tp3Rr: 2.5,
   maxSignalsPerDay: 12,
@@ -128,7 +128,7 @@ export const DEFAULT_GOLD_TG_SIGNAL_CONFIG: GoldTelegramSignalConfig = {
   milestoneAlertsEnabled: false,
   autoWrapCardEnabled: false,
   tradingStyle: "INTRADAY",
-  tgSettingsVersion: 2,
+  tgSettingsVersion: 3,
 };
 
 export type TelegramSignalStatus =
@@ -257,14 +257,16 @@ export async function getGoldTelegramSignalConfig(): Promise<GoldTelegramSignalC
   merged.entryZoneDistance = Math.max(0.1, Number(merged.entryZoneDistance) || 0.5);
   merged.pipSize = Math.max(0.001, Number(merged.pipSize) || 0.1);
   merged.tpTargetsCount = merged.tpTargetsCount === 1 || merged.tpTargetsCount === 2 ? merged.tpTargetsCount : 3;
-  // One-time v2 migration: turn off trailing/BE (proven net-negative on gold) & enable weighted TP1/TP2/TP3 accounting
-  if (saved && (saved.tgSettingsVersion ?? 1) < 2) {
+  // One-time v3 migration: turn off trailing/BE, enable partial TP safety, and switch to Single TP (best 5yr net)
+  if (saved && (saved.tgSettingsVersion ?? 1) < 3) {
     merged.trailingEnabled = false;
     merged.trailingNotifyEnabled = false;
     merged.breakevenEnabled = false;
     merged.profitLockEnabled = false;
     merged.partialTpAccountingEnabled = true;
-    merged.tgSettingsVersion = 2;
+    merged.tpTargetsCount = 1;
+    merged.tp1Rr = 2.0;
+    merged.tgSettingsVersion = 3;
     await setSettingValue(GOLD_TG_SIGNAL_CONFIG_KEY, merged);
   }
   return merged;
