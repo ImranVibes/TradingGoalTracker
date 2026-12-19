@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireGoldUser } from "@/lib/goldSession";
-import { loadCandlesRange, resampleCandles } from "@/lib/btDataStore";
+import { loadCandlesForTf } from "@/lib/btDataStore";
 import { parsePineInputs, runBacktest, runGridOptimizer } from "@/lib/btEngine";
 import { BT_TIMEFRAMES, type BtInputDef, type BtLanguage, type BtRunOptions, type BtSweepSpec, type BtTimeframe } from "@/lib/btTypes";
 
@@ -38,8 +38,7 @@ export async function POST(req: NextRequest) {
       lossStreakPauseHours: Number(body.options?.lossStreakPauseHours ?? 4),
     };
 
-    const raw1m = loadCandlesRange(symbol, fromTime, toTime);
-    const candles = resampleCandles(raw1m, timeframe);
+    const candles = loadCandlesForTf(symbol, timeframe, fromTime, toTime);
     if (candles.length < 30) {
       return NextResponse.json(
         { success: false, error: `Only ${candles.length} ${timeframe} candles available. Click "Sync Data" or upload a CSV in Data Manager.` },

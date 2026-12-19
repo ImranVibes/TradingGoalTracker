@@ -116,7 +116,7 @@ function formatDateShort(ts: number | null): string {
 export default function BacktesterPage() {
   const [symbol] = useState("XAUUSD");
   const [timeframe, setTimeframe] = useState<BtTimeframe>("5m");
-  const [rangeLabel, setRangeLabel] = useState("1mo");
+  const [rangeLabel, setRangeLabel] = useState("Max");
   const [customNum, setCustomNum] = useState("30");
   const [customUnit, setCustomUnit] = useState<"h" | "d" | "mo" | "y">("d");
   const [user, setUser] = useState<any>(null);

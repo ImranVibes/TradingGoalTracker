@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { spawn } from "node:child_process";
 import { requireGoldUser } from "@/lib/goldSession";
-import { loadCandlesRange, resampleCandles } from "@/lib/btDataStore";
+import { loadCandlesForTf } from "@/lib/btDataStore";
 import { simulateSignals } from "@/lib/btEngine";
 import { BT_TIMEFRAMES, type BtRunOptions, type BtTimeframe } from "@/lib/btTypes";
 
@@ -28,8 +28,7 @@ export async function POST(req: NextRequest) {
     const toTime = body.toTime ? Number(body.toTime) : undefined;
     const inputs = body.inputs && typeof body.inputs === "object" ? body.inputs : {};
 
-    const raw1m = loadCandlesRange(symbol, fromTime, toTime);
-    const candles = resampleCandles(raw1m, timeframe).slice(-5000);
+    const candles = loadCandlesForTf(symbol, timeframe, fromTime, toTime).slice(-5000);
     if (candles.length < 20) {
       return NextResponse.json({ success: false, error: "Not enough candles. Sync data first." }, { status: 400 });
     }

@@ -3,9 +3,8 @@ import { requireGoldUser } from "@/lib/goldSession";
 import {
   appendCandlesToStore,
   getDataStatus,
-  loadCandlesRange,
+  loadCandlesForTf,
   parseUploadedCandles,
-  resampleCandles,
   syncLatestFromSource,
 } from "@/lib/btDataStore";
 import { BT_TIMEFRAMES, type BtTimeframe } from "@/lib/btTypes";
@@ -30,8 +29,7 @@ export async function GET(req: NextRequest) {
   const toTime = sp.get("to") ? Number(sp.get("to")) : undefined;
   const maxBars = Math.min(8000, Math.max(100, Number(sp.get("limit") || 3000)));
 
-  const raw1m = loadCandlesRange(symbol, fromTime, toTime);
-  const resampled = resampleCandles(raw1m, tf);
+  const resampled = loadCandlesForTf(symbol, tf, fromTime, toTime);
   const sliced = resampled.length > maxBars ? resampled.slice(-maxBars) : resampled;
   return NextResponse.json({
     success: true,

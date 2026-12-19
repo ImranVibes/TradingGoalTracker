@@ -273,10 +273,88 @@ export function parseUploadedCandles(text: string): BtCandle[] {
   return out;
 }
 
+function tfChunkPath(symbol: string, nativeTf: "5m" | "1h" | "1d"): string {
+  return path.join(STORE_DIR, `${safeSymbol(symbol)}_native_${nativeTf}.json`);
+}
+
+function saveNativeTf(symbol: string, nativeTf: "5m" | "1h" | "1d", incoming: BtCandle[]): number {
+  ensureStoreDir();
+  const fp = tfChunkPath(symbol, nativeTf);
+  let existing: BtCandle[] = [];
+  if (fs.existsSync(fp)) {
+    try { existing = JSON.parse(fs.readFileSync(fp, "utf8")); } catch { existing = []; }
+  }
+  const { candles } = validateAndRepairCandles([...existing, ...incoming]);
+  const tmp = `${fp}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(candles));
+  fs.renameSync(tmp, fp);
+  return candles.length;
+}
+
+export function loadCandlesForTf(symbol: string, tf: BtTimeframe, fromTime?: number, toTime?: number): BtCandle[] {
+  const sym = safeSymbol(symbol);
+  const mins = tfToMinutes(tf);
+  // Prefer deeper native archive when 1m archive is shorter than native TF history
+  const raw1m = loadCandlesRange(sym, fromTime, toTime);
+  const resFrom1m = resampleCandles(raw1m, tf);
+
+  let nativeTf: "5m" | "1h" | "1d" | null = null;
+  if (tf === "1d") nativeTf = "1d";
+  else if (mins >= 60) nativeTf = "1h";
+  else if (mins % 5 === 0) nativeTf = "5m";
+
+  if (!nativeTf) return resFrom1m;
+  const fp = tfChunkPath(sym, nativeTf);
+  if (!fs.existsSync(fp)) return resFrom1m;
+  try {
+    const rawNative: BtCandle[] = JSON.parse(fs.readFileSync(fp, "utf8"));
+    const filtered = rawNative.filter((k) => (!fromTime || k.time >= fromTime) && (!toTime || k.time <= toTime));
+    const resNative = nativeTf === tf ? filtered : resampleCandles(filtered, tf);
+    // Use whichever series covers more real candles
+    if (resNative.length >= resFrom1m.length) return resNative;
+    return resFrom1m;
+  } catch {
+    return resFrom1m;
+  }
+}
+
+export async function syncNativeTfHistory(symbol: string): Promise<{ counts: Record<string, number> }> {
+  const sym = safeSymbol(symbol);
+  const ticker = sym === "XAUUSD" ? "GC%3DF" : sym;
+  const now = Math.floor(Date.now() / 1000);
+  const counts: Record<string, number> = {};
+
+  const specs: Array<{ tf: "5m" | "1h" | "1d"; interval: string; start: number }> = [
+    { tf: "5m", interval: "5m", start: now - 58 * 86400 },
+    { tf: "1h", interval: "1h", start: now - 720 * 86400 },
+    { tf: "1d", interval: "1d", start: Math.floor(Date.parse("2000-01-01T00:00:00Z") / 1000) },
+  ];
+
+  for (const s of specs) {
+    try {
+      const url = `https://query1.finance.yahoo.com/v8/finance/chart/${ticker}?interval=${s.interval}&period1=${s.start}&period2=${now}&includePrePost=false`;
+      const res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0" }, cache: "no-store" });
+      if (!res.ok) continue;
+      const j = await res.json();
+      const r = j?.chart?.result?.[0];
+      const q = r?.indicators?.quote?.[0];
+      if (!r?.timestamp || !q) continue;
+      const bars: BtCandle[] = [];
+      for (let i = 0; i < r.timestamp.length; i++) {
+        const o = q.open[i], h = q.high[i], l = q.low[i], c = q.close[i], v = q.volume[i];
+        if ([o, h, l, c].some((x) => typeof x !== "number")) continue;
+        bars.push({ time: r.timestamp[i], open: o, high: h, low: l, close: c, volume: v || 0 });
+      }
+      if (bars.length > 0) {
+        counts[s.tf] = saveNativeTf(sym, s.tf, bars);
+      }
+    } catch {}
+  }
+  return { counts };
+}
+
 /**
- * Sync latest 1m candles from a single canonical source:
- * 1) Tries Dukascopy spot XAUUSD check if explicitly requested (with graceful status report).
- * 2) Syncs Yahoo GC=F 1m (up to ~30 days) when store is empty or already using Yahoo GC=F.
+ * Sync latest 1m candles + deep native 5m (60d), 1h (2y -> 4h!), and 1d (25y) archives.
  * Never mixes two different price bases into the same archive!
  */
 export async function syncLatestFromSource(symbol: string, days = 29): Promise<{ status: BtDataStatus; added: number; note: string }> {
@@ -307,7 +385,10 @@ export async function syncLatestFromSource(symbol: string, days = 29): Promise<{
     } catch {}
   }
 
-  if (chunks.length === 0) {
+  // Also pull deep native 5m (60d), 1h (2y for 1h & 4h!), and 1d (since 2000!)
+  const { counts } = await syncNativeTfHistory(sym);
+
+  if (chunks.length === 0 && Object.keys(counts).length === 0) {
     return {
       status: getDataStatus(sym),
       added: 0,
@@ -316,11 +397,14 @@ export async function syncLatestFromSource(symbol: string, days = 29): Promise<{
   }
 
   const prevCount = existing?.candleCount || 0;
-  const status = appendCandlesToStore(sym, chunks, existing?.source && existing.source !== "Not synced yet" ? existing.source : "Yahoo Finance (GC=F 1m)");
+  const status = chunks.length > 0
+    ? appendCandlesToStore(sym, chunks, existing?.source && existing.source !== "Not synced yet" ? existing.source : "Yahoo Finance (GC=F)")
+    : getDataStatus(sym);
   const added = Math.max(0, status.candleCount - prevCount);
+  const extra = Object.entries(counts).map(([k, v]) => `${k}:${v}`).join(", ");
   return {
     status,
     added,
-    note: `Synced ${chunks.length} bars (${added} new unique). Archive spans ${status.months} month(s). Upload a Dukascopy/HistData CSV anytime to extend up to 23 years.`,
+    note: `Synced 1m (+${added} new)${extra ? ` + deep native (${extra})` : ""}. Upload a 1m CSV anytime for 17–23yr 1m–14m history.`,
   };
 }
