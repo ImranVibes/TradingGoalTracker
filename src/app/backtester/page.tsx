@@ -1201,6 +1201,33 @@ export default function BacktesterPage() {
 
             {rightTab === "inputs" && (
               <>
+                <div className="rounded-lg bg-slate-900/70 border border-sky-500/35 p-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold text-sky-300 uppercase">Active Indicator</span>
+                    <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 font-mono text-[9px] font-bold">{language}</span>
+                  </div>
+                  <select
+                    value={activeScriptId}
+                    onChange={(e) => {
+                      const s = scripts.find((x) => x.id === e.target.value);
+                      if (!s) return;
+                      setActiveScriptId(s.id);
+                      setScriptName(s.name);
+                      setLanguage(s.language);
+                      setCode(s.code);
+                      if (s.defaultParams) setInputs(s.defaultParams);
+                      setSweeps({});
+                      setResult(null);
+                      setOptRows([]);
+                    }}
+                    className="w-full bg-[#070b13] border border-slate-800 rounded px-2 py-1.5 text-white font-semibold text-[11px]"
+                  >
+                    {scripts.map((s) => (
+                      <option key={s.id} value={s.id}>{s.name} [{s.language}]</option>
+                    ))}
+                  </select>
+                </div>
+
                 <div className="rounded-lg bg-slate-900/70 border border-slate-800 p-2.5 space-y-2">
                   <div className="text-[10px] font-bold text-slate-400 uppercase">Asset, Timeframe &amp; Data Range</div>
                   <div className="grid grid-cols-2 gap-1.5">
