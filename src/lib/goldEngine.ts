@@ -58,6 +58,10 @@ export interface GoldPortalConfig {
   dayOfWeekBiasEnabled?: boolean;
   smartWickReentryEnabled?: boolean;
   rollingAutoThrottleEnabled?: boolean;
+  /** Automatically pause new entries for N hours after M consecutive losses. */
+  lossStreakPauseEnabled?: boolean;
+  lossStreakPauseAfter?: number;
+  lossStreakPauseHours?: number;
   oppositeFlowEarlyExitEnabled?: boolean;
   progressiveTrailingEnabled?: boolean;
   riskPerTradePct: number;
@@ -281,6 +285,9 @@ export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
   dayOfWeekBiasEnabled: true,
   smartWickReentryEnabled: true,
   rollingAutoThrottleEnabled: true,
+  lossStreakPauseEnabled: true,
+  lossStreakPauseAfter: 3,
+  lossStreakPauseHours: 4,
   oppositeFlowEarlyExitEnabled: false,
   progressiveTrailingEnabled: false,
   strategySetVersion: STRATEGY_SET_VERSION,

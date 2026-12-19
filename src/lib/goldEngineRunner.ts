@@ -1380,6 +1380,22 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
             if (cb.blocked) blockReason = cb.reason || `${brokerTag} circuit breaker triggered`;
             else if (config.dailyProfitTargetEnabled && liveDailyPnl >= (config.dailyProfitTargetUsd ?? 70)) {
               blockReason = `Daily profit target ($${(config.dailyProfitTargetUsd ?? 70).toFixed(2)}) reached — profits locked until tomorrow`;
+            } else if (config.lossStreakPauseEnabled !== false) {
+              const pauseAfter = Math.max(1, config.lossStreakPauseAfter ?? 3);
+              const pauseMs = Math.max(1, config.lossStreakPauseHours ?? 4) * 3600 * 1000;
+              const streak = consecutiveLosses(liveDeals);
+              if (streak >= pauseAfter) {
+                const newestTs = liveDeals.reduce((mx, d) => {
+                  const t = Number(d.timeMs ?? (d as unknown as { timestamp?: number }).timestamp ?? 0);
+                  return t > mx ? t : mx;
+                }, 0);
+                if (newestTs > 0 && now - newestTs < pauseMs) {
+                  const remMins = Math.ceil((pauseMs - (now - newestTs)) / 60000);
+                  const remH = Math.floor(remMins / 60);
+                  const remM = remMins % 60;
+                  blockReason = `Loss-streak cool-off (${streak} consecutive losses) — resumes in ${remH}h ${remM}m`;
+                }
+              }
             }
           }
         } else if (!blockReason && isBinanceLive && binanceSnap && binanceCfg) {
@@ -1415,6 +1431,21 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
             blockReason = `Margin usage (${demoPreMetrics.marginUsagePct}%) exceeds cap`;
           } else if (config.dailyProfitTargetEnabled && demoPreMetrics.dailyPnl >= (config.dailyProfitTargetUsd ?? 70)) {
             blockReason = `Daily profit target ($${(config.dailyProfitTargetUsd ?? 70).toFixed(2)}) reached — profits locked until tomorrow`;
+          } else if (config.lossStreakPauseEnabled !== false) {
+            const pauseAfter = Math.max(1, config.lossStreakPauseAfter ?? 3);
+            const pauseMs = Math.max(1, config.lossStreakPauseHours ?? 4) * 3600 * 1000;
+            if (demoPreMetrics.consecutiveLosses >= pauseAfter) {
+              const newestTs = (localDemo.closedTrades || []).reduce((mx, t) => {
+                const ts = Number(t.exitTime ?? 0);
+                return ts > mx ? ts : mx;
+              }, 0);
+              if (newestTs > 0 && now - newestTs < pauseMs) {
+                const remMins = Math.ceil((pauseMs - (now - newestTs)) / 60000);
+                const remH = Math.floor(remMins / 60);
+                const remM = remMins % 60;
+                blockReason = `Loss-streak cool-off (${demoPreMetrics.consecutiveLosses} consecutive losses) — resumes in ${remH}h ${remM}m`;
+              }
+            }
           }
         }
 

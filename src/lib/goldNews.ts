@@ -14,11 +14,11 @@ export interface GoldNewsRestrictions {
 
 export const DEFAULT_NEWS_RESTRICTIONS: GoldNewsRestrictions = {
   enabled: true,
-  veryHighMins: 30,
-  highMins: 30,
-  mediumMins: 10,
+  veryHighMins: 45,
+  highMins: 45,
+  mediumMins: 15,
   lowMins: 0,
-  blockUsdOnly: false,
+  blockUsdOnly: true,
 };
 
 export const NEWS_RESTRICTIONS_KEY = "gold_news_restrictions_v1";
