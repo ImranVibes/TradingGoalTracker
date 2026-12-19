@@ -74,6 +74,10 @@ export interface GoldPortalConfig {
   dailyProfitTargetEnabled?: boolean;
   dailyProfitTargetUsd?: number;
   autoEquityLotScalingEnabled?: boolean;
+  /** Balance step in USD per +0.01 lot when Auto Lot Growth is ON (scales UP and DOWN). */
+  autoLotStepUsd?: number;
+  /** Maximum lot size allowed when Auto Lot Growth is ON (capped 0.01..1.00). */
+  autoLotMaxLots?: number;
   maxSpreadUsd: number;
   /** Total notional exposure cap in USD across all gold positions. */
   maxExposureUsd?: number;
@@ -275,6 +279,8 @@ export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
   dailyProfitTargetEnabled: false,
   dailyProfitTargetUsd: 70,
   autoEquityLotScalingEnabled: false,
+  autoLotStepUsd: 500,
+  autoLotMaxLots: 0.50,
   maxSpreadUsd: 0.75,
   cooldownMinutes: 3,
   autoBreakeven: false,
@@ -380,9 +386,31 @@ export async function getGoldPortalConfig(userId?: string): Promise<GoldPortalCo
   return merged;
 }
 
+/**
+ * Computes lot size dynamically from live equity when Auto Lot Growth is enabled.
+ * Automatically scales UP as balance grows AND DOWN if balance drops, protecting small accounts.
+ * Example with step=$500: $0-$999 -> 0.01 | $1,000-$1,499 -> 0.02 | $1,500-$1,999 -> 0.03.
+ */
+export function computeAutoScaledLots(
+  equity: number,
+  config: Pick<GoldPortalConfig, "autoLotStepUsd" | "autoLotMaxLots">
+): number {
+  const stepUsd = Math.max(100, Math.min(50000, Number(config.autoLotStepUsd) || 500));
+  const capLots = Math.max(0.01, Math.min(1.0, Number(config.autoLotMaxLots) || 0.5));
+  const safeEq = Number.isFinite(equity) && equity > 0 ? equity : 0;
+  const rawLots = Math.floor(safeEq / stepUsd) * 0.01;
+  return Number(Math.max(0.01, Math.min(capLots, rawLots)).toFixed(2));
+}
+
 export async function saveGoldPortalConfig(cfg: Partial<GoldPortalConfig>, userId?: string): Promise<GoldPortalConfig> {
   const current = await getGoldPortalConfig(userId);
-  const merged = { ...current, ...cfg };
+  const merged: GoldPortalConfig = { ...current, ...cfg };
+  if (cfg.autoLotStepUsd !== undefined) {
+    merged.autoLotStepUsd = Math.max(100, Math.min(50000, Math.round(Number(cfg.autoLotStepUsd) || 500)));
+  }
+  if (cfg.autoLotMaxLots !== undefined) {
+    merged.autoLotMaxLots = Number(Math.max(0.01, Math.min(1.0, Number(cfg.autoLotMaxLots) || 0.5)).toFixed(2));
+  }
   await setSettingValue(goldScopedKey(GOLD_CONFIG_KEY, userId), merged);
   return merged;
 }

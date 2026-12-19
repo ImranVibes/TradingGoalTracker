@@ -4,6 +4,7 @@
 } from "@/lib/ctrader";
 import {
   analyzeGoldSignals,
+  computeAutoScaledLots,
   getCurrentTradingSession,
   getGoldEngineState,
   getGoldPortalConfig,
@@ -1586,12 +1587,15 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
                 : topSignal.confidence >= 75
                 ? 1.0
                 : 0.65) * throttle.sizeMultiplier;
+            const autoCapLots = config.autoEquityLotScalingEnabled
+              ? Math.max(0.01, Math.min(1.0, Number(config.autoLotMaxLots) || 0.5))
+              : config.maxLots;
             const baseScaledLots = config.autoEquityLotScalingEnabled
-              ? Math.max(0.01, Math.min(config.maxLots, Math.floor(Math.max(50, activeBrokerSnap.equity) / 100) * 0.01))
+              ? computeAutoScaledLots(activeBrokerSnap.equity, config)
               : topSignal.suggestedLots;
             const mt5Lots = Math.max(
               0.01,
-              Math.min(config.maxLots, Number((baseScaledLots * dynMult).toFixed(2)))
+              Math.min(autoCapLots, Number((baseScaledLots * (config.autoEquityLotScalingEnabled ? 1.0 : dynMult)).toFixed(2)))
             );
             const estMarginUsd = (livePrice * mt5Lots * 100) / Math.max(1, activeBrokerSnap.leverage || 200);
             if (activeBrokerSnap.freeMargin <= 0 || activeBrokerSnap.freeMargin < estMarginUsd * 1.05) {
@@ -1880,12 +1884,15 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
                 : topSignal.confidence >= 75
                 ? 1.0
                 : 0.65) * throttle.sizeMultiplier;
+            const autoDemoCapLots = config.autoEquityLotScalingEnabled
+              ? Math.max(0.01, Math.min(1.0, Number(config.autoLotMaxLots) || 0.5))
+              : config.maxLots;
             const baseScaledDemoLots = config.autoEquityLotScalingEnabled
-              ? Math.max(0.01, Math.min(config.maxLots, Math.floor(Math.max(50, demoPreMetrics.equity) / 100) * 0.01))
+              ? computeAutoScaledLots(demoPreMetrics.equity, config)
               : topSignal.suggestedLots;
           const adjLots = Math.max(
             0.01,
-            Math.min(config.maxLots, Number((baseScaledDemoLots * dynMult).toFixed(2)))
+            Math.min(autoDemoCapLots, Number((baseScaledDemoLots * (config.autoEquityLotScalingEnabled ? 1.0 : dynMult)).toFixed(2)))
           );
           const entryEnv = buildEntryForensicEnv({
             candles,

@@ -3950,6 +3950,11 @@ export default function GoldTradingPortalPage() {
                       label: "Block if 0.01 lot > 1.5x Risk Cap",
                       tip: "Skips trades when even the minimum 0.01 lot would risk more than 1.5x your target Risk %.",
                     },
+                    {
+                      key: "autoEquityLotScalingEnabled",
+                      label: "Auto Lot Growth (scales UP & DOWN with balance)",
+                      tip: "ON = adds +0.01 lot each time your live equity crosses a balance step, and automatically drops back down if your balance falls.",
+                    },
                   ].map((item) => (
                     <label key={item.key} className="flex items-center justify-between cursor-pointer">
                       <span className="text-slate-300 inline-flex items-center gap-1.5">
@@ -3964,6 +3969,49 @@ export default function GoldTradingPortalPage() {
                       />
                     </label>
                   ))}
+                  {config.autoEquityLotScalingEnabled && (() => {
+                    const stepUsd = Math.max(100, Number((config as any).autoLotStepUsd) || 500);
+                    const capLots = Math.max(0.01, Math.min(1.0, Number((config as any).autoLotMaxLots) || 0.5));
+                    return (
+                      <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 space-y-2">
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <label className="space-y-1">
+                            <span className="text-[11px] text-slate-400">Balance per +0.01 Lot ($)</span>
+                            <input
+                              type="number"
+                              min={100}
+                              max={50000}
+                              step={50}
+                              value={stepUsd}
+                              onChange={(e) =>
+                                updateConfig({ autoLotStepUsd: Math.max(100, Number(e.target.value) || 500) } as any)
+                              }
+                              className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                            />
+                          </label>
+                          <label className="space-y-1">
+                            <span className="text-[11px] text-slate-400">Max Auto Lot Cap</span>
+                            <input
+                              type="number"
+                              min={0.01}
+                              max={1.0}
+                              step={0.01}
+                              value={capLots}
+                              onChange={(e) =>
+                                updateConfig({
+                                  autoLotMaxLots: Number(Math.max(0.01, Math.min(1.0, Number(e.target.value) || 0.5)).toFixed(2)),
+                                } as any)
+                              }
+                              className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                            />
+                          </label>
+                        </div>
+                        <p className="text-[10px] text-amber-200/80 leading-relaxed">
+                          &lt;${stepUsd * 2}: <strong>0.01</strong> · ${stepUsd * 2}: <strong>0.02</strong> · ${stepUsd * 3}: <strong>0.03</strong> (max <strong>{capLots.toFixed(2)}</strong>). Automatically scales <strong>down</strong> if balance drops.
+                        </p>
+                      </div>
+                    );
+                  })()}
                 </div>
                 </>
                 )}
