@@ -274,14 +274,14 @@ export default function BacktesterPage() {
     if (Array.isArray(d.candles)) setCandles(d.candles);
   }, [symbol, getFromTime]);
 
-  // Initial load: user, scripts, drawings, data status
+  // Initial mount load ONLY (prevents symbol switch from resetting active script/timeframe!)
   useEffect(() => {
     (async () => {
       const [meR, scR, drR, daR] = await Promise.all([
         fetch("/api/gold-auth/me").then((r) => r.json()).catch(() => null),
         fetch("/api/bt/scripts").then((r) => r.json()).catch(() => null),
-        fetch(`/api/bt/drawings?symbol=${symbol}`).then((r) => r.json()).catch(() => null),
-        fetch(`/api/bt/data?symbol=${symbol}&candles=1&tf=5m&limit=2500`).then((r) => r.json()).catch(() => null),
+        fetch(`/api/bt/drawings?symbol=XAUUSD`).then((r) => r.json()).catch(() => null),
+        fetch(`/api/bt/data?symbol=XAUUSD&candles=1&tf=5m&limit=2500`).then((r) => r.json()).catch(() => null),
       ]);
       if (meR?.user) setUser(meR.user);
       if (scR?.scripts?.length) {
@@ -298,7 +298,8 @@ export default function BacktesterPage() {
       if (Array.isArray(daR?.cachedSymbols)) setCachedSymbols(daR.cachedSymbols);
       if (Array.isArray(daR?.candles)) setCandles(daR.candles);
     })();
-  }, [symbol]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Reload candles whenever timeframe or range changes
   useEffect(() => {
@@ -865,8 +866,28 @@ export default function BacktesterPage() {
                 }}
               />
             )}
+            {visibleCandles.length > 0 && (
+              <div className="absolute top-2 left-2 z-20 pointer-events-none flex flex-wrap items-center gap-2 bg-[#0b101b]/80 backdrop-blur-sm border border-slate-800/80 rounded-md px-2.5 py-1 font-mono text-[10px]">
+                <span className="font-bold text-white">{symbol} • {timeframe}</span>
+                {(() => {
+                  const last = visibleCandles[visibleCandles.length - 1];
+                  const up = last.close >= last.open;
+                  return (
+                    <span className={up ? "text-emerald-400" : "text-rose-400"}>
+                      O {last.open.toFixed(2)} H {last.high.toFixed(2)} L {last.low.toFixed(2)} C {last.close.toFixed(2)}
+                    </span>
+                  );
+                })()}
+                <span className="text-sky-300 border-l border-slate-700 pl-2">{scriptName}</span>
+                {result && (result.timeframe !== timeframe || result.symbol !== symbol) && (
+                  <span className="text-amber-300 bg-amber-500/15 px-1.5 rounded">
+                    Showing {result.symbol}/{result.timeframe} result — click Run
+                  </span>
+                )}
+              </div>
+            )}
             {result?.warnings && result.warnings.length > 0 && (
-              <div className="absolute top-2 left-2 z-20 bg-amber-950/90 border border-amber-500/40 text-amber-200 px-2.5 py-1 rounded text-[10px] max-w-md">
+              <div className="absolute top-10 left-2 z-20 bg-amber-950/90 border border-amber-500/40 text-amber-200 px-2.5 py-1 rounded text-[10px] max-w-md">
                 {result.warnings[0]}
               </div>
             )}
@@ -965,7 +986,37 @@ export default function BacktesterPage() {
                 )}
 
                 {bottomTab === "trades" && (
-                  <table className="w-full text-left font-mono text-[11px]">
+                  <div className="space-y-2">
+                    {(result?.trades?.length || 0) > 0 && (
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const rows = [
+                              ["ID","Side","Segment","EntryTime","ExitTime","EntryPrice","ExitPrice","SL","TP1","ExitType","R","MFE_R","MAE_R","NetPnL"].join(","),
+                              ...(result?.trades || []).map((t) => [
+                                t.id, t.side, t.segment,
+                                new Date(t.entryTime * 1000).toISOString(),
+                                new Date(t.exitTime * 1000).toISOString(),
+                                t.entryPrice, t.exitPrice, t.sl, t.tp1, t.exitType,
+                                t.rMultiple, t.mfeR, t.maeR, t.netPnl,
+                              ].join(",")),
+                            ].join("\n");
+                            const blob = new Blob([rows], { type: "text/csv;charset=utf-8;" });
+                            const url = URL.createObjectURL(blob);
+                            const a = document.createElement("a");
+                            a.href = url;
+                            a.download = `${result?.symbol}_${result?.timeframe}_trades.csv`;
+                            a.click();
+                            URL.revokeObjectURL(url);
+                          }}
+                          className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 text-[10px] font-semibold"
+                        >
+                          Export Trades CSV
+                        </button>
+                      </div>
+                    )}
+                    <table className="w-full text-left font-mono text-[11px]">
                     <thead className="text-slate-400 border-b border-slate-800">
                       <tr>
                         <th className="py-1 pr-2">#</th>
@@ -1006,7 +1057,8 @@ export default function BacktesterPage() {
                         </tr>
                       ))}
                     </tbody>
-                  </table>
+                    </table>
+                  </div>
                 )}
 
                 {bottomTab === "combos" && (

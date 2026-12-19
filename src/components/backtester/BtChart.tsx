@@ -475,6 +475,10 @@ export const BtChart: React.FC<Props> = ({
           }
 
           if (d.type === "vline" && d.points[0]) {
+            const cs = candlesRef.current;
+            if (cs.length > 0 && (d.points[0].time < cs[0].time - 3600 || d.points[0].time > cs[cs.length - 1].time + 3600)) {
+              return null;
+            }
             const p1 = toXY(d.points[0]);
             if (!p1) return null;
             return (
@@ -489,7 +493,19 @@ export const BtChart: React.FC<Props> = ({
             const p1 = toXY(d.points[0]);
             if (!p1) return null;
             return (
-              <g key={d.id} style={{ pointerEvents: interactive ? "auto" : "none", cursor: interactive ? "move" : "default" }} onPointerDown={(e) => startDrag(e, d, "move")}>
+              <g
+                key={d.id}
+                style={{ pointerEvents: interactive ? "auto" : "none", cursor: interactive ? "move" : "default" }}
+                onPointerDown={(e) => startDrag(e, d, "move")}
+                onDoubleClick={(e) => {
+                  if (!interactive) return;
+                  e.stopPropagation();
+                  const nextTxt = window.prompt("Edit chart note:", d.text || "");
+                  if (nextTxt !== null && nextTxt.trim()) {
+                    onUpdateDrawings(drawingsRef.current.map((item) => item.id === d.id ? { ...item, text: nextTxt.trim().slice(0, 60) } : item));
+                  }
+                }}
+              >
                 <rect x={p1.x - 4} y={p1.y - 14} width={Math.max(44, (d.text?.length || 4) * 6.8 + 12)} height={19} rx={4} fill="#0f172a" fillOpacity={0.94} stroke={isSel ? "#ffffff" : d.color} strokeWidth={isSel ? 1.8 : 1} />
                 <text x={p1.x + 2} y={p1.y - 1} fill="#f8fafc" fontSize={10.5} fontWeight={600}>{d.text}</text>
               </g>
