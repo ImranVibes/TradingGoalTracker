@@ -27,7 +27,7 @@ export const Sidebar: React.FC = () => {
             const isActive = pathname === item.href;
             const Icon = item.icon;
 
-            const isExternalSso = item.id === "gold-trading";
+            const isExternalSso = item.id === "gold-trading" || item.id === "backtesting";
             const cls = cn(
               "flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition-all group",
               isActive

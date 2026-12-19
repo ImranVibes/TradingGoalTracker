@@ -147,6 +147,14 @@ export const ALL_SIDEBAR_ITEMS: SidebarItemDef[] = [
     category: "Tools",
   },
   {
+    id: "backtesting",
+    name: "Backtesting",
+    href: "/api/bt-auth/sso-handoff",
+    icon: BarChart3,
+    badge: "Lab",
+    category: "Tools",
+  },
+  {
     id: "binary-trading",
     name: "Binary Trading",
     href: "/binary-trading",

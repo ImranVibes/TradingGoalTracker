@@ -20,14 +20,17 @@ const PUBLIC_PATHS = [
   "/api/gold-auth/logout",
   "/api/gold-auth/sso",
   "/api/gold-auth/me",
+  "/api/bt-auth/sso",
   "/api/health",
 ];
 
 const BINARY_HOST = (process.env.BINARY_APP_HOST || "binary.vibetools.digital").toLowerCase();
 const GOLD_HOST = (process.env.GOLD_APP_HOST || "gold.vibetools.digital").toLowerCase();
+const BT_HOST = (process.env.BT_APP_HOST || "backtester.vibetools.digital").toLowerCase();
 const MAIN_HOST = (process.env.MAIN_APP_HOST || "trading.vibetools.digital").toLowerCase();
 const BINARY_ORIGIN = process.env.BINARY_APP_ORIGIN || `https://${BINARY_HOST}`;
 const GOLD_ORIGIN = process.env.GOLD_APP_ORIGIN || `https://${GOLD_HOST}`;
+const BT_ORIGIN = process.env.BT_APP_ORIGIN || `https://${BT_HOST}`;
 const MAIN_ORIGIN = process.env.MAIN_APP_ORIGIN || `https://${MAIN_HOST}`;
 
 function isStaticPath(pathname: string): boolean {
@@ -98,6 +101,31 @@ function isGoldSurface(pathname: string): boolean {
   return false;
 }
 
+function isBtSurface(pathname: string): boolean {
+  if (isStaticPath(pathname)) return true;
+  if (
+    pathname === "/" ||
+    pathname === "/backtester" ||
+    pathname.startsWith("/backtester/") ||
+    pathname === "/gold-login" ||
+    pathname === "/gold-register" ||
+    pathname === "/gold-profile" ||
+    pathname === "/gold-admin" ||
+    pathname === "/login" ||
+    pathname === "/register" ||
+    pathname === "/admin"
+  ) {
+    return true;
+  }
+  if (pathname.startsWith("/api/bt/")) return true;
+  if (pathname.startsWith("/api/bt-auth/") && pathname !== "/api/bt-auth/sso-handoff") return true;
+  if (pathname.startsWith("/api/gold-auth/") && pathname !== "/api/gold-auth/sso-handoff") return true;
+  if (pathname.startsWith("/api/gold-admin/")) return true;
+  if (pathname.startsWith("/api/gold-portal/config")) return true;
+  if (pathname === "/api/health") return true;
+  return false;
+}
+
 export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
   const hostname = (req.headers.get("host") || "").split(":")[0].toLowerCase();
@@ -108,6 +136,37 @@ export async function middleware(req: NextRequest) {
 
   const onBinaryHost = hostname === BINARY_HOST || hostname.startsWith("binary.");
   const onGoldHost = hostname === GOLD_HOST || hostname.startsWith("gold.");
+  const onBtHost = hostname === BT_HOST || hostname.startsWith("backtester.");
+
+  // Keep Backtester subdomain strictly isolated
+  if (onBtHost) {
+    if (!isBtSurface(pathname)) {
+      if (pathname.startsWith("/api/")) {
+        return applySecurityHeaders(
+          NextResponse.json({ success: false, error: "Not available on Backtester host" }, { status: 403 })
+        );
+      }
+      const dest = req.nextUrl.clone();
+      dest.pathname = "/backtester";
+      dest.search = "";
+      return applySecurityHeaders(NextResponse.redirect(dest));
+    }
+    if (pathname === "/login") {
+      const dest = req.nextUrl.clone();
+      dest.pathname = "/gold-login";
+      return applySecurityHeaders(NextResponse.redirect(dest));
+    }
+    if (pathname === "/register") {
+      const dest = req.nextUrl.clone();
+      dest.pathname = "/gold-register";
+      return applySecurityHeaders(NextResponse.redirect(dest));
+    }
+    if (pathname === "/admin") {
+      const dest = req.nextUrl.clone();
+      dest.pathname = "/gold-admin";
+      return applySecurityHeaders(NextResponse.redirect(dest));
+    }
+  }
 
   // Keep Gold subdomain strictly isolated from Trading Journal and Binary Trading
   if (onGoldHost) {
@@ -188,6 +247,37 @@ export async function middleware(req: NextRequest) {
     url.pathname = hasGoldAccess ? "/gold-trading" : "/gold-login";
     url.search = "";
     return applySecurityHeaders(hasGoldAccess ? NextResponse.rewrite(url) : NextResponse.redirect(url));
+  }
+
+  if (onBtHost && pathname === "/") {
+    const url = req.nextUrl.clone();
+    url.pathname = hasGoldAccess ? "/backtester" : "/gold-login";
+    url.search = "";
+    return applySecurityHeaders(hasGoldAccess ? NextResponse.rewrite(url) : NextResponse.redirect(url));
+  }
+
+  if (
+    pathname === "/backtester" ||
+    pathname.startsWith("/backtester/") ||
+    pathname.startsWith("/api/bt/")
+  ) {
+    if (!hasGoldAccess) {
+      if (pathname.startsWith("/api/")) {
+        return applySecurityHeaders(
+          NextResponse.json({ success: false, error: "Authentication required" }, { status: 401 })
+        );
+      }
+      const loginUrl = req.nextUrl.clone();
+      loginUrl.pathname = "/gold-login";
+      loginUrl.search = "";
+      return applySecurityHeaders(NextResponse.redirect(loginUrl));
+    }
+    return applySecurityHeaders(NextResponse.next());
+  }
+
+  // Redirect bare /backtester on main production host to backtester.vibetools.digital
+  if (!onBtHost && hostname === MAIN_HOST && pathname.startsWith("/backtester")) {
+    return applySecurityHeaders(NextResponse.redirect(new URL("/backtester", BT_ORIGIN)));
   }
 
   // Gold routes use Gold auth (or Journal Admin)
