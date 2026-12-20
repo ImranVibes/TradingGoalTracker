@@ -954,11 +954,11 @@ export async function processTelegramSignalTick(params: {
       const entryPx = sig.filledPrice ?? sig.entryMid;
       if (sig.tp1Hit) {
         const tp1P = priceDeltaToPips(Math.abs(sig.tp1 - entryPx), cfg.pipSize);
-        tpSecuredParts.push(`TP1 +${tp1P.toFixed(1)}p`);
+        tpSecuredParts.push(`TP1 +${tp1P.toFixed(1)} pips`);
       }
       if (sig.tp2Hit && sig.tp2 !== null) {
         const tp2P = priceDeltaToPips(Math.abs(sig.tp2 - entryPx), cfg.pipSize);
-        tpSecuredParts.push(`TP2 +${tp2P.toFixed(1)}p`);
+        tpSecuredParts.push(`TP2 +${tp2P.toFixed(1)} pips`);
       }
       const partialNote =
         tpSecuredParts.length > 0
@@ -1128,6 +1128,11 @@ export async function processTelegramSignalTick(params: {
   }
 
   if (cfg.autoSignalsEnabled) {
+    const dtNow = new Date(now);
+    const utcDay = dtNow.getUTCDay();
+    const utcHour = dtNow.getUTCHours();
+    // Block Telegram signals while Gold (XAU/USD) market is closed: Friday 22:00 UTC -> Sunday 22:00 UTC
+    const weekendClosed = utcDay === 6 || (utcDay === 5 && utcHour >= 22) || (utcDay === 0 && utcHour < 22);
     const condAllowed =
       cfg.allowedMarketConditions.includes("ALL") ||
       cfg.allowedMarketConditions.includes(analysis.overview.condition);
@@ -1135,7 +1140,7 @@ export async function processTelegramSignalTick(params: {
     const dailyCapOk = state.dailyPublishedCount < cfg.maxSignalsPerDay;
     const newsOk = cfg.allowDuringHighImpactNews || !newsLocked;
 
-    if (condAllowed && cooldownOk && dailyCapOk && newsOk) {
+    if (!weekendClosed && condAllowed && cooldownOk && dailyCapOk && newsOk) {
       const pickFromList = (list?: GoldSignal[]) =>
         list?.find((s) => {
           if (s.id.startsWith("MONITOR_") || s.status !== "ACTIVE") return false;

@@ -319,25 +319,25 @@ export function formatTelegramSignalMessage(sig: {
   const slChanged = Math.abs(slVal - sig.initialSl) >= 0.01;
   const slLine = slChanged
     ? `🛑 SL: ${slVal.toFixed(2)} (was ${sig.initialSl.toFixed(2)})`
-    : `🛑 SL: ${slVal.toFixed(2)} (-${slDistPips.toFixed(0)}p)`;
+    : `🛑 SL: ${slVal.toFixed(2)} (-${slDistPips.toFixed(0)} pips)`;
 
   const tpLines: string[] = [
-    `  TP1: ${sig.tp1.toFixed(2)} (+${tpDistPips(sig.tp1).toFixed(0)}p)${sig.tp1Hit ? " ✅" : ""}`,
+    `  TP1: ${sig.tp1.toFixed(2)} (+${tpDistPips(sig.tp1).toFixed(0)} pips)${sig.tp1Hit ? " ✅" : ""}`,
   ];
   if (sig.tpTargetsCount >= 2 && sig.tp2 !== null && sig.tp2 !== undefined) {
     tpLines.push(
-      `  TP2: ${sig.tp2.toFixed(2)} (+${tpDistPips(sig.tp2).toFixed(0)}p)${sig.tp2Hit ? " ✅" : ""}`
+      `  TP2: ${sig.tp2.toFixed(2)} (+${tpDistPips(sig.tp2).toFixed(0)} pips)${sig.tp2Hit ? " ✅" : ""}`
     );
   }
   if (sig.tpTargetsCount >= 3 && sig.tp3 !== null && sig.tp3 !== undefined) {
     tpLines.push(
-      `  TP3: ${sig.tp3.toFixed(2)} (+${tpDistPips(sig.tp3).toFixed(0)}p)${sig.tp3Hit ? " ✅" : ""}`
+      `  TP3: ${sig.tp3.toFixed(2)} (+${tpDistPips(sig.tp3).toFixed(0)} pips)${sig.tp3Hit ? " ✅" : ""}`
     );
   }
 
   const tpBlock =
     sig.tpTargetsCount === 1
-      ? [`🎯 TP: ${sig.tp1.toFixed(2)} (+${tpDistPips(sig.tp1).toFixed(0)}p)${sig.tp1Hit ? " ✅" : ""}`]
+      ? [`🎯 TP: ${sig.tp1.toFixed(2)} (+${tpDistPips(sig.tp1).toFixed(0)} pips)${sig.tp1Hit ? " ✅" : ""}`]
       : ["🎯 Targets (weighted 40/30/30):", ...tpLines];
 
   return [
@@ -575,7 +575,7 @@ export function formatTodaySummaryBlock(
     "━━━━━━━━━━━━━━",
     `• Trades: ${stats.totalSignals} (✅ ${stats.wins}W / ❌ ${stats.losses}L${stats.breakevens > 0 ? ` / ⚖️ ${stats.breakevens}BE` : ""})`,
     `• TPs Hit: TP1 ${stats.tp1Hits} · TP2 ${stats.tp2Hits} · TP3 ${stats.tp3Hits}`,
-    `• Profit: +${stats.winningPips.toFixed(1)}p  |  Loss: -${stats.losingPips.toFixed(1)}p`,
+    `• Profit: +${stats.winningPips.toFixed(1)} pips  |  Loss: -${stats.losingPips.toFixed(1)} pips`,
     `• Net: ${netSign}${stats.netPips.toFixed(1)} Pips`,
   ].join("\n");
 }
