@@ -1,7 +1,7 @@
 import type { GoldCandle } from "./ctrader";
 import { resampleGoldCandlesFrom1m } from "./goldEliteAlgo13";
 
-export type SupportedTimeframe = "1m" | "3m" | "5m" | "6m" | "7m" | "9m" | "10m" | "12m" | "13m" | "14m" | "15m" | "30m" | "1h" | "4h" | "1d";
+export type SupportedTimeframe = "1m" | "3m" | "5m" | "6m" | "7m" | "9m" | "10m" | "11m" | "12m" | "13m" | "14m" | "15m" | "30m" | "1h" | "4h" | "1d";
 
 export const SUPPORTED_TIMEFRAMES: SupportedTimeframe[] = [
   "1m",
@@ -11,6 +11,7 @@ export const SUPPORTED_TIMEFRAMES: SupportedTimeframe[] = [
   "7m",
   "9m",
   "10m",
+  "11m",
   "12m",
   "13m",
   "14m",
@@ -29,6 +30,7 @@ const TF_SECONDS: Record<SupportedTimeframe, number> = {
   "7m": 420,
   "9m": 540,
   "10m": 600,
+  "11m": 660,
   "12m": 720,
   "13m": 780,
   "14m": 840,
@@ -44,6 +46,7 @@ const CUSTOM_RESAMPLE_MINUTES: Partial<Record<SupportedTimeframe, number>> = {
   "7m": 7,
   "9m": 9,
   "10m": 10,
+  "11m": 11,
   "12m": 12,
   "13m": 13,
   "14m": 14,

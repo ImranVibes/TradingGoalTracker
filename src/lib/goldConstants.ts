@@ -65,6 +65,7 @@ export type GoldStrategyId =
   | "DAILY_PA_EA"
   | "SCALP_ELITE_ALGO_13"
   | "ELITE_ALGO_13_INTRADAY"
+  | "FISHER_M11_11M"
   // Not a real strategy: id for the 24/7 monitor pulse signal so it never borrows a real
   // strategy's name in the feed, stats or Telegram.
   | "LIVE_FLOW_MONITOR";
@@ -211,12 +212,13 @@ export const ALL_GOLD_STRATEGIES: {
   { id: "DAILY_PA_EA", name: "PA Pinbar/Engulfing Trend", category: "Orderflow", desc: "Blind-verified (1h: 55.3% WR +$116 OOS +$164 | 30m: 51.9% WR +$89.70): Closed-bar Pinbar/Engulfing + EMA200" },
   { id: "SCALP_ELITE_ALGO_13", name: "Scalp: Elite Algo 13 NR (6-TF)", category: "Trend", desc: "576k-backtest winner (6m+7m+9m+10m+12m+13m: +$5,999 Blind OOS @ 0.05 lot, PF 1.20): Non-repainting ATR Trail + Supertrend Cloud + Vol Gate (1.5x ATR SL, 1:2 RR)" },
   { id: "ELITE_ALGO_13_INTRADAY", name: "Elite Algo 13 NR (Intraday 3R)", category: "Trend", desc: "5yr + Blind OOS winner (12m/13m/14m: +$4,449-$10,108 combined, PF 1.26-1.28): Trend-Only ATR Trail + 1:3 RR" },
+  { id: "FISHER_M11_11M", name: "Fisher_m11 Transform (NR)", category: "Trend", desc: "5yr + Blind OOS + Latest 4wk winner (11m: R=14, pS=0.67, iS=0.5, 2xATR / 1:2.5R, PF 1.15-1.19): Non-repainting Fisher Transform zero-cross flip" },
 ];
 
 export const SCALP_GOLD_STRATEGIES = ALL_GOLD_STRATEGIES.filter((s) => s.id.startsWith("SCALP_"));
 export const INTRADAY_GOLD_STRATEGIES = ALL_GOLD_STRATEGIES.filter((s) => !s.id.startsWith("SCALP_"));
 
-export type GoldTimeframe = "1m" | "3m" | "5m" | "6m" | "7m" | "9m" | "10m" | "12m" | "13m" | "14m" | "15m" | "30m" | "1h" | "4h" | "1d";
+export type GoldTimeframe = "1m" | "3m" | "5m" | "6m" | "7m" | "9m" | "10m" | "11m" | "12m" | "13m" | "14m" | "15m" | "30m" | "1h" | "4h" | "1d";
 
 // Backtest-selected core set: positive on both 5m and 15m in the 2026-08..12
 // sample with positive OOS on both. The other strategies stay installed and
@@ -235,7 +237,7 @@ export const LEGACY_DEFAULT_STRATEGIES: GoldStrategyId[] = [
   "VOLUME_PROFILE",
 ];
 
-export const STRATEGY_SET_VERSION = 11;
+export const STRATEGY_SET_VERSION = 12;
 
 // Walk-forward verdict, 31,552 candles (5m 13,331 / 15m 4,459 / 1h 13,762). Costs are now the
 // account's own: 0.30 spread charged on every fill, 0.05 slippage, overnight swap, no commission

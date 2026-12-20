@@ -331,7 +331,7 @@ function checkPostCloseGuard(
 
 /** Base-timeframe length in minutes, used to aggregate HTF context inside the backtest. */
 const TF_MINUTES: Record<string, number> = {
-  "1m": 1, "3m": 3, "5m": 5, "6m": 6, "7m": 7, "9m": 9, "10m": 10, "12m": 12, "13m": 13, "14m": 14,
+  "1m": 1, "3m": 3, "5m": 5, "6m": 6, "7m": 7, "9m": 9, "10m": 10, "11m": 11, "12m": 12, "13m": 13, "14m": 14,
   "15m": 15, "30m": 30, "1h": 60, "4h": 240, "1d": 1440,
 };
 

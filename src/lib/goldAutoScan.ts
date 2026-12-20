@@ -10,6 +10,7 @@ const TF_MINUTES: Record<GoldTimeframe, number> = {
   "7m": 7,
   "9m": 9,
   "10m": 10,
+  "11m": 11,
   "12m": 12,
   "13m": 13,
   "14m": 14,

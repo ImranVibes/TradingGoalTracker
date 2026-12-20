@@ -6,6 +6,7 @@ import {
   type TradingStyleMode,
 } from "./goldScalping";
 import { evaluateEliteAlgo13Intraday, evaluateEliteAlgo13Scalp } from "./goldEliteAlgo13";
+import { evaluateFisherM11 } from "./goldFisherM11";
 import type { GoldCandle } from "./ctrader";
 import type { GoldStrategyId, GoldTimeframe } from "./goldConstants";
 import {
@@ -246,27 +247,26 @@ export const GOLD_STATE_KEY = "gold_portal_state_v1";
 
 export { ALL_GOLD_STRATEGIES } from "./goldConstants";
 
-// Proven 5-year + Blind OOS champion 5-strategy combo (98.2% survival @ $200, MO=1, No 4h Pause, News Blocking ON)
+// Proven 5-year + Blind OOS + Latest 4-week champion v12 pack:
+// RND9 + RND6 + ELITE12 + FISH11 (MO=1, No 4h Pause, No Trail/BE, News Blocking ON)
 export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
   mode: "SEMI_AUTO",
   frequency: "BALANCED",
-  timeframe: "12m",
-  enabledTimeframes: ["5m", "6m", "9m", "12m", "13m"],
+  timeframe: "11m",
+  enabledTimeframes: ["6m", "9m", "11m", "12m"],
   dynamicSizingEnabled: true,
   postNewsCooldownEnabled: true,
   partialTpEnabled: false,
   enabledStrategies: [
-    "MTF_DONCHIAN_VOL",
     "ROUND_NUMBER_SWEEP",
-    "NR7_BREAKOUT",
+    "FISHER_M11_11M",
     "ELITE_ALGO_13_INTRADAY",
   ],
   strategiesByTimeframe: {
-    "5m": ["NR7_BREAKOUT"],
     "6m": ["ROUND_NUMBER_SWEEP"],
     "9m": ["ROUND_NUMBER_SWEEP"],
+    "11m": ["FISHER_M11_11M"],
     "12m": ["ELITE_ALGO_13_INTRADAY"],
-    "13m": ["MTF_DONCHIAN_VOL"],
   },
   riskPerTradePct: 6.0,
   maxLots: 0.01,
@@ -345,9 +345,9 @@ export async function getGoldPortalConfig(userId?: string): Promise<GoldPortalCo
         }
         merged.strategiesByTimeframe = byTf;
       }
-    } else if (savedVersion < 11 && (!userId || isGoldAdminId(userId))) {
+    } else if (savedVersion < 12 && (!userId || isGoldAdminId(userId))) {
       merged.tradingStyle = "BOTH";
-      merged.timeframe = "12m";
+      merged.timeframe = "11m";
       merged.enabledStrategies = [...DEFAULT_GOLD_CONFIG.enabledStrategies];
       merged.enabledTimeframes = [...(DEFAULT_GOLD_CONFIG.enabledTimeframes || [])];
       merged.strategiesByTimeframe = { ...DEFAULT_GOLD_CONFIG.strategiesByTimeframe };
@@ -1314,6 +1314,49 @@ export function analyzeGoldSignals(params: {
         timestamp: cLast.time * 1000,
         status: "ACTIVE",
         style: "SCALPING",
+      });
+    }
+  }
+  if (effectiveStrategies.includes("FISHER_M11_11M")) {
+    const fishSig = evaluateFisherM11(confirmedCandles, config.timeframe, maxSlCap);
+    if (fishSig) {
+      const stopLoss = Number(
+        (fishSig.side === "BUY" ? fishSig.entryPrice - fishSig.slDistance : fishSig.entryPrice + fishSig.slDistance).toFixed(2)
+      );
+      const takeProfit = Number(
+        (fishSig.side === "BUY" ? fishSig.entryPrice + fishSig.tpDistance : fishSig.entryPrice - fishSig.tpDistance).toFixed(2)
+      );
+      const sizing = calculateRiskLotSize({
+        equity,
+        riskPct: config.riskPerTradePct,
+        slDistanceUsd: fishSig.slDistance,
+        maxLots: config.maxLots,
+      });
+      rawCandidates.push({
+        id: `FISHER_M11_11M_${fishSig.side}_${cLast.time}`,
+        strategy: "FISHER_M11_11M",
+        strategyLabel: "Fisher_m11 Transform (NR)",
+        side: fishSig.side,
+        timeframe: config.timeframe,
+        confidence: 88,
+        confirmation: "CONFIRMED",
+        entryPrice: Number(fishSig.entryPrice.toFixed(2)),
+        stopLoss,
+        takeProfit,
+        tp1: takeProfit,
+        tp2: takeProfit,
+        tp3: takeProfit,
+        slDistance: fishSig.slDistance,
+        tpDistance: fishSig.tpDistance,
+        rrRatio: fishSig.rrRatio,
+        suggestedLots: sizing.lots,
+        estimatedRiskUsd: sizing.estimatedRiskUsd,
+        marketDirection: fishSig.side === "BUY" ? "BULLISH" : "BEARISH",
+        marketCondition: condition,
+        reason: fishSig.reason,
+        timestamp: cLast.time * 1000,
+        status: "ACTIVE",
+        style: "INTRADAY",
       });
     }
   }
