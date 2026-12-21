@@ -8,6 +8,7 @@ import {
 import { evaluateEliteAlgo13Intraday, evaluateEliteAlgo13Scalp } from "./goldEliteAlgo13";
 import { evaluateFisherM11 } from "./goldFisherM11";
 import { evaluateRoundSweepV12 } from "./goldRoundSweep";
+import { evaluateOneMinShot } from "./goldOneMinShot";
 import type { GoldCandle } from "./ctrader";
 import type { GoldStrategyId, GoldTimeframe } from "./goldConstants";
 import {
@@ -1360,6 +1361,49 @@ export function analyzeGoldSignals(params: {
         timestamp: cLast.time * 1000,
         status: "ACTIVE",
         style: "SCALPING",
+      });
+    }
+  }
+  if (effectiveStrategies.includes("ONE_MIN_SHOT") && config.timeframe === "1m") {
+    const shotSig = evaluateOneMinShot(confirmedCandles, config.timeframe);
+    if (shotSig) {
+      const stopLoss = Number(
+        (shotSig.side === "BUY" ? shotSig.entryPrice - shotSig.slDistance : shotSig.entryPrice + shotSig.slDistance).toFixed(2)
+      );
+      const takeProfit = Number(
+        (shotSig.side === "BUY" ? shotSig.entryPrice + shotSig.tpDistance : shotSig.entryPrice - shotSig.tpDistance).toFixed(2)
+      );
+      const sizing = calculateRiskLotSize({
+        equity,
+        riskPct: config.riskPerTradePct,
+        slDistanceUsd: shotSig.slDistance,
+        maxLots: config.maxLots,
+      });
+      rawCandidates.push({
+        id: `ONE_MIN_SHOT_${shotSig.side}_${cLast.time}`,
+        strategy: "ONE_MIN_SHOT",
+        strategyLabel: "1-Minute Shot (1m Intraday 3R)",
+        side: shotSig.side,
+        timeframe: config.timeframe,
+        confidence: 86,
+        confirmation: "CONFIRMED",
+        entryPrice: Number(shotSig.entryPrice.toFixed(2)),
+        stopLoss,
+        takeProfit,
+        tp1: takeProfit,
+        tp2: takeProfit,
+        tp3: takeProfit,
+        slDistance: shotSig.slDistance,
+        tpDistance: shotSig.tpDistance,
+        rrRatio: shotSig.rrRatio,
+        suggestedLots: sizing.lots,
+        estimatedRiskUsd: sizing.estimatedRiskUsd,
+        marketDirection: shotSig.side === "BUY" ? "BULLISH" : "BEARISH",
+        marketCondition: condition,
+        reason: shotSig.reason,
+        timestamp: cLast.time * 1000,
+        status: "ACTIVE",
+        style: "INTRADAY",
       });
     }
   }

@@ -66,7 +66,7 @@ export const DEFAULT_GOLD_TG_SIGNAL_CONFIG: GoldTelegramSignalConfig = {
   slAtrMultiplier: 1.35,
   fixedSlPips: 40,
   tpTargetsCount: 1,
-  tp1Rr: 2.0,
+  tp1Rr: 3.0,
   tp2Rr: 1.8,
   tp3Rr: 2.5,
   maxSignalsPerDay: 12,

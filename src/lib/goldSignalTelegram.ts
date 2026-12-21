@@ -95,7 +95,7 @@ export const DEFAULT_GOLD_TG_SIGNAL_CONFIG: GoldTelegramSignalConfig = {
   slAtrMultiplier: 1.35,
   fixedSlPips: 40,
   tpTargetsCount: 1,
-  tp1Rr: 2.0,
+  tp1Rr: 3.0,
   tp2Rr: 1.8,
   tp3Rr: 2.5,
   maxSignalsPerDay: 12,
@@ -132,7 +132,7 @@ export const DEFAULT_GOLD_TG_SIGNAL_CONFIG: GoldTelegramSignalConfig = {
   tradingStyle: "INTRADAY",
   matchLivePanelEnabled: false,
   headsUpAlertsEnabled: true,
-  tgSettingsVersion: 5,
+  tgSettingsVersion: 6,
 };
 
 export type TelegramSignalStatus =
@@ -210,6 +210,7 @@ export interface GoldTelegramSignalState {
   lastMilestonePct: number;
   lastHeadsUpKey?: string;
   lastHeadsUpAt?: number;
+  lastLossAt?: number;
 }
 
 export const DEFAULT_GOLD_TG_SIGNAL_STATE: GoldTelegramSignalState = {
@@ -263,18 +264,18 @@ export async function getGoldTelegramSignalConfig(): Promise<GoldTelegramSignalC
   merged.entryZoneDistance = Math.max(0.1, Number(merged.entryZoneDistance) || 0.5);
   merged.pipSize = Math.max(0.001, Number(merged.pipSize) || 0.1);
   merged.tpTargetsCount = merged.tpTargetsCount === 1 || merged.tpTargetsCount === 2 ? merged.tpTargetsCount : 3;
-  // One-time v5 migration: Match Live Panel defaults OFF (user can toggle ON anytime), Heads-Up alerts ON
-  if (saved && (saved.tgSettingsVersion ?? 1) < 5) {
+  // One-time v6 migration: 1:3 RR (earn $3 per $1 risked), block opposite-side whipsaws, 20m post-loss cooldown
+  if (saved && (saved.tgSettingsVersion ?? 1) < 6) {
     merged.trailingEnabled = false;
     merged.trailingNotifyEnabled = false;
     merged.breakevenEnabled = false;
     merged.profitLockEnabled = false;
     merged.partialTpAccountingEnabled = true;
     merged.tpTargetsCount = 1;
-    merged.tp1Rr = 2.0;
+    merged.tp1Rr = 3.0;
     merged.matchLivePanelEnabled = false;
     merged.headsUpAlertsEnabled = true;
-    merged.tgSettingsVersion = 5;
+    merged.tgSettingsVersion = 6;
     await setSettingValue(GOLD_TG_SIGNAL_CONFIG_KEY, merged);
   }
   return merged;
@@ -947,6 +948,9 @@ export async function processTelegramSignalTick(params: {
         sig.shadowNetPips = sig.netPips;
       }
       state.completedSignals.unshift(sig);
+      if (sig.outcome === "LOSS") {
+        state.lastLossAt = now;
+      }
       dirty = true;
       await editSignalCardIfPresent(cfg, sig);
       const sign = sig.netPips >= 0 ? "+" : "";
@@ -1037,6 +1041,9 @@ export async function processTelegramSignalTick(params: {
       sig.tp3Hit = true;
       const milestone = finalizeCompletedSignal(sig, sig.tp3, "TP3_HIT", cfg, state, now);
       state.completedSignals.unshift(sig);
+      if (sig.outcome === "LOSS") {
+        state.lastLossAt = now;
+      }
       dirty = true;
       await editSignalCardIfPresent(cfg, sig);
       const caption = `🏆 TP Successfully Reached @ ${sig.tp3.toFixed(2)} (+${sig.netPips.toFixed(1)} pips)${formatCloseBalanceLine(sig, cfg, state)}\n\n${formatTodaySummaryBlock(state.completedSignals, now)}`;
@@ -1069,6 +1076,9 @@ export async function processTelegramSignalTick(params: {
         now
       );
       state.completedSignals.unshift(sig);
+      if (sig.outcome === "LOSS") {
+        state.lastLossAt = now;
+      }
       dirty = true;
       await editSignalCardIfPresent(cfg, sig);
       const caption = `🏆 TP Successfully Reached @ ${targetPrice.toFixed(2)} (+${sig.netPips.toFixed(1)} pips)${formatCloseBalanceLine(sig, cfg, state)}\n\n${formatTodaySummaryBlock(state.completedSignals, now)}`;
@@ -1145,10 +1155,11 @@ export async function processTelegramSignalTick(params: {
       cfg.allowedMarketConditions.includes("ALL") ||
       cfg.allowedMarketConditions.includes(analysis.overview.condition);
     const cooldownOk = now - state.lastPublishedAt >= cfg.minMinutesBetweenSignals * 60_000;
+    const postLossOk = now - (state.lastLossAt || 0) >= 20 * 60_000;
     const dailyCapOk = state.dailyPublishedCount < cfg.maxSignalsPerDay;
     const newsOk = cfg.allowDuringHighImpactNews || !newsLocked;
 
-    if (!weekendClosed && condAllowed && cooldownOk && dailyCapOk && newsOk) {
+    if (!weekendClosed && condAllowed && cooldownOk && postLossOk && dailyCapOk && newsOk) {
       const pickFromList = (list?: GoldSignal[]) =>
         list?.find((s) => {
           if (s.id.startsWith("MONITOR_") || s.status !== "ACTIVE") return false;
@@ -1180,10 +1191,11 @@ export async function processTelegramSignalTick(params: {
             : intradayCandidate);
 
       if (candidate) {
-        // When Match Live Panel is ON, mirror MaxOpen=1 across BOTH sides; otherwise block only same-side duplicate.
+        // NEVER open an opposite-side signal while one is already active (prevents double-SL whipsaws in chop).
+        // When Match Live Panel is ON, block all new entries while any signal is active.
         const duplicate = cfg.matchLivePanelEnabled
           ? state.activeSignals.length > 0
-          : state.activeSignals.some((a) => a.side === candidate.side);
+          : state.activeSignals.some((a) => a.side === candidate.side || a.side !== candidate.side);
         if (!duplicate) {
           const halfZone = cfg.entryZoneDistance / 2;
           const entryMid = Number(livePrice.toFixed(2));
@@ -1315,8 +1327,8 @@ export async function processTelegramSignalTick(params: {
       dailyCapOk &&
       candles &&
       candles.length >= 2 &&
-      now - (state.lastHeadsUpAt || 0) >= 15 * 60_000 &&
-      !(cfg.matchLivePanelEnabled && state.activeSignals.length > 0)
+      now - (state.lastHeadsUpAt || 0) >= 30 * 60_000 &&
+      state.activeSignals.length === 0
     ) {
       const forming = candles[candles.length - 1];
       const nearest25 = Math.round(livePrice / 25) * 25;

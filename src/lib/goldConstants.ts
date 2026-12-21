@@ -66,6 +66,7 @@ export type GoldStrategyId =
   | "SCALP_ELITE_ALGO_13"
   | "ELITE_ALGO_13_INTRADAY"
   | "FISHER_M11_11M"
+  | "ONE_MIN_SHOT"
   // Not a real strategy: id for the 24/7 monitor pulse signal so it never borrows a real
   // strategy's name in the feed, stats or Telegram.
   | "LIVE_FLOW_MONITOR";
@@ -213,6 +214,7 @@ export const ALL_GOLD_STRATEGIES: {
   { id: "SCALP_ELITE_ALGO_13", name: "Scalp: Elite Algo 13 NR (6-TF)", category: "Trend", desc: "576k-backtest winner (6m+7m+9m+10m+12m+13m: +$5,999 Blind OOS @ 0.05 lot, PF 1.20): Non-repainting ATR Trail + Supertrend Cloud + Vol Gate (1.5x ATR SL, 1:2 RR)" },
   { id: "ELITE_ALGO_13_INTRADAY", name: "Elite Algo 13 NR (Intraday 3R)", category: "Trend", desc: "5yr + Blind OOS winner (12m/13m/14m: +$4,449-$10,108 combined, PF 1.26-1.28): Trend-Only ATR Trail + 1:3 RR" },
   { id: "FISHER_M11_11M", name: "Fisher_m11 Transform (NR)", category: "Trend", desc: "5yr + Blind OOS + Latest 4wk winner (11m: R=14, pS=0.67, iS=0.5, 2xATR / 1:2.5R, PF 1.15-1.19): Non-repainting Fisher Transform zero-cross flip" },
+  { id: "ONE_MIN_SHOT", name: "1-Minute Shot (1m Intraday 3R)", category: "Breakout", desc: "1m-only (disabled by default): 20-bar breakout + EMA200, fixed $5 SL / $15 TP (1:3 RR, 5yr +$2,223 / PF 1.12, Blind +$1,047)" },
 ];
 
 export const SCALP_GOLD_STRATEGIES = ALL_GOLD_STRATEGIES.filter((s) => s.id.startsWith("SCALP_"));
