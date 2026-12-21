@@ -79,6 +79,7 @@ export interface GoldTelegramSignalConfig {
   autoWrapCardEnabled: boolean;
   tradingStyle: "INTRADAY" | "SCALPING" | "BOTH";
   matchLivePanelEnabled?: boolean;
+  headsUpAlertsEnabled?: boolean;
   tgSettingsVersion?: number;
 }
 
@@ -129,8 +130,9 @@ export const DEFAULT_GOLD_TG_SIGNAL_CONFIG: GoldTelegramSignalConfig = {
   milestoneAlertsEnabled: false,
   autoWrapCardEnabled: false,
   tradingStyle: "INTRADAY",
-  matchLivePanelEnabled: true,
-  tgSettingsVersion: 4,
+  matchLivePanelEnabled: false,
+  headsUpAlertsEnabled: true,
+  tgSettingsVersion: 5,
 };
 
 export type TelegramSignalStatus =
@@ -206,6 +208,8 @@ export interface GoldTelegramSignalState {
   currentBalanceUsd: number;
   peakBalanceUsd: number;
   lastMilestonePct: number;
+  lastHeadsUpKey?: string;
+  lastHeadsUpAt?: number;
 }
 
 export const DEFAULT_GOLD_TG_SIGNAL_STATE: GoldTelegramSignalState = {
@@ -259,8 +263,8 @@ export async function getGoldTelegramSignalConfig(): Promise<GoldTelegramSignalC
   merged.entryZoneDistance = Math.max(0.1, Number(merged.entryZoneDistance) || 0.5);
   merged.pipSize = Math.max(0.001, Number(merged.pipSize) || 0.1);
   merged.tpTargetsCount = merged.tpTargetsCount === 1 || merged.tpTargetsCount === 2 ? merged.tpTargetsCount : 3;
-  // One-time v4 migration: turn off trailing/BE, enable Single TP & Match Live Panel (1-for-1)
-  if (saved && (saved.tgSettingsVersion ?? 1) < 4) {
+  // One-time v5 migration: Match Live Panel defaults OFF (user can toggle ON anytime), Heads-Up alerts ON
+  if (saved && (saved.tgSettingsVersion ?? 1) < 5) {
     merged.trailingEnabled = false;
     merged.trailingNotifyEnabled = false;
     merged.breakevenEnabled = false;
@@ -268,8 +272,9 @@ export async function getGoldTelegramSignalConfig(): Promise<GoldTelegramSignalC
     merged.partialTpAccountingEnabled = true;
     merged.tpTargetsCount = 1;
     merged.tp1Rr = 2.0;
-    merged.matchLivePanelEnabled = true;
-    merged.tgSettingsVersion = 4;
+    merged.matchLivePanelEnabled = false;
+    merged.headsUpAlertsEnabled = true;
+    merged.tgSettingsVersion = 5;
     await setSettingValue(GOLD_TG_SIGNAL_CONFIG_KEY, merged);
   }
   return merged;
@@ -1297,6 +1302,71 @@ export async function processTelegramSignalTick(params: {
           state.activeSignals.unshift(newSig);
           state.lastPublishedAt = now;
           state.dailyPublishedCount += 1;
+          dirty = true;
+        }
+      }
+    }
+
+    // 2b. Heads-Up alert (~1-2 min before a setup confirms) when enabled
+    if (
+      cfg.headsUpAlertsEnabled !== false &&
+      !weekendClosed &&
+      newsOk &&
+      dailyCapOk &&
+      candles &&
+      candles.length >= 2 &&
+      now - (state.lastHeadsUpAt || 0) >= 15 * 60_000 &&
+      !(cfg.matchLivePanelEnabled && state.activeSignals.length > 0)
+    ) {
+      const forming = candles[candles.length - 1];
+      const nearest25 = Math.round(livePrice / 25) * 25;
+      const distToRound = Math.abs(livePrice - nearest25);
+      let headsUpSide: "BUY" | "SELL" | null = null;
+      let headsUpNote = "";
+
+      // Forming $25 sweep & reclaim check
+      if (distToRound <= 2.0) {
+        if (forming.low < nearest25 && livePrice >= nearest25 - 0.3 && cfg.allowBuy) {
+          headsUpSide = "BUY";
+          headsUpNote = `Sweep forming below $${nearest25.toFixed(0)}`;
+        } else if (forming.high > nearest25 && livePrice <= nearest25 + 0.3 && cfg.allowSell) {
+          headsUpSide = "SELL";
+          headsUpNote = `Sweep forming above $${nearest25.toFixed(0)}`;
+        }
+      }
+
+      // Fallback: near-threshold MONITOR_ONLY candidate from live analysis
+      if (!headsUpSide) {
+        const nearSig = analysis.signals.find(
+          (s) =>
+            !s.id.startsWith("MONITOR_") &&
+            s.status === "MONITOR_ONLY" &&
+            s.confidence >= 68 &&
+            ((s.side === "BUY" && cfg.allowBuy) || (s.side === "SELL" && cfg.allowSell))
+        );
+        if (nearSig) {
+          headsUpSide = nearSig.side;
+          headsUpNote = `${nearSig.strategyLabel} building (${nearSig.confidence}%)`;
+        }
+      }
+
+      if (headsUpSide) {
+        const bucket = Math.floor(now / (15 * 60_000));
+        const key = `${headsUpSide}_${nearest25}_${bucket}`;
+        if (key !== state.lastHeadsUpKey) {
+          const icon = headsUpSide === "BUY" ? "🟢" : "🔴";
+          await deliverOrQueue(
+            state,
+            cfg.channelId,
+            [
+              `⏳ HEADS UP • XAU/USD`,
+              `${icon} Possible ${headsUpSide} forming (~1–2 min)`,
+              `📌 ${headsUpNote}`,
+              `Get your chart ready — wait for confirmed signal.`,
+            ].join("\n")
+          );
+          state.lastHeadsUpKey = key;
+          state.lastHeadsUpAt = now;
           dirty = true;
         }
       }
