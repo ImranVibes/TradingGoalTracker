@@ -493,25 +493,28 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
     const detectedCommission = scalpCfg.commissionPer001Lot;
     const liveSpread = activeBrokerSnap?.spot?.spread ?? null;
 
-    // Apply Smart Max-SL Cap to Intraday signals on small accounts (<= $100 equity)
-    if (equity <= 100 && (config.intradayMaxSlUsd ?? 5) > 0) {
+    // Apply Max-SL Cap to ALL Intraday signals (protects both small and large accounts from runaway stops)
+    const hardIntradayCap = Number(config.intradayMaxSlUsd ?? config.maxRiskPerTradeUsd ?? 8);
+    if (hardIntradayCap > 0) {
       combinedSignals = combinedSignals.map((sig) => {
         if (sig.status !== "ACTIVE") return sig;
-        const capDist = computeSmartMaxSlDist({
-          equityUsd: equity,
-          lots: sig.suggestedLots,
-          configuredMaxSlUsd: config.intradayMaxSlUsd ?? 5,
-          spreadUsd: liveSpread,
-          isScalp: false,
-        });
-        if (sig.slDistance <= capDist) return sig;
+        if (sig.slDistance <= hardIntradayCap) return sig;
         const dir = sig.side === "BUY" ? 1 : -1;
-        const newSl = Number((sig.entryPrice - dir * capDist).toFixed(2));
+        const scale = hardIntradayCap / sig.slDistance;
+        const newSl = Number((sig.entryPrice - dir * hardIntradayCap).toFixed(2));
+        const newTp1 = Number((sig.entryPrice + dir * Math.abs(sig.tp1 - sig.entryPrice) * scale).toFixed(2));
+        const newTp2 = Number((sig.entryPrice + dir * Math.abs(sig.tp2 - sig.entryPrice) * scale).toFixed(2));
+        const newTp3 = Number((sig.entryPrice + dir * Math.abs(sig.tp3 - sig.entryPrice) * scale).toFixed(2));
         return {
           ...sig,
           stopLoss: newSl,
-          slDistance: capDist,
-          estimatedRiskUsd: Number((capDist * 100 * sig.suggestedLots).toFixed(2)),
+          tp1: newTp1,
+          tp2: newTp2,
+          tp3: newTp3,
+          takeProfit: newTp2,
+          slDistance: Number(hardIntradayCap.toFixed(2)),
+          tpDistance: Number(Math.abs(newTp2 - sig.entryPrice).toFixed(2)),
+          estimatedRiskUsd: Number((hardIntradayCap * 100 * sig.suggestedLots).toFixed(2)),
         };
       });
     }
@@ -1707,8 +1710,6 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
               entryPrice: execRes.price || livePrice,
               stopLoss: topSignal.stopLoss,
               takeProfit: topSignal.tp2,
-              tp1: topSignal.tp1,
-              tp3: topSignal.tp3,
               strategy: topSignal.strategyLabel,
               balance: activeBrokerSnap.balance,
               equity: activeBrokerSnap.equity,
@@ -1836,8 +1837,6 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
               entryPrice: livePrice,
               stopLoss: topSignal.stopLoss,
               takeProfit: topSignal.tp2,
-              tp1: topSignal.tp1,
-              tp3: topSignal.tp3,
               strategy: topSignal.strategyLabel,
               balance: binanceSnap.balance,
               equity: binanceSnap.equity,

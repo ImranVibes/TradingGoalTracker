@@ -643,8 +643,8 @@ function formatCloseBalanceLine(
   return [
     "",
     `💼 Trade PnL: ${usdSign}${formatSignalUsd(usd)}`,
-    `🏦 Signal Balance (Current): ${formatSignalUsd(state.currentBalanceUsd)} (${gSign}${growthPct.toFixed(2)}%)`,
     `🏁 Initial Balance: ${formatSignalUsd(cfg.initialBalanceUsd)}`,
+    `🏦 Signal Balance: ${formatSignalUsd(state.currentBalanceUsd)} (${gSign}${growthPct.toFixed(2)}%)`,
   ].join("\n");
 }
 
@@ -997,13 +997,13 @@ export async function processTelegramSignalTick(params: {
       sig.tp1Hit = true;
       sig.status = "TP1_HIT";
       dirty = true;
-      if (cfg.autoUpdatesEnabled) {
+      if (cfg.autoUpdatesEnabled && sig.tpTargetsCount > 1) {
         await editSignalCardIfPresent(cfg, sig);
         const pips = priceDeltaToPips(Math.abs(sig.tp1 - (sig.filledPrice ?? sig.entryMid)), cfg.pipSize);
         await deliverOrQueue(
           state,
           cfg.channelId,
-          `🎯 TP1 Reached @ ${sig.tp1.toFixed(2)} (+${pips.toFixed(1)} pips)`,
+          `🎯 TP1 Successfully Reached @ ${sig.tp1.toFixed(2)} (+${pips.toFixed(1)} pips)`,
           null,
           sig.telegramMessageId
         );
@@ -1013,13 +1013,13 @@ export async function processTelegramSignalTick(params: {
       sig.tp2Hit = true;
       sig.status = "TP2_HIT";
       dirty = true;
-      if (cfg.autoUpdatesEnabled) {
+      if (cfg.autoUpdatesEnabled && sig.tpTargetsCount > 2) {
         await editSignalCardIfPresent(cfg, sig);
         const pips = priceDeltaToPips(Math.abs(sig.tp2 - (sig.filledPrice ?? sig.entryMid)), cfg.pipSize);
         await deliverOrQueue(
           state,
           cfg.channelId,
-          `🎯 TP2 Reached @ ${sig.tp2.toFixed(2)} (+${pips.toFixed(1)} pips)`,
+          `🎯 TP2 Successfully Reached @ ${sig.tp2.toFixed(2)} (+${pips.toFixed(1)} pips)`,
           null,
           sig.telegramMessageId
         );
@@ -1031,13 +1031,13 @@ export async function processTelegramSignalTick(params: {
       state.completedSignals.unshift(sig);
       dirty = true;
       await editSignalCardIfPresent(cfg, sig);
-      const caption = `🏆 TP3 Reached @ ${sig.tp3.toFixed(2)} (+${sig.netPips.toFixed(1)} pips) — Full Target Complete!${formatCloseBalanceLine(sig, cfg, state)}\n\n${formatTodaySummaryBlock(state.completedSignals, now)}`;
+      const caption = `🏆 TP Successfully Reached @ ${sig.tp3.toFixed(2)} (+${sig.netPips.toFixed(1)} pips)${formatCloseBalanceLine(sig, cfg, state)}\n\n${formatTodaySummaryBlock(state.completedSignals, now)}`;
       await handleClosedSignalExtras({
         cfg,
         state,
         sig,
         closePrice: sig.tp3,
-        reasonLabel: "TP3 HIT",
+        reasonLabel: "TP HIT",
         caption,
         candles,
         milestoneCrossed: milestone,
@@ -1063,13 +1063,13 @@ export async function processTelegramSignalTick(params: {
       state.completedSignals.unshift(sig);
       dirty = true;
       await editSignalCardIfPresent(cfg, sig);
-      const caption = `🏆 Target Complete (${hitStatus.replace("_", " ")}) @ ${targetPrice.toFixed(2)} (+${sig.netPips.toFixed(1)} pips)${formatCloseBalanceLine(sig, cfg, state)}\n\n${formatTodaySummaryBlock(state.completedSignals, now)}`;
+      const caption = `🏆 TP Successfully Reached @ ${targetPrice.toFixed(2)} (+${sig.netPips.toFixed(1)} pips)${formatCloseBalanceLine(sig, cfg, state)}\n\n${formatTodaySummaryBlock(state.completedSignals, now)}`;
       await handleClosedSignalExtras({
         cfg,
         state,
         sig,
         closePrice: targetPrice,
-        reasonLabel: hitStatus.replace("_", " "),
+        reasonLabel: "TP HIT",
         caption,
         candles,
         milestoneCrossed: milestone,
@@ -1208,7 +1208,7 @@ export async function processTelegramSignalTick(params: {
             candidateTp1: candidate.tp1,
             candidateTp2: candidate.tp2,
             candidateTp3: candidate.tp3,
-            useCandidateLevels: useSignalLevels,
+            useCandidateLevels: useSignalLevels && cfg.tpTargetsCount > 1,
             minTp1Pips: 10,
           });
 

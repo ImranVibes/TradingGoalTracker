@@ -114,24 +114,29 @@ export async function notifyGoldTradeOpened(params: {
   riskUsd?: number;
   riskPct?: number;
 }) {
-  const icon = params.side === "BUY" ? "🟢" : "🔴";
-  const slText = Number.isFinite(Number(params.stopLoss)) && Number(params.stopLoss) > 0 ? `$${fmtNum(params.stopLoss)}` : "None";
-  const tpText = Number.isFinite(Number(params.takeProfit)) && Number(params.takeProfit) > 0 ? `$${fmtNum(params.takeProfit)}` : "None";
-  const extraTp =
-    Number.isFinite(Number(params.tp1)) && Number(params.tp1) > 0 && Number.isFinite(Number(params.tp3)) && Number(params.tp3) > 0
-      ? ` (TP1 $${fmtNum(params.tp1)} | TP3 $${fmtNum(params.tp3)})`
-      : "";
-  const riskLine =
-    params.riskUsd !== undefined && Number.isFinite(Number(params.riskUsd))
-      ? `\n⚠️ <b>Risk:</b> $${fmtNum(params.riskUsd)}${params.riskPct !== undefined && Number.isFinite(Number(params.riskPct)) ? ` (${fmtNum(params.riskPct)}%)` : ""}`
-      : "";
+  const isBuy = params.side === "BUY";
+  const icon = isBuy ? "🟢" : "🔴";
+  const dirLabel = isBuy ? "LONG" : "SHORT";
+  const entry = Number(params.entryPrice) || 0;
+  const lots = Number(params.lots) || 0.01;
+  const sl = Number(params.stopLoss);
+  const tp = Number(params.takeProfit);
+  const hasSl = Number.isFinite(sl) && sl > 0 && entry > 0;
+  const hasTp = Number.isFinite(tp) && tp > 0 && entry > 0;
+  const slPips = hasSl ? Math.round(Math.abs(entry - sl) / 0.1) : 0;
+  const tpPips = hasTp ? Math.round(Math.abs(tp - entry) / 0.1) : 0;
+  const slUsd = hasSl ? Math.abs(entry - sl) * 100 * lots : 0;
+  const tpUsd = hasTp ? Math.abs(tp - entry) * 100 * lots : 0;
+
+  const slLine = hasSl ? `🛑 <b>SL:</b> $${fmtNum(sl)} (-${slPips} pips | -$${fmtNum(slUsd)})` : `🛑 <b>SL:</b> None`;
+  const tpLine = hasTp ? `🎯 <b>TP:</b> $${fmtNum(tp)} (+${tpPips} pips | +$${fmtNum(tpUsd)})` : `🎯 <b>TP:</b> None`;
 
   const msg = [
-    `${icon} <b>XAUUSD ${params.side} OPENED</b> • <i>${escapeHtml(params.accountMode)}</i>`,
-    `📌 <b>Strategy:</b> ${escapeHtml(params.strategy)}`,
-    `📊 <b>Size:</b> ${fmtNum(params.lots)} lots @ <b>$${fmtNum(params.entryPrice)}</b>`,
-    `🛑 <b>SL:</b> ${slText} | 🎯 <b>TP:</b> ${tpText}${extraTp}${riskLine}`,
-    `💰 <b>Balance:</b> $${fmtNum(params.balance)} | <b>Equity:</b> $${fmtNum(params.equity)}`,
+    `${icon} <b>${dirLabel} XAUUSD @ $${fmtNum(entry)}</b>`,
+    `📌 ${escapeHtml(params.strategy)} · ${fmtNum(lots)} lot`,
+    slLine,
+    tpLine,
+    `💰 <b>Balance:</b> $${fmtNum(params.balance)}`,
   ].join("\n");
 
   return sendGoldTelegramMessage(msg);
@@ -151,17 +156,22 @@ export async function notifyGoldTradeClosed(params: {
   exitReason: string;
 }) {
   const safePnl = Number.isFinite(Number(params.netPnl)) ? Number(params.netPnl) : 0;
-  const safeRoi = Number.isFinite(Number(params.roiPct)) ? Number(params.roiPct) : 0;
   const win = safePnl >= 0;
   const icon = win ? "✅" : "❌";
+  const label = win ? "WON" : "LOST";
   const sign = win ? "+" : "";
+  const dirLabel = params.side === "BUY" ? "LONG" : "SHORT";
+  const rawMove = params.side === "BUY"
+    ? Number(params.exitPrice) - Number(params.entryPrice)
+    : Number(params.entryPrice) - Number(params.exitPrice);
+  const pips = Number((rawMove / 0.1).toFixed(1));
+  const pipSign = pips >= 0 ? "+" : "";
 
   const msg = [
-    `${icon} <b>XAUUSD ${params.side} CLOSED</b> • <i>${escapeHtml(params.accountMode)}</i>`,
-    `📌 <b>Strategy:</b> ${escapeHtml(params.strategy)} (${escapeHtml(params.exitReason)})`,
-    `📊 <b>${fmtNum(params.lots)} lots:</b> $${fmtNum(params.entryPrice)} → $${fmtNum(params.exitPrice)}`,
-    `💵 <b>Net PnL:</b> ${sign}$${fmtNum(safePnl)} (<b>ROI ${sign}${fmtNum(safeRoi)}%</b>)`,
-    `💰 <b>New Balance:</b> $${fmtNum(params.balance)} | <b>Equity:</b> $${fmtNum(params.equity)}`,
+    `${icon} <b>${label} • ${dirLabel} XAUUSD</b>`,
+    `📊 $${fmtNum(params.entryPrice)} → $${fmtNum(params.exitPrice)}`,
+    `📏 <b>Pips:</b> ${pipSign}${pips.toFixed(1)} pips | <b>PnL:</b> ${sign}$${fmtNum(safePnl)}`,
+    `💰 <b>Balance:</b> $${fmtNum(params.balance)}`,
   ].join("\n");
 
   return sendGoldTelegramMessage(msg);

@@ -1147,7 +1147,9 @@ export function analyzeGoldSignals(params: {
       side === "BUY"
         ? Math.max(1.1, evalPrice - recentSwingLow + atr * 0.25)
         : Math.max(1.1, recentSwingHigh - evalPrice + atr * 0.25);
-    const slDistance = Number(Math.max(1.3, Math.min(atr * 2.1, Math.max(atrSl, structDist * 0.85))).toFixed(2));
+    const rawSlDist = Math.max(1.3, Math.min(atr * 2.1, Math.max(atrSl, structDist * 0.85)));
+    const hardSlCap = Math.max(2.0, Number(config.maxRiskPerTradeUsd) || 8.0);
+    const slDistance = Number(Math.min(hardSlCap, rawSlDist).toFixed(2));
 
     // Setup-Adaptive & Structural Reaching-Zone TP Targeting (NOT fixed 1:2!)
     // Also detect multi-touch S/R clusters on the active chart so TP2 snaps to the nearest opposing S/R magnet

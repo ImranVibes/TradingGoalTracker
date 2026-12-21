@@ -304,9 +304,9 @@ export function formatTelegramSignalMessage(sig: {
 
   const baseHeader = sig.side === "BUY" ? "🟢 BUY SIGNAL • XAU/USD" : "🔴 SELL SIGNAL • XAU/USD";
   let statusBadge = "";
-  if (sig.status === "TP3_HIT") statusBadge = "\n🏆 FULL TARGET HIT (TP1 + TP2 + TP3)";
-  else if (sig.status === "TP2_HIT") statusBadge = "\n🎯 TP2 HIT (TP1 + TP2 secured)";
-  else if (sig.status === "TP1_HIT") statusBadge = "\n🎯 TP1 HIT (partial profit banked)";
+  if (sig.status === "TP3_HIT") statusBadge = "\n🏆 TP Successfully Reached!";
+  else if (sig.status === "TP2_HIT") statusBadge = sig.tpTargetsCount === 2 ? "\n🏆 TP Successfully Reached!" : "\n🎯 TP2 Successfully Reached";
+  else if (sig.status === "TP1_HIT") statusBadge = sig.tpTargetsCount === 1 ? "\n🏆 TP Successfully Reached!" : "\n🎯 TP1 Successfully Reached";
   else if (sig.status === "SL_HIT") {
     const pips = sig.netPips ?? 0;
     const sign = pips >= 0 ? "+" : "";
@@ -572,11 +572,9 @@ export function formatTodaySummaryBlock(
   const netSign = stats.netPips >= 0 ? "+" : "";
   return [
     "📊 Today's Summary",
-    "━━━━━━━━━━━━━━",
-    `• Trades: ${stats.totalSignals} (✅ ${stats.wins}W / ❌ ${stats.losses}L${stats.breakevens > 0 ? ` / ⚖️ ${stats.breakevens}BE` : ""})`,
-    `• TPs Hit: TP1 ${stats.tp1Hits} · TP2 ${stats.tp2Hits} · TP3 ${stats.tp3Hits}`,
-    `• Profit: +${stats.winningPips.toFixed(1)} pips  |  Loss: -${stats.losingPips.toFixed(1)} pips`,
-    `• Net: ${netSign}${stats.netPips.toFixed(1)} Pips`,
+    `Trades: ${stats.totalSignals}  |  ✅ ${stats.wins}W · ❌ ${stats.losses}L${stats.breakevens > 0 ? ` · ⚖️ ${stats.breakevens}BE` : ""}`,
+    `Won: +${stats.winningPips.toFixed(1)} pips  |  Lost: -${stats.losingPips.toFixed(1)} pips`,
+    `Net: ${netSign}${stats.netPips.toFixed(1)} pips`,
   ].join("\n");
 }
 
