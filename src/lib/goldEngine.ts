@@ -7,6 +7,7 @@ import {
 } from "./goldScalping";
 import { evaluateEliteAlgo13Intraday, evaluateEliteAlgo13Scalp } from "./goldEliteAlgo13";
 import { evaluateFisherM11 } from "./goldFisherM11";
+import { evaluateRoundSweepV12 } from "./goldRoundSweep";
 import type { GoldCandle } from "./ctrader";
 import type { GoldStrategyId, GoldTimeframe } from "./goldConstants";
 import {
@@ -1271,8 +1272,51 @@ export function analyzeGoldSignals(params: {
     });
   };
 
-  // 0. Elite Algo 13 Non-Repainting (6-TF Scalping + 3-TF Intraday 3R)
-  const maxSlCap = Math.max(2.0, config.maxRiskPerTradeUsd ?? 5.0);
+  // 0. Exact v12 Backtest-Parity Evaluators (no hidden extra filters, strict SL cap, exact RR)
+  const maxSlCap = Math.max(2.0, config.maxRiskPerTradeUsd ?? 8.0);
+  if (effectiveStrategies.includes("ROUND_NUMBER_SWEEP") && (config.timeframe === "6m" || config.timeframe === "9m")) {
+    const rndSig = evaluateRoundSweepV12(confirmedCandles, config.timeframe, maxSlCap);
+    if (rndSig) {
+      const stopLoss = Number(
+        (rndSig.side === "BUY" ? rndSig.entryPrice - rndSig.slDistance : rndSig.entryPrice + rndSig.slDistance).toFixed(2)
+      );
+      const takeProfit = Number(
+        (rndSig.side === "BUY" ? rndSig.entryPrice + rndSig.tpDistance : rndSig.entryPrice - rndSig.tpDistance).toFixed(2)
+      );
+      const sizing = calculateRiskLotSize({
+        equity,
+        riskPct: config.riskPerTradePct,
+        slDistanceUsd: rndSig.slDistance,
+        maxLots: config.maxLots,
+      });
+      rawCandidates.push({
+        id: `ROUND_NUMBER_SWEEP_${rndSig.side}_${cLast.time}`,
+        strategy: "ROUND_NUMBER_SWEEP",
+        strategyLabel: `Round Number ($25) Sweep (${config.timeframe})`,
+        side: rndSig.side,
+        timeframe: config.timeframe,
+        confidence: 86,
+        confirmation: "CONFIRMED",
+        entryPrice: Number(rndSig.entryPrice.toFixed(2)),
+        stopLoss,
+        takeProfit,
+        tp1: takeProfit,
+        tp2: takeProfit,
+        tp3: takeProfit,
+        slDistance: rndSig.slDistance,
+        tpDistance: rndSig.tpDistance,
+        rrRatio: rndSig.rrRatio,
+        suggestedLots: sizing.lots,
+        estimatedRiskUsd: sizing.estimatedRiskUsd,
+        marketDirection: rndSig.side === "BUY" ? "BULLISH" : "BEARISH",
+        marketCondition: condition,
+        reason: rndSig.reason,
+        timestamp: cLast.time * 1000,
+        status: "ACTIVE",
+        style: "INTRADAY",
+      });
+    }
+  }
   if (effectiveStrategies.includes("SCALP_ELITE_ALGO_13")) {
     const eliteSig = evaluateEliteAlgo13Scalp(confirmedCandles, config.timeframe, maxSlCap);
     if (eliteSig) {
@@ -1383,7 +1427,7 @@ export function analyzeGoldSignals(params: {
       rawCandidates.push({
         id: `ELITE_ALGO_13_INTRADAY_${intraSig.side}_${cLast.time}`,
         strategy: "ELITE_ALGO_13_INTRADAY",
-        strategyLabel: "Elite Algo 13 NR (Intraday 3R)",
+        strategyLabel: "Elite Algo 13 NR (Intraday 2R)",
         side: intraSig.side,
         timeframe: config.timeframe,
         confidence: 87,
@@ -1396,7 +1440,7 @@ export function analyzeGoldSignals(params: {
         tp3: tp2,
         slDistance: intraSig.slDistance,
         tpDistance: intraSig.tpDistance,
-        rrRatio: 3.0,
+        rrRatio: 2.0,
         suggestedLots: sizing.lots,
         estimatedRiskUsd: sizing.estimatedRiskUsd,
         marketDirection: intraSig.side === "BUY" ? "BULLISH" : "BEARISH",
@@ -2132,6 +2176,9 @@ export function analyzeGoldSignals(params: {
     },
     new Set(effectiveStrategies)
   )) {
+    if (pro.id === "ROUND_NUMBER_SWEEP" && (config.timeframe === "6m" || config.timeframe === "9m")) {
+      continue; // handled directly by exact v12 backtest-parity evaluator in Section 0
+    }
     addCandidate(
       pro.id,
       pro.label,
