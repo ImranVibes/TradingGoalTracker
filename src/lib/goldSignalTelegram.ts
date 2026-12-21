@@ -78,6 +78,7 @@ export interface GoldTelegramSignalConfig {
   milestoneAlertsEnabled: boolean;
   autoWrapCardEnabled: boolean;
   tradingStyle: "INTRADAY" | "SCALPING" | "BOTH";
+  matchLivePanelEnabled?: boolean;
   tgSettingsVersion?: number;
 }
 
@@ -128,7 +129,8 @@ export const DEFAULT_GOLD_TG_SIGNAL_CONFIG: GoldTelegramSignalConfig = {
   milestoneAlertsEnabled: false,
   autoWrapCardEnabled: false,
   tradingStyle: "INTRADAY",
-  tgSettingsVersion: 3,
+  matchLivePanelEnabled: true,
+  tgSettingsVersion: 4,
 };
 
 export type TelegramSignalStatus =
@@ -257,8 +259,8 @@ export async function getGoldTelegramSignalConfig(): Promise<GoldTelegramSignalC
   merged.entryZoneDistance = Math.max(0.1, Number(merged.entryZoneDistance) || 0.5);
   merged.pipSize = Math.max(0.001, Number(merged.pipSize) || 0.1);
   merged.tpTargetsCount = merged.tpTargetsCount === 1 || merged.tpTargetsCount === 2 ? merged.tpTargetsCount : 3;
-  // One-time v3 migration: turn off trailing/BE, enable partial TP safety, and switch to Single TP (best 5yr net)
-  if (saved && (saved.tgSettingsVersion ?? 1) < 3) {
+  // One-time v4 migration: turn off trailing/BE, enable Single TP & Match Live Panel (1-for-1)
+  if (saved && (saved.tgSettingsVersion ?? 1) < 4) {
     merged.trailingEnabled = false;
     merged.trailingNotifyEnabled = false;
     merged.breakevenEnabled = false;
@@ -266,7 +268,8 @@ export async function getGoldTelegramSignalConfig(): Promise<GoldTelegramSignalC
     merged.partialTpAccountingEnabled = true;
     merged.tpTargetsCount = 1;
     merged.tp1Rr = 2.0;
-    merged.tgSettingsVersion = 3;
+    merged.matchLivePanelEnabled = true;
+    merged.tgSettingsVersion = 4;
     await setSettingValue(GOLD_TG_SIGNAL_CONFIG_KEY, merged);
   }
   return merged;
@@ -1172,8 +1175,10 @@ export async function processTelegramSignalTick(params: {
             : intradayCandidate);
 
       if (candidate) {
-        // Prevent duplicate signals for same side while one is already active/pending
-        const duplicate = state.activeSignals.some((a) => a.side === candidate.side);
+        // When Match Live Panel is ON, mirror MaxOpen=1 across BOTH sides; otherwise block only same-side duplicate.
+        const duplicate = cfg.matchLivePanelEnabled
+          ? state.activeSignals.length > 0
+          : state.activeSignals.some((a) => a.side === candidate.side);
         if (!duplicate) {
           const halfZone = cfg.entryZoneDistance / 2;
           const entryMid = Number(livePrice.toFixed(2));
@@ -1184,33 +1189,53 @@ export async function processTelegramSignalTick(params: {
           const validCandidateSl =
             candidate.stopLoss > 0 &&
             (candidate.side === "BUY" ? candidate.stopLoss < entryMid - 0.5 : candidate.stopLoss > entryMid + 0.5);
-          const useSignalLevels = cfg.slMethod === "ATR_STRUCTURE" && validCandidateSl;
-          const slDist =
-            cfg.slMethod === "FIXED_PIPS"
+          const useSignalLevels =
+            Boolean(cfg.matchLivePanelEnabled) || (cfg.slMethod === "ATR_STRUCTURE" && validCandidateSl);
+          const rawSlDist =
+            cfg.slMethod === "FIXED_PIPS" && !cfg.matchLivePanelEnabled
               ? Math.max(cfg.pipSize * 5, pipsToPriceDelta(cfg.fixedSlPips, cfg.pipSize))
-              : useSignalLevels
+              : useSignalLevels && validCandidateSl
                 ? Math.max(0.5, Math.abs(entryMid - candidate.stopLoss))
                 : Math.max(1.2, Number((atr * cfg.slAtrMultiplier).toFixed(2)));
+          const slDist = cfg.matchLivePanelEnabled ? Math.min(8.0, rawSlDist) : rawSlDist;
 
-          const initialSl = useSignalLevels
-            ? Number(candidate.stopLoss.toFixed(2))
+          const initialSl = useSignalLevels && validCandidateSl
+            ? Number((candidate.side === "BUY" ? entryMid - slDist : entryMid + slDist).toFixed(2))
             : Number((candidate.side === "BUY" ? entryMid - slDist : entryMid + slDist).toFixed(2));
-          const { tp1, tp2, tp3, rrRatio } = computeOrderedTpLevels({
-            side: candidate.side,
-            entryMid,
-            slDist,
-            entryZoneDistance: cfg.entryZoneDistance,
-            pipSize: cfg.pipSize,
-            tpTargetsCount: cfg.tpTargetsCount,
-            tp1Rr: cfg.tp1Rr,
-            tp2Rr: cfg.tp2Rr,
-            tp3Rr: cfg.tp3Rr,
-            candidateTp1: candidate.tp1,
-            candidateTp2: candidate.tp2,
-            candidateTp3: candidate.tp3,
-            useCandidateLevels: useSignalLevels && cfg.tpTargetsCount > 1,
-            minTp1Pips: 10,
-          });
+          const matchExactTp =
+            Boolean(cfg.matchLivePanelEnabled) &&
+            cfg.tpTargetsCount === 1 &&
+            Number.isFinite(candidate.tpDistance) &&
+            candidate.tpDistance > 0;
+          const { tp1, tp2, tp3, rrRatio } = matchExactTp
+            ? {
+                tp1: Number(
+                  (
+                    candidate.side === "BUY"
+                      ? entryMid + Math.min(25, slDist * (candidate.rrRatio || 2.0))
+                      : entryMid - Math.min(25, slDist * (candidate.rrRatio || 2.0))
+                  ).toFixed(2)
+                ),
+                tp2: null,
+                tp3: null,
+                rrRatio: Number((candidate.rrRatio || 2.0).toFixed(1)),
+              }
+            : computeOrderedTpLevels({
+                side: candidate.side,
+                entryMid,
+                slDist,
+                entryZoneDistance: cfg.entryZoneDistance,
+                pipSize: cfg.pipSize,
+                tpTargetsCount: cfg.tpTargetsCount,
+                tp1Rr: cfg.tp1Rr,
+                tp2Rr: cfg.tp2Rr,
+                tp3Rr: cfg.tp3Rr,
+                candidateTp1: candidate.tp1,
+                candidateTp2: candidate.tp2,
+                candidateTp3: candidate.tp3,
+                useCandidateLevels: useSignalLevels && cfg.tpTargetsCount > 1,
+                minTp1Pips: 10,
+              });
 
           const newSig: TelegramTrackedSignal = {
             id: `tgs_${now}_${Math.random().toString(36).slice(2, 6)}`,
