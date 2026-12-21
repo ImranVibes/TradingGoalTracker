@@ -161,7 +161,8 @@ async function mt5FetchOnce<T = any>(
 ): Promise<T> {
   const baseUrl = getBridgeBaseUrl(cfg);
   const envFallback = (process.env.MT5_BRIDGE_URL?.trim() || "http://mt5-bridge:8000").replace(/\/+$/, "");
-  const urls = baseUrl !== envFallback ? [`${baseUrl}${path}`, `${envFallback}${path}`] : [`${baseUrl}${path}`];
+  // Only fall back to envFallback URL on idempotent GETs — never replay state-mutating POSTs (/order, /amend, /close).
+  const urls = method === "GET" && baseUrl !== envFallback ? [`${baseUrl}${path}`, `${envFallback}${path}`] : [`${baseUrl}${path}`];
 
   let res: Response | null = null;
   let lastNetworkErr: any = null;
@@ -239,9 +240,12 @@ async function mt5Fetch<T = any>(
       return await mt5FetchOnce<T>(cfg, method, path, body, timeoutMs);
     } catch (err: any) {
       const status = Number(err?.status || 0);
+      const isTimeout = /timed out after/i.test(String(err?.message || ""));
+      // Never retry timed-out POST requests (order/amend/close may have already executed).
+      if (method === "POST" && isTimeout) throw err;
       const network = !status;
       if (attempt >= retries || (!network && !RETRYABLE_MT5.has(status))) throw err;
-      const wait = Math.min(Number(err?.retryAfterMs || 0) || 1200 * (attempt + 1), 5000);
+      const wait = Math.min(Number(err?.retryAfterMs || 0) || 1200 * (attempt + 1), 30_000);
       attempt += 1;
       await new Promise((resolve) => setTimeout(resolve, wait));
     }
@@ -343,14 +347,14 @@ export async function getMt5GoldSnapshot(cfg: StoredGoldMt5Config): Promise<Mt5G
   }
 }
 
-const MT5_CANDLE_CACHE_TTL_MS = 20_000;
+const MT5_CANDLE_CACHE_TTL_MS = 15_000;
 const mt5CandleCache = new Map<string, { fetchedAt: number; count: number; candles: GoldCandle[] }>();
 const mt5CandleInFlight = new Map<string, { count: number; promise: Promise<GoldCandle[]> }>();
 
 /**
  * Broker-native candles from the MT5 terminal itself.
  *
- * Uses a 20s per-(account, symbol, timeframe) cache + in-flight deduplication so a single
+ * Uses a 15s per-(account, server, symbol, timeframe) cache + in-flight deduplication so a single
  * cycle scanning 6m/9m/11m/12m (which all resample from 1m count=720..1500) only hits the
  * MT5 bridge ONCE instead of 6-14 serial HTTP calls (eliminating 45s cycle timeouts).
  */
@@ -360,18 +364,24 @@ export async function getMt5GoldCandles(
   count = 500
 ): Promise<GoldCandle[]> {
   const safeCount = Math.max(1, Math.floor(count));
-  const cacheKey = `${cfg.bridgeUrl || ""}:${cfg.login || ""}:${cfg.symbol || "XAUUSD"}:${timeframe}`;
+  const cacheKey = `${cfg.bridgeUrl || ""}:${cfg.login || ""}:${cfg.server || ""}:${cfg.symbol || "XAUUSD"}:${timeframe}`;
   const now = Date.now();
+
+  if (mt5CandleCache.size > 64) {
+    mt5CandleCache.forEach((v, k) => {
+      if (now - v.fetchedAt >= MT5_CANDLE_CACHE_TTL_MS) mt5CandleCache.delete(k);
+    });
+  }
 
   const cached = mt5CandleCache.get(cacheKey);
   if (cached && now - cached.fetchedAt < MT5_CANDLE_CACHE_TTL_MS && cached.count >= safeCount) {
-    return cached.candles.length > safeCount ? cached.candles.slice(-safeCount) : cached.candles;
+    return cached.candles.length > safeCount ? cached.candles.slice(-safeCount) : cached.candles.slice();
   }
 
   const inflight = mt5CandleInFlight.get(cacheKey);
   if (inflight && inflight.count >= safeCount) {
     const shared = await inflight.promise;
-    return shared.length > safeCount ? shared.slice(-safeCount) : shared;
+    return shared.length > safeCount ? shared.slice(-safeCount) : shared.slice();
   }
 
   // For 1m scans (6m/9m/11m/12m), prefetch 1500 once so every smaller request slices from cache.
@@ -385,7 +395,7 @@ export async function getMt5GoldCandles(
   };
   entry.promise = (async () => {
     try {
-      const res = await mt5Fetch<{ candles: GoldCandle[] }>(cfg, "GET", `/candles${qs}`, undefined, 20000, 2);
+      const res = await mt5Fetch<{ candles: GoldCandle[] }>(cfg, "GET", `/candles${qs}`, undefined, 20000, 0);
       const candles = (res.candles || []).filter((c) => Number.isFinite(c.close) && c.close > 0);
       if (candles.length > 0) {
         mt5CandleCache.set(cacheKey, { fetchedAt: Date.now(), count: fetchCount, candles });
@@ -403,7 +413,7 @@ export async function getMt5GoldCandles(
 
   mt5CandleInFlight.set(cacheKey, entry);
   const result = await entry.promise;
-  return result.length > safeCount ? result.slice(-safeCount) : result;
+  return result.length > safeCount ? result.slice(-safeCount) : result.slice();
 }
 
 
@@ -461,6 +471,13 @@ export async function placeMt5GoldMarketOrder(
     cid?: string;
   }
 ) {
+  if (params.side !== "BUY" && params.side !== "SELL") {
+    throw new Error(`Invalid MT5 order side: ${String(params.side)}`);
+  }
+  if (!Number.isFinite(params.lots) || params.lots <= 0) {
+    throw new Error(`Invalid MT5 order lots: ${String(params.lots)}`);
+  }
+  const safeCid = params.cid || `ord_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   try {
     return await mt5Fetch<{
       success: boolean;
@@ -474,15 +491,22 @@ export async function placeMt5GoldMarketOrder(
       margin?: number;
       marginLevel?: number;
       confirmed?: boolean;
-    }>(cfg, "POST", "/order", {
-      symbol: cfg.symbol || undefined,
-      side: params.side,
-      lots: params.lots,
-      sl: params.stopLossPrice || undefined,
-      tp: params.takeProfitPrice || undefined,
-      comment: params.comment || "GoldPortal",
-      cid: params.cid || undefined,
-    });
+    }>(
+      cfg,
+      "POST",
+      "/order",
+      {
+        symbol: cfg.symbol || undefined,
+        side: params.side,
+        lots: params.lots,
+        sl: params.stopLossPrice && Number.isFinite(params.stopLossPrice) ? params.stopLossPrice : undefined,
+        tp: params.takeProfitPrice && Number.isFinite(params.takeProfitPrice) ? params.takeProfitPrice : undefined,
+        comment: params.comment || "GoldPortal",
+        cid: safeCid,
+      },
+      22_000,
+      0
+    );
   } catch (err: any) {
     if (isMt5DisconnectError(err)) {
       await ensureMt5Connected(cfg).catch(() => {});
@@ -507,8 +531,8 @@ export async function amendMt5GoldSLTP(
         sl: stopLoss !== undefined ? stopLoss : undefined,
         tp: takeProfit !== undefined ? takeProfit : undefined,
       },
-      15000,
-      2
+      20_000,
+      0
     );
   } catch (err: any) {
     if (isMt5DisconnectError(err)) {
@@ -520,7 +544,7 @@ export async function amendMt5GoldSLTP(
 
 export async function closeMt5GoldPosition(cfg: StoredGoldMt5Config, ticket: number, pct = 100) {
   try {
-    return await mt5Fetch(cfg, "POST", "/close", { ticket, pct }, 15000, 2);
+    return await mt5Fetch(cfg, "POST", "/close", { ticket, pct }, 20_000, 0);
   } catch (err: any) {
     if (isMt5DisconnectError(err)) {
       await ensureMt5Connected(cfg).catch(() => {});

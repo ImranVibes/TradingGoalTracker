@@ -133,11 +133,17 @@ def _audit(kind: str, payload: dict) -> None:
 
 
 def _cached_result(cid: str, ttl: float = 900.0):
+    now = time.time()
+    # Prune expired entries occasionally to prevent unbounded growth
+    if len(_result_cache) > 500:
+        expired = [k for k, (t, _) in _result_cache.items() if now - t > ttl]
+        for k in expired:
+            _result_cache.pop(k, None)
     hit = _result_cache.get(cid)
     if not hit:
         return None
     ts, data = hit
-    if time.time() - ts > ttl:
+    if now - ts > ttl:
         _result_cache.pop(cid, None)
         return None
     return data
@@ -199,7 +205,7 @@ def send_ea_cmd(params: dict, timeout_sec: float = 12.0) -> dict:
                     except OSError:
                         pass
                     _audit("res", {"cid": cid, "data": data})
-                    if cid:
+                    if cid and data.get("success"):
                         _result_cache[cid] = (time.time(), data)
                     return data
                 except Exception:
@@ -463,33 +469,28 @@ def find_terminal_dir(server_name: str) -> str:
         raise HTTPException(status_code=503, detail="MT5 terminal64.exe not installed yet")
 
     # Use build 6410 MetaTrader 5 for Axi (build 6415 Axi terminal requires WebView2 and stalls BridgeEA OnInit).
+    # Seed /app/axi_servers.dat if present before returning so Axi servers work on a fresh container.
     srv_l = server_name.lower()
     if "axi" in srv_l and terminals:
         generic_terms = [
             t for t in terminals
             if "exness" not in t.lower() and "fpmarkets" not in t.lower() and "axi" not in os.path.basename(os.path.dirname(t)).lower()
         ]
-        return os.path.dirname(generic_terms[0] if generic_terms else terminals[0])
-
-    # If the broker is Axi and we have /app/axi_servers.dat staged, seed it into the generic/first
-    # terminal so Axi-us50-demo / Axi-Live servers work without a separate Axi installer.
-    srv_l = server_name.lower()
-    if "axi" in srv_l and not _has_matching_installer(server_name) and os.path.isfile("/app/axi_servers.dat") and terminals:
-        # Prefer the generic MetaTrader 5 terminal (never an Exness/FP-branded one)
-        generic_terms = [t for t in terminals if "exness" not in t.lower() and "fpmarkets" not in t.lower()]
         base_term = os.path.dirname(generic_terms[0] if generic_terms else terminals[0])
-        for cfg_dir in [
-            os.path.join(base_term, "Config"),
-            os.path.join(base_term, "config"),
-            *glob.glob("/config/.wine/drive_c/users/*/AppData/Roaming/MetaQuotes/Terminal/*/config"),
-        ]:
-            try:
-                os.makedirs(cfg_dir, exist_ok=True)
-                dst = os.path.join(cfg_dir, "servers.dat")
-                shutil.copyfile("/app/axi_servers.dat", dst)
-                shutil.chown(dst, user="abc", group="abc")
-            except OSError:
-                pass
+        if os.path.isfile("/app/axi_servers.dat"):
+            for cfg_dir in [
+                os.path.join(base_term, "Config"),
+                os.path.join(base_term, "config"),
+                *glob.glob("/config/.wine/drive_c/users/*/AppData/Roaming/MetaQuotes/Terminal/*/config"),
+            ]:
+                try:
+                    os.makedirs(cfg_dir, exist_ok=True)
+                    dst = os.path.join(cfg_dir, "servers.dat")
+                    if not os.path.isfile(dst):
+                        shutil.copyfile("/app/axi_servers.dat", dst)
+                        shutil.chown(dst, user="abc", group="abc")
+                except OSError:
+                    pass
         return base_term
 
     if _has_matching_installer(server_name):
@@ -733,6 +734,12 @@ def connect(req: ConnectReq, authorization: Optional[str] = Header(default=None)
     # Serialise logins. Two overlapping /connect calls used to kill and relaunch the terminal
     # under each other, cancelling the EA init that the first call was still waiting on.
     grabbed = _CONNECT_LOCK.acquire(timeout=CONNECT_WAIT_SEC + 30)
+    if not grabbed:
+        raise HTTPException(
+            status_code=503,
+            detail="Another MT5 connect is already in progress; retry shortly",
+            headers={"Retry-After": "30"},
+        )
     try:
         try:
             return _connect(req, authorization)
@@ -1411,12 +1418,12 @@ def place_order(req: OrderReq, authorization: Optional[str] = Header(default=Non
 @app.post("/amend")
 def amend_position(req: AmendReq, authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
-    res = send_ea_cmd({
-        "action": "amend",
-        "ticket": req.ticket,
-        "sl": req.sl or 0.0,
-        "tp": req.tp or 0.0,
-    })
+    payload = {"action": "amend", "ticket": req.ticket}
+    if req.sl is not None:
+        payload["sl"] = req.sl
+    if req.tp is not None:
+        payload["tp"] = req.tp
+    res = send_ea_cmd(payload)
     if not res.get("success"):
         raise HTTPException(status_code=400, detail=f"MT5 amend failed ({res.get('code')}): {res.get('error')}")
     return res
@@ -1453,7 +1460,7 @@ def candles(
             # so the ceiling is raised; the EA returns whatever the terminal holds.
             "count": max(1, min(50000, int(count))),
         },
-        timeout_sec=90.0,
+        timeout_sec=18.0 if int(count) <= 2000 else 45.0,
     )
     if not res.get("success"):
         raise HTTPException(status_code=400, detail=f"MT5 candles failed: {res.get('error')}")
@@ -1464,6 +1471,8 @@ def candles(
 def history(days: int = 14, authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
     res = send_ea_cmd({"action": "history", "days": days}, timeout_sec=15.0)
+    if not res.get("success"):
+        raise HTTPException(status_code=502, detail=f"MT5 history failed: {res.get('error') or 'unknown error'}")
     deals = res.get("deals") or []
 
     grouped = {}

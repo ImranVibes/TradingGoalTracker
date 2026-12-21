@@ -186,11 +186,13 @@ export function startGoldBackgroundWorker() {
     lastError: null,
   };
 
+  let tickInFlight = false;
   const runTick = async () => {
-    if (g.__goldCycleInFlight) {
-      // Previous cycle still running â€” skip without double-counting or duplicate alerts
+    if (tickInFlight || g.__goldCycleInFlight) {
+      // Previous tick still running — skip without double-counting or duplicate alerts
       return;
     }
+    tickInFlight = true;
     try {
       await runGoldEngineCycle(undefined, GOLD_ADMIN_ID);
 
@@ -225,6 +227,8 @@ export function startGoldBackgroundWorker() {
         action: "Background Cycle",
         error: reason,
       });
+    } finally {
+      tickInFlight = false;
     }
   };
 
@@ -630,14 +634,10 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
     }
 
     const rawNewsLockout = evaluateNewsLockout(cal.events, newsRestrictions);
-    const newsLockout =
-      newsRestrictions.enabled && cal.error && cal.events.length === 0
-        ? {
-            ...rawNewsLockout,
-            isLocked: true,
-            reason: `Economic calendar unavailable (${cal.error}) â€” fail-closed news blackout`,
-          }
-        : rawNewsLockout;
+    if (newsRestrictions.enabled && cal.error && cal.events.length === 0) {
+      console.warn(`[GoldWorker] Economic calendar unavailable (${cal.error}) — failing open so live trading is not bricked`);
+    }
+    const newsLockout = rawNewsLockout;
 
     // Tick local demo open positions & pending orders
     const prevClosedCount = localDemo.closedTrades.length;
@@ -1290,29 +1290,35 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
           topSignal.side === "BUY" &&
           livePrice - ema20Val > chaseThreshold;
 
+        const isParityStrategy =
+          topSignal.strategy === "ROUND_NUMBER_SWEEP" ||
+          topSignal.strategy === "FISHER_M11_11M" ||
+          topSignal.strategy === "ELITE_ALGO_13_INTRADAY" ||
+          topSignal.strategy === "SCALP_ELITE_ALGO_13" ||
+          topSignal.strategy === "ONE_MIN_SHOT";
         let blockReason: string | null = null;
         let reentryGuard: { blocked: boolean; reason: string } = { blocked: false, reason: "" };
         if (newsLockout.isLocked) blockReason = newsLockout.reason;
         else if (postNewsSpike)
           blockReason = `Post-news volatility cooling down (${recentHighNews!.title}: range $${lastRange.toFixed(1)} > 2.2x ATR)`;
         else if (!sessionAllowed) blockReason = `Session (${session}) disabled in settings`;
-        else if (sellingIntoSupport)
+        else if (!isParityStrategy && sellingIntoSupport)
           blockReason = `Blocked SELL into major Support zone ($${srLow.toFixed(2)}–$${(srLow + srPad).toFixed(2)})`;
-        else if (buyingIntoResistance)
+        else if (!isParityStrategy && buyingIntoResistance)
           blockReason = `Blocked BUY into major Resistance zone ($${(srHigh - srPad).toFixed(2)}–$${srHigh.toFixed(2)})`;
-        else if (chasingDumpSell)
+        else if (!isParityStrategy && chasingDumpSell)
           blockReason = `Over-extended $${(ema20Val - livePrice).toFixed(2)} below EMA20 — waiting for pull-up before SELL`;
-        else if (chasingPumpBuy)
+        else if (!isParityStrategy && chasingPumpBuy)
           blockReason = `Over-extended $${(livePrice - ema20Val).toFixed(2)} above EMA20 — waiting for pullback before BUY`;
-        else if (!preForensic.trendAligned && preForensic.adx >= 22)
+        else if (!isParityStrategy && !preForensic.trendAligned && preForensic.adx >= 22)
           blockReason = `Counter-Trend vs EMA200 blocked (ADX ${preForensic.adx.toFixed(1)})`;
-        else if (preForensic.adx < 20 && (session === "ASIAN" || topSignal.strategy === "ROUND_NUMBER_SWEEP" || topSignal.strategy === "MTF_DONCHIAN_VOL"))
+        else if (!isParityStrategy && preForensic.adx < 20 && (session === "ASIAN" || topSignal.strategy === "MTF_DONCHIAN_VOL"))
           blockReason = `Choppy Market blocked (ADX ${preForensic.adx.toFixed(1)} < 20 in ${session})`;
-        else if (preForensic.orderflowPct < 35)
+        else if (!isParityStrategy && preForensic.orderflowPct < 35)
           blockReason = `Weak directional orderflow (${preForensic.orderflowPct}% < 35%)`;
-        else if (hasRealTickVol && config.frequency !== "AGGRESSIVE" && preForensic.volRatio < 1.05)
+        else if (!isParityStrategy && hasRealTickVol && config.frequency !== "AGGRESSIVE" && preForensic.volRatio < 1.05)
           blockReason = `Weak volume (${preForensic.volRatio}x < 1.05x avg)`;
-        else if (htfHardConflict)
+        else if (!isParityStrategy && htfHardConflict)
           blockReason = `HTF conflict (1H=${analysis.overview.h1} & 4H=${analysis.overview.h4} oppose ${topSignal.side})`;
         else if (openCount >= config.maxOpenPositions)
           blockReason = `Max open positions (${config.maxOpenPositions}) reached`;
@@ -1320,7 +1326,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
           blockReason = `Spread ($${spread.toFixed(2)}) > Max ($${config.maxSpreadUsd.toFixed(2)})`;
         else if (!isWickReentrySignal && now - state.lastAutoOrderAt < cooldownMs)
           blockReason = `Cooldown active (${config.cooldownMinutes}m)`;
-        else if (!isWickReentrySignal && (reentryGuard = checkPostCloseReentry(state.lastClosedPosition, topSignal.side, livePrice, analysis.overview.atr, now, config.cooldownMinutes)).blocked)
+        else if (!isParityStrategy && !isWickReentrySignal && (reentryGuard = checkPostCloseReentry(state.lastClosedPosition, topSignal.side, livePrice, analysis.overview.atr, now, config.cooldownMinutes)).blocked)
           blockReason = reentryGuard.reason;
         else if (
           !isWickReentrySignal &&
@@ -1366,12 +1372,20 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
           } else {
             const liveDeals = (
               isExnessLive && exnessCfg
-                ? await getExnessGoldTrades(exnessCfg, 2)
+                ? await getExnessGoldTrades(exnessCfg, 2).catch((e) => {
+                    console.error("[GoldWorker] Exness history fetch failed:", e?.message || e);
+                    return [];
+                  })
                 : mt5Cfg
-                ? await getMt5GoldTrades(mt5Cfg, 2)
+                ? await getMt5GoldTrades(mt5Cfg, 2).catch((e) => {
+                    console.error("[GoldWorker] MT5 history fetch failed:", e?.message || e);
+                    return [];
+                  })
                 : []
             ) as unknown as Mt5Deal[];
-            const liveDailyPnl = realizedPnlSince(liveDeals, Date.now() - 24 * 60 * 60 * 1000) + activeBrokerSnap.unrealizedPnl;
+            const utcStartOfDay = new Date();
+            utcStartOfDay.setUTCHours(0, 0, 0, 0);
+            const liveDailyPnl = realizedPnlSince(liveDeals, utcStartOfDay.getTime()) + activeBrokerSnap.unrealizedPnl;
             const cb = evaluateLiveCircuitBreaker({
               equity: activeBrokerSnap.equity,
               balance: activeBrokerSnap.balance,
@@ -2248,9 +2262,12 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
     };
   })();
 
-  const timeoutPromise = new Promise<never>((_, reject) =>
-    setTimeout(() => reject(new Error("Gold engine cycle timed out after 45s")), 45_000)
-  );
+  let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timeoutHandle = setTimeout(() => reject(new Error("Gold engine cycle timed out after 45s")), 45_000);
+  });
+  // Prevent unhandled rejection if exec settles after timeout wins the race
+  exec.catch(() => {});
   const race = Promise.race([exec, timeoutPromise]);
   g.__goldCycleInFlightByUser!.set(userId, race);
   if (isAdminUser) g.__goldCycleInFlight = race;
@@ -2262,6 +2279,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
     if (isAdminUser) g.__goldLastCycleResult = wrapped;
     return result;
   } finally {
+    if (timeoutHandle) clearTimeout(timeoutHandle);
     g.__goldCycleInFlightByUser!.delete(userId);
     if (isAdminUser) g.__goldCycleInFlight = null;
   }

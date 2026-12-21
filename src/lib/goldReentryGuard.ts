@@ -35,7 +35,7 @@ export function checkPostCloseReentry(
   if (!last || last.side !== side) return { blocked: false, reason: "" };
 
   const elapsedMs = nowMs - last.closedAt;
-  const lockoutMs = Math.max(cooldownMinutes * 60 * 1000, MIN_POST_CLOSE_LOCKOUT_MS);
+  const lockoutMs = Math.max(0, cooldownMinutes) * 60 * 1000;
   if (elapsedMs < lockoutMs) {
     const remaining = Math.ceil((lockoutMs - elapsedMs) / 60000);
     return {

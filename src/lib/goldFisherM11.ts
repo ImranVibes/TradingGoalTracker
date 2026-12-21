@@ -56,7 +56,8 @@ export function evaluateFisherM11(
   timeframe: string,
   maxSlDist = 8.0
 ): FisherM11SignalResult | null {
-  const params = FISHER_M11_PARAMS[timeframe] ?? FISHER_M11_PARAMS["11m"];
+  const params = FISHER_M11_PARAMS[timeframe];
+  if (!params) return null;
   const n = candles.length;
   const drawStart = 2 * params.rangePeriods + 4;
   if (n < Math.max(50, drawStart + 5)) return null;

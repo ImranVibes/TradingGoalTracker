@@ -76,10 +76,10 @@ export function evaluateRoundSweepV12(
 
   let side: "BUY" | "SELL" | null = null;
   let sweptLevel = lvlLo;
-  if (k.low < lvlLo && k.close > lvlLo && k.close > k.open) {
+  if (k.low < lvlLo && k.close >= lvlLo && k.close > k.open) {
     side = "BUY";
     sweptLevel = lvlLo;
-  } else if (k.high > lvlHi && k.close < lvlHi && k.close < k.open) {
+  } else if (k.high > lvlHi && k.close <= lvlHi && k.close < k.open) {
     side = "SELL";
     sweptLevel = lvlHi;
   }

@@ -797,7 +797,7 @@ export async function processTelegramSignalTick(params: {
   if (!Number.isFinite(livePrice) || livePrice <= 0) return;
 
   const lockOwner = `tg_tick_${now}_${Math.random().toString(36).slice(2, 7)}`;
-  if (!(await acquireDistributedLock("gold_tg_signal_tick_lock_v1", lockOwner, 20000))) {
+  if (!(await acquireDistributedLock("gold_tg_signal_tick_lock_v1", lockOwner, 90_000))) {
     return;
   }
   try {
@@ -1147,10 +1147,17 @@ export async function processTelegramSignalTick(params: {
 
   if (cfg.autoSignalsEnabled) {
     const dtNow = new Date(now);
-    const utcDay = dtNow.getUTCDay();
-    const utcHour = dtNow.getUTCHours();
-    // Block Telegram signals while Gold (XAU/USD) market is closed: Friday 22:00 UTC -> Sunday 22:00 UTC
-    const weekendClosed = utcDay === 6 || (utcDay === 5 && utcHour >= 22) || (utcDay === 0 && utcHour < 22);
+    // DST-aware XAU/USD market hours in America/New_York: closed Friday 17:00 ET -> Sunday 17:00 ET
+    const nyParts = new Intl.DateTimeFormat("en-US", {
+      timeZone: "America/New_York",
+      weekday: "short",
+      hour: "2-digit",
+      hour12: false,
+    }).formatToParts(dtNow);
+    const nyDay = nyParts.find((p) => p.type === "weekday")?.value || "";
+    const nyHour = Number(nyParts.find((p) => p.type === "hour")?.value ?? 0);
+    const weekendClosed =
+      nyDay === "Sat" || (nyDay === "Fri" && nyHour >= 17) || (nyDay === "Sun" && nyHour < 17);
     const condAllowed =
       cfg.allowedMarketConditions.includes("ALL") ||
       cfg.allowedMarketConditions.includes(analysis.overview.condition);
@@ -1191,11 +1198,8 @@ export async function processTelegramSignalTick(params: {
             : intradayCandidate);
 
       if (candidate) {
-        // NEVER open an opposite-side signal while one is already active (prevents double-SL whipsaws in chop).
-        // When Match Live Panel is ON, block all new entries while any signal is active.
-        const duplicate = cfg.matchLivePanelEnabled
-          ? state.activeSignals.length > 0
-          : state.activeSignals.some((a) => a.side === candidate.side || a.side !== candidate.side);
+        // Block new entries while ANY signal is active (prevents opposite-side double-SL whipsaws in chop).
+        const duplicate = state.activeSignals.length > 0;
         if (!duplicate) {
           const halfZone = cfg.entryZoneDistance / 2;
           const entryMid = Number(livePrice.toFixed(2));

@@ -31,6 +31,7 @@ export function evaluateOneMinShot(candles: GoldCandle[], timeframe: string): On
 
   const lastIdx = n - 1;
   const last = candles[lastIdx];
+  if (!Number.isFinite(ema200) || !Number.isFinite(last.close)) return null;
 
   // Prior 20-bar high/low (excluding the breakout bar itself)
   let hi20 = -Infinity;
