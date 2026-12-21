@@ -50,7 +50,7 @@ export async function POST(req: NextRequest) {
 
     if (body.mode === "optimize") {
       const isAdmin = auth.user.role === "ADMIN";
-      const maxCombos = Math.min(isAdmin ? 20000 : 2500, Math.max(1, Number(body.maxCombos ?? (isAdmin ? 5000 : 1000))));
+      const maxCombos = Math.min(isAdmin ? 250_000 : 10_000, Math.max(1, Number(body.maxCombos ?? (isAdmin ? 15_000 : 2_000))));
       const defs: BtInputDef[] = Array.isArray(body.inputDefs) && body.inputDefs.length > 0
         ? body.inputDefs
         : parsePineInputs(code);

@@ -1135,69 +1135,91 @@ export function expandSweepValues(def: BtInputDef, spec?: BtSweepSpec): Array<nu
   return [def.defaultValue];
 }
 
-export function runGridOptimizer(
-  candles: BtCandle[],
-  language: BtLanguage,
-  code: string,
+export type BtSamplingMode = "exact" | "random";
+
+export function planOptimizerCombos(
   defs: BtInputDef[],
   baseInputs: Record<string, number | boolean | string>,
   sweeps: Record<string, BtSweepSpec>,
-  opts: BtRunOptions,
-  symbol: string,
-  timeframe: BtTimeframe,
-  maxCombos = 5000,
-  minTrades = 10,
-  rankBy: "oosPf" | "oosNet" | "overallNet" | "overallPf" = "oosPf"
+  maxCombos: number
+): {
+  sweepKeys: string[];
+  totalPlanned: number;
+  samplingMode: BtSamplingMode;
+  combos: Array<Record<string, number | boolean | string>>;
+} {
+  const sweepKeys = defs.filter((d) => sweeps[d.key]?.enabled).map((d) => d.key);
+  const domains = defs.map((d) => ({ key: d.key, vals: expandSweepValues(d, sweeps[d.key]) }));
+  const totalPlanned = domains.reduce((acc, d) => {
+    const next = acc * d.vals.length;
+    return Number.isFinite(next) ? next : Number.MAX_SAFE_INTEGER;
+  }, 1);
+
+  const combos: Array<Record<string, number | boolean | string>> = [];
+
+  if (totalPlanned <= maxCombos) {
+    const build = (idx: number, cur: Record<string, number | boolean | string>) => {
+      if (combos.length >= maxCombos) return;
+      if (idx === domains.length) {
+        combos.push({ ...cur });
+        return;
+      }
+      const { key, vals } = domains[idx];
+      for (const v of vals) {
+        if (combos.length >= maxCombos) return;
+        cur[key] = v;
+        build(idx + 1, cur);
+      }
+    };
+    build(0, { ...baseInputs });
+    return { sweepKeys, totalPlanned, samplingMode: "exact", combos };
+  }
+
+  // Smart uniform random sampling across ALL enabled parameter ranges
+  // so every setting is explored evenly instead of only the first values.
+  const target = Math.max(1, maxCombos);
+  const seen = new Set<string>();
+  const activeDomains = domains.filter((d) => d.vals.length > 1);
+  const maxAttempts = target * 5;
+  let attempts = 0;
+
+  while (combos.length < target && attempts < maxAttempts) {
+    attempts++;
+    const cur: Record<string, number | boolean | string> = { ...baseInputs };
+    let sig = "";
+    for (const d of activeDomains) {
+      const idx = Math.floor(Math.random() * d.vals.length);
+      const val = d.vals[idx];
+      cur[d.key] = val;
+      sig += `${idx}|`;
+    }
+    if (seen.has(sig)) continue;
+    seen.add(sig);
+    combos.push(cur);
+  }
+
+  return { sweepKeys, totalPlanned, samplingMode: "random", combos };
+}
+
+export function buildOptimizerSummary(
+  rows: BtComboRow[],
+  sweepKeys: string[],
+  totalPlanned: number,
+  maxCombos: number,
+  minTrades: number,
+  startMs: number,
+  samplingMode: BtSamplingMode,
+  cancelled = false
 ): {
   totalPlanned: number;
   tested: number;
   capped: boolean;
+  cancelled: boolean;
+  samplingMode: BtSamplingMode;
   top: BtComboRow[];
   heatmap: { xKey: string; yKey: string; cells: BtHeatmapCell[] } | null;
   durationMs: number;
 } {
-  const startMs = Date.now();
-  const sweepKeys = defs.filter((d) => sweeps[d.key]?.enabled).map((d) => d.key);
-  const domains = defs.map((d) => ({ key: d.key, vals: expandSweepValues(d, sweeps[d.key]) }));
-  const totalPlanned = domains.reduce((acc, d) => acc * d.vals.length, 1);
-
-  const combos: Array<Record<string, number | boolean | string>> = [];
-  function build(idx: number, cur: Record<string, number | boolean | string>) {
-    if (combos.length >= maxCombos) return;
-    if (idx === domains.length) {
-      combos.push({ ...cur });
-      return;
-    }
-    const { key, vals } = domains[idx];
-    for (const v of vals) {
-      if (combos.length >= maxCombos) return;
-      cur[key] = v;
-      build(idx + 1, cur);
-    }
-  }
-  build(0, { ...baseInputs });
-
-  const rows: BtComboRow[] = [];
-  for (const params of combos) {
-    const r = runBacktest(candles, language, code, params, opts, symbol, timeframe, false);
-    if (!r.ok) continue;
-    const score =
-      rankBy === "oosPf"
-        ? r.outOfSample.profitFactor * Math.log10(Math.max(2, r.outOfSample.trades))
-        : rankBy === "oosNet"
-          ? r.outOfSample.netProfit
-          : rankBy === "overallPf"
-            ? r.overall.profitFactor
-            : r.overall.netProfit;
-    rows.push({
-      params,
-      overall: r.overall,
-      inSample: r.inSample,
-      outOfSample: r.outOfSample,
-      score: Number(score.toFixed(4)),
-    });
-  }
-
   const filtered = rows.filter((r) => r.overall.trades >= minTrades);
   const pool = filtered.length > 0 ? filtered : rows;
   pool.sort((a, b) => b.score - a.score);
@@ -1233,8 +1255,65 @@ export function runGridOptimizer(
     totalPlanned,
     tested: rows.length,
     capped: totalPlanned > maxCombos,
+    cancelled,
+    samplingMode,
     top: pool.slice(0, 100),
     heatmap,
     durationMs: Date.now() - startMs,
   };
+}
+
+export function runGridOptimizer(
+  candles: BtCandle[],
+  language: BtLanguage,
+  code: string,
+  defs: BtInputDef[],
+  baseInputs: Record<string, number | boolean | string>,
+  sweeps: Record<string, BtSweepSpec>,
+  opts: BtRunOptions,
+  symbol: string,
+  timeframe: BtTimeframe,
+  maxCombos = 5000,
+  minTrades = 10,
+  rankBy: "oosPf" | "oosNet" | "overallNet" | "overallPf" = "oosPf"
+): {
+  totalPlanned: number;
+  tested: number;
+  capped: boolean;
+  cancelled: boolean;
+  samplingMode: BtSamplingMode;
+  top: BtComboRow[];
+  heatmap: { xKey: string; yKey: string; cells: BtHeatmapCell[] } | null;
+  durationMs: number;
+} {
+  const startMs = Date.now();
+  const { sweepKeys, totalPlanned, samplingMode, combos } = planOptimizerCombos(
+    defs,
+    baseInputs,
+    sweeps,
+    maxCombos
+  );
+
+  const rows: BtComboRow[] = [];
+  for (const params of combos) {
+    const r = runBacktest(candles, language, code, params, opts, symbol, timeframe, false);
+    if (!r.ok) continue;
+    const score =
+      rankBy === "oosPf"
+        ? r.outOfSample.profitFactor * Math.log10(Math.max(2, r.outOfSample.trades))
+        : rankBy === "oosNet"
+          ? r.outOfSample.netProfit
+          : rankBy === "overallPf"
+            ? r.overall.profitFactor
+            : r.overall.netProfit;
+    rows.push({
+      params,
+      overall: r.overall,
+      inSample: r.inSample,
+      outOfSample: r.outOfSample,
+      score: Number(score.toFixed(4)),
+    });
+  }
+
+  return buildOptimizerSummary(rows, sweepKeys, totalPlanned, maxCombos, minTrades, startMs, samplingMode, false);
 }

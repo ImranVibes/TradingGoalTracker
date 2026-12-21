@@ -150,13 +150,42 @@ export default function BacktesterPage() {
   const [lossStreakPauseHours, setLossStreakPauseHours] = useState(4);
   const [optRankBy, setOptRankBy] = useState<"oosPf" | "oosNet" | "overallNet" | "overallPf">("oosPf");
   const [optMinTrades, setOptMinTrades] = useState(10);
+  const [optMaxCombos, setOptMaxCombos] = useState(15000);
+  const [optProgress, setOptProgress] = useState<{
+    tested: number;
+    targetCombos: number;
+    totalPlanned: number;
+    pct: number;
+    elapsedMs: number;
+    etaMs: number;
+    ratePerSec: number;
+    samplingMode: "exact" | "random";
+    best: {
+      oosPf: number;
+      oosNet: number;
+      overallNet: number;
+      trades: number;
+      params: Record<string, number | boolean | string>;
+    } | null;
+  } | null>(null);
+  const optAbortRef = useRef<AbortController | null>(null);
 
   // Results
   const [running, setRunning] = useState(false);
   const [optimizing, setOptimizing] = useState(false);
   const [result, setResult] = useState<BtRunResult | null>(null);
   const [optRows, setOptRows] = useState<BtComboRow[]>([]);
-  const [optMeta, setOptMeta] = useState<{ symbol: string; timeframe: string; rangeLabel: string; totalPlanned: number; tested: number; capped: boolean; durationMs: number } | null>(null);
+  const [optMeta, setOptMeta] = useState<{
+    symbol: string;
+    timeframe: string;
+    rangeLabel: string;
+    totalPlanned: number;
+    tested: number;
+    capped: boolean;
+    cancelled?: boolean;
+    samplingMode?: "exact" | "random";
+    durationMs: number;
+  } | null>(null);
   const [heatmap, setHeatmap] = useState<{ xKey: string; yKey: string; cells: BtHeatmapCell[] } | null>(null);
   const [toast, setToast] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -521,18 +550,44 @@ export default function BacktesterPage() {
     }
   };
 
+  const handleStopOptimize = () => {
+    optAbortRef.current?.abort();
+  };
+
   const handleRunOptimize = async () => {
     if (language === "PYTHON") {
       showToast(false, "Grid optimizer runs on Pine/JS/MQL5 scripts for speed.");
       return;
     }
+    const isAdmin = user?.role === "ADMIN";
+    const maxLimit = isAdmin ? 250000 : 10000;
+    const requestedMax = Math.min(maxLimit, Math.max(100, optMaxCombos));
+
+    optAbortRef.current?.abort();
+    const controller = new AbortController();
+    optAbortRef.current = controller;
+
     setOptimizing(true);
+    setOptProgress({
+      tested: 0,
+      targetCombos: Math.min(comboCount, requestedMax),
+      totalPlanned: comboCount,
+      pct: 0,
+      elapsedMs: 0,
+      etaMs: 0,
+      ratePerSec: 0,
+      samplingMode: comboCount > requestedMax ? "random" : "exact",
+      best: null,
+    });
+    setBottomTab("combos");
+    setBottomOpen(true);
+
     try {
-      const r = await fetch("/api/bt/run", {
+      const r = await fetch("/api/bt/optimize-stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
-          mode: "optimize",
           symbol,
           timeframe,
           fromTime: getFromTime(),
@@ -544,24 +599,98 @@ export default function BacktesterPage() {
           options: runOptions,
           minTrades: optMinTrades,
           rankBy: optRankBy,
-          maxCombos: user?.role === "ADMIN" ? 15000 : 2000,
+          maxCombos: requestedMax,
         }),
       });
-      const d = await r.json();
-      if (d.success) {
-        setOptRows(d.top || []);
-        setOptMeta({ symbol, timeframe, rangeLabel, totalPlanned: d.totalPlanned, tested: d.tested, capped: d.capped, durationMs: d.durationMs });
-        setHeatmap(d.heatmap || null);
-        setBottomTab("combos");
-        setBottomOpen(true);
-        showToast(true, `Tested ${d.tested}/${d.totalPlanned} combos in ${(d.durationMs / 1000).toFixed(1)}s`);
-      } else {
-        showToast(false, d.error || "Optimization failed");
+
+      if (!r.ok || !r.body) {
+        const errJson = await r.json().catch(() => ({}));
+        showToast(false, errJson.error || "Optimization failed");
+        return;
+      }
+
+      const reader = r.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let finished = false;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() || "";
+
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line) continue;
+          try {
+            const msg = JSON.parse(line);
+            if (msg.type === "start") {
+              setOptProgress((prev) => ({
+                tested: prev?.tested ?? 0,
+                targetCombos: msg.targetCombos,
+                totalPlanned: msg.totalPlanned,
+                pct: 0,
+                elapsedMs: 0,
+                etaMs: 0,
+                ratePerSec: 0,
+                samplingMode: msg.samplingMode,
+                best: null,
+              }));
+            } else if (msg.type === "progress") {
+              setOptProgress({
+                tested: msg.tested,
+                targetCombos: msg.targetCombos,
+                totalPlanned: msg.totalPlanned,
+                pct: msg.pct,
+                elapsedMs: msg.elapsedMs,
+                etaMs: msg.etaMs,
+                ratePerSec: msg.ratePerSec,
+                samplingMode: msg.samplingMode,
+                best: msg.best,
+              });
+            } else if (msg.type === "done" && msg.success) {
+              finished = true;
+              setOptRows(msg.top || []);
+              setHeatmap(msg.heatmap || null);
+              setOptMeta({
+                symbol,
+                timeframe,
+                rangeLabel,
+                totalPlanned: msg.totalPlanned,
+                tested: msg.tested,
+                capped: msg.capped,
+                cancelled: msg.cancelled,
+                samplingMode: msg.samplingMode,
+                durationMs: msg.durationMs,
+              });
+              const modeTxt = msg.samplingMode === "random" ? " (smart-sampled)" : " (exact grid)";
+              const stopTxt = msg.cancelled ? " — stopped early" : "";
+              showToast(
+                true,
+                `Tested ${msg.tested.toLocaleString()}/${msg.totalPlanned.toLocaleString()} combos${modeTxt} in ${(msg.durationMs / 1000).toFixed(1)}s${stopTxt}`
+              );
+            }
+          } catch {
+            // Skip malformed chunk
+          }
+        }
+      }
+
+      if (!finished && controller.signal.aborted) {
+        showToast(true, "Optimization stopped.");
       }
     } catch (e: any) {
-      showToast(false, e?.message || "Optimization failed");
+      if (e?.name === "AbortError") {
+        showToast(true, "Optimization stopped — best results kept if received.");
+      } else {
+        showToast(false, e?.message || "Optimization failed");
+      }
     } finally {
       setOptimizing(false);
+      setOptProgress(null);
+      optAbortRef.current = null;
     }
   };
 
@@ -1063,11 +1192,54 @@ export default function BacktesterPage() {
 
                 {bottomTab === "combos" && (
                   <div>
+                    {optimizing && optProgress && (
+                      <div className="mb-3 rounded-lg border border-indigo-500/40 bg-indigo-950/30 p-2.5 space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-semibold text-indigo-200">
+                            {optProgress.samplingMode === "random" ? "Smart-Sampling" : "Testing Exact Grid"}{" "}
+                            <span className="font-mono text-white">
+                              {optProgress.tested.toLocaleString()} / {optProgress.targetCombos.toLocaleString()}
+                            </span>{" "}
+                            <span className="text-indigo-300 font-mono">({optProgress.pct.toFixed(1)}%)</span>
+                          </span>
+                          <div className="flex items-center gap-2 font-mono text-[10px] text-slate-300">
+                            <span>{optProgress.ratePerSec.toLocaleString()}/s</span>
+                            {optProgress.etaMs > 0 && <span>ETA {(optProgress.etaMs / 1000).toFixed(0)}s</span>}
+                            <button
+                              type="button"
+                              onClick={handleStopOptimize}
+                              className="px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/35 border border-rose-500/40 text-rose-200 font-sans font-semibold"
+                            >
+                              Stop
+                            </button>
+                          </div>
+                        </div>
+                        <div className="h-2 w-full rounded-full bg-slate-900 overflow-hidden">
+                          <div
+                            className="h-full bg-gradient-to-r from-indigo-500 to-sky-400 transition-all duration-200"
+                            style={{ width: `${Math.min(100, Math.max(2, optProgress.pct))}%` }}
+                          />
+                        </div>
+                        {optProgress.best && (
+                          <div className="text-[10px] text-emerald-300 font-mono truncate">
+                            Best so far: Blind PF {optProgress.best.oosPf.toFixed(2)} • Blind{" "}
+                            {optProgress.best.oosNet >= 0 ? "+" : ""}${optProgress.best.oosNet.toFixed(2)} • Total{" "}
+                            {optProgress.best.overallNet >= 0 ? "+" : ""}${optProgress.best.overallNet.toFixed(2)} (
+                            {optProgress.best.trades} trd)
+                          </div>
+                        )}
+                      </div>
+                    )}
                     {optMeta && (
                       <div className="text-[11px] text-slate-400 mb-2">
                         <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 font-mono mr-2">{optMeta.symbol} • {optMeta.timeframe} • {optMeta.rangeLabel}</span>
-                        Tested <strong className="text-white">{optMeta.tested}</strong> / {optMeta.totalPlanned} combos in {(optMeta.durationMs / 1000).toFixed(1)}s — click any row to view its balance &amp; drawdown graph
-                        {optMeta.capped && <span className="text-amber-300 ml-2">(capped)</span>}
+                        Tested <strong className="text-white">{optMeta.tested.toLocaleString()}</strong> / {optMeta.totalPlanned.toLocaleString()} combos in {(optMeta.durationMs / 1000).toFixed(1)}s — click any row to view its balance &amp; drawdown graph
+                        {optMeta.capped && (
+                          <span className="text-amber-300 ml-2">
+                            ({optMeta.samplingMode === "random" ? "smart-sampled across all ranges" : "capped"})
+                          </span>
+                        )}
+                        {optMeta.cancelled && <span className="text-rose-300 ml-2">(stopped early)</span>}
                       </div>
                     )}
                     <table className="w-full text-left font-mono text-[11px]">
@@ -1543,13 +1715,67 @@ export default function BacktesterPage() {
                       <input type="number" value={optMinTrades} onChange={(e) => setOptMinTrades(Number(e.target.value) || 0)} className="w-full mt-0.5 bg-[#070b13] border border-slate-800 rounded px-1.5 py-1 text-white" />
                     </label>
                   </div>
-                  <button
-                    onClick={handleRunOptimize}
-                    disabled={optimizing}
-                    className="w-full py-2 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white font-bold flex items-center justify-center gap-1.5 disabled:opacity-50"
-                  >
-                    <Grid className="w-3.5 h-3.5" /> {optimizing ? "Optimizing…" : `Run Optimizer (${comboCount.toLocaleString()})`}
-                  </button>
+                  <label className="block text-[10px] text-slate-400">Max Combos per Run
+                    <select
+                      value={optMaxCombos}
+                      onChange={(e) => setOptMaxCombos(Number(e.target.value))}
+                      className="w-full mt-0.5 bg-[#070b13] border border-slate-800 rounded px-1.5 py-1 text-white font-mono"
+                    >
+                      <option value={1000}>1,000 (~2s)</option>
+                      <option value={5000}>5,000 (~11s)</option>
+                      <option value={15000}>15,000 (~33s)</option>
+                      {user?.role === "ADMIN" ? (
+                        <>
+                          <option value={50000}>50,000 (~2m)</option>
+                          <option value={100000}>100,000 (~4m)</option>
+                          <option value={250000}>250,000 (~9m)</option>
+                        </>
+                      ) : (
+                        <option value={10000}>10,000 (~22s)</option>
+                      )}
+                    </select>
+                  </label>
+                  {comboCount > optMaxCombos && (
+                    <div className="rounded bg-amber-500/10 border border-amber-500/30 px-2 py-1 text-[10px] text-amber-200 leading-snug">
+                      Total grid is <strong>{comboCount.toLocaleString()}</strong> combos. Will{" "}
+                      <strong>smart-sample {optMaxCombos.toLocaleString()}</strong> evenly across all enabled ranges (reduce ranges/steps for an exact 100% test).
+                    </div>
+                  )}
+                  {optimizing && optProgress && (
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-[10px] font-mono text-indigo-200">
+                        <span>{optProgress.tested.toLocaleString()} / {optProgress.targetCombos.toLocaleString()} ({optProgress.pct.toFixed(1)}%)</span>
+                        <span>{optProgress.etaMs > 0 ? `ETA ${(optProgress.etaMs / 1000).toFixed(0)}s` : `${optProgress.ratePerSec}/s`}</span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                        <div
+                          className="h-full bg-gradient-to-r from-indigo-500 to-sky-400 transition-all duration-200"
+                          style={{ width: `${Math.min(100, Math.max(2, optProgress.pct))}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                  <div className="flex gap-1.5">
+                    <button
+                      onClick={handleRunOptimize}
+                      disabled={optimizing}
+                      className="flex-1 py-2 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white font-bold flex items-center justify-center gap-1.5 disabled:opacity-50"
+                    >
+                      <Grid className="w-3.5 h-3.5" />{" "}
+                      {optimizing
+                        ? `Running (${optProgress?.pct.toFixed(0) ?? 0}%)…`
+                        : `Run Optimizer (${Math.min(comboCount, optMaxCombos).toLocaleString()})`}
+                    </button>
+                    {optimizing && (
+                      <button
+                        type="button"
+                        onClick={handleStopOptimize}
+                        className="px-3 py-2 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 border border-rose-500/40 text-rose-200 font-bold"
+                      >
+                        Stop
+                      </button>
+                    )}
+                  </div>
                 </div>
               </>
             )}
