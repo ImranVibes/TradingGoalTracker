@@ -76,7 +76,7 @@ function parsePineInputsClient(code: string): BtInputDef[] {
   const defs: BtInputDef[] = [];
   const seen = new Set<string>();
   const re =
-    /(\w+)\s*=\s*input\.(int|float|bool|string)\s*\(\s*([^,\)]+)\s*(?:,\s*["']([^"']*)["'])?([^)]*)\)/g;
+    /(\w+)\s*=\s*input\.(int|float|bool|string)\s*\(\s*("[^"]*"|'[^']*'|[^,\)]+)\s*(?:,\s*["']([^"']*)["'])?([^\n)]*)\)/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(code)) !== null) {
     const key = m[1];
@@ -234,12 +234,12 @@ export default function BacktesterPage() {
     ];
   }, [code, language]);
 
-  // Seed default input values whenever inputDefs change
+  // Seed defaults & prune stale keys from previous scripts whenever inputDefs change
   useEffect(() => {
     setInputs((prev) => {
-      const next = { ...prev };
+      const next: Record<string, number | boolean | string> = {};
       for (const d of inputDefs) {
-        if (next[d.key] === undefined) next[d.key] = d.defaultValue;
+        next[d.key] = prev[d.key] !== undefined ? prev[d.key] : d.defaultValue;
       }
       return next;
     });

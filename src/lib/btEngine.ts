@@ -28,7 +28,7 @@ export function parsePineInputs(code: string): BtInputDef[] {
   const defs: BtInputDef[] = [];
   const seen = new Set<string>();
   const re =
-    /(\w+)\s*=\s*input\.(int|float|bool|string)\s*\(\s*([^,\)]+)\s*(?:,\s*["']([^"']*)["'])?([^)]*)\)/g;
+    /(\w+)\s*=\s*input\.(int|float|bool|string)\s*\(\s*("[^"]*"|'[^']*'|[^,\)]+)\s*(?:,\s*["']([^"']*)["'])?([^\n)]*)\)/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(code)) !== null) {
     const key = m[1];
@@ -1058,6 +1058,162 @@ export function simulateSignals(
   };
 }
 
+/**
+ * Compile & run GOLD TRINITY PRO (Round Number Sweep + Fisher_m11 + Elite Algo v13) natively.
+ * Supports both "Auto (Best per TF)" and "Custom" override parameters 1-for-1.
+ */
+function runGoldTrinityPine(
+  candles: BtCandle[],
+  inputs: Record<string, number | boolean | string>,
+  timeframe: BtTimeframe,
+  includeVisuals: boolean
+): StrategyArtifacts {
+  const n = candles.length;
+  const runMode = String(inputs.runMode ?? "Auto (Best per TF)");
+  const isAuto = /auto/i.test(runMode);
+  const is1m = timeframe === "1m";
+  const is5m = timeframe === "5m";
+  const is15m = timeframe === "15m";
+  const is1h = timeframe === "1h";
+
+  const useRnd = isAuto ? is1m || is5m || is1h || !is15m : Boolean(inputs.cUseRnd ?? true);
+  const rndStep = isAuto ? (is1m ? 50 : 25) : Math.max(5, Number(inputs.cRndStep ?? 25));
+  const useFish = isAuto ? is5m || (!is1m && !is15m && !is1h) : Boolean(inputs.cUseFish ?? true);
+  const fishPS = Math.min(0.9999, Math.max(0, isAuto ? 0.3 : Number(inputs.cFishPS ?? 0.3)));
+  const fishIS = Math.min(0.9999, Math.max(0, isAuto ? 0.3 : Number(inputs.cFishIS ?? 0.3)));
+  const useElite = isAuto ? is15m : Boolean(inputs.cUseElite ?? true);
+  const eliteSens = isAuto ? 1.6 : Math.max(0.2, Number(inputs.cEliteSens ?? 1.6));
+  const eliteTrendOnly = isAuto ? true : Boolean(inputs.cEliteTrendOnly ?? true);
+  const useEma200 = isAuto ? is1h : Boolean(inputs.cUseEma200 ?? false);
+  const slMult = isAuto ? 2.5 : Math.max(0.2, Number(inputs.cSlMult ?? 2.5));
+  const rrTarget = isAuto ? (is5m ? 2.5 : 3.0) : Math.max(0.5, Number(inputs.cRr ?? 3.0));
+  const maxSlCap = isAuto ? (is1h ? 20 : is15m ? 12 : 8) : Math.max(1, Number(inputs.cMaxSl ?? 8));
+
+  const closes = candles.map((c) => c.close);
+  const highs = candles.map((c) => c.high);
+  const lows = candles.map((c) => c.low);
+  const ohlc4 = candles.map((c) => (c.open + c.high + c.low + c.close) * 0.25);
+
+  const atr14 = btTa.atr(candles, 14);
+  const atr12 = btTa.atr(candles, 12);
+  const ema200 = btTa.ema(closes, 200);
+  const st = btTa.supertrend(candles, 10, 3.0);
+
+  // Fisher_m11 (exact MartinG 2006 port)
+  const fish = new Float64Array(n);
+  let prevB4 = 0;
+  let prevFish = 0;
+  const drawStart = 24;
+  for (let i = 10; i < n; i++) {
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (let j = i - 9; j <= i; j++) {
+      if (lows[j] < lo) lo = lows[j];
+      if (highs[j] > hi) hi = highs[j];
+    }
+    if (hi - lo < 0.001) hi = lo + 0.001;
+    const loc = 2 * (((highs[i] + lows[i]) * 0.5 - lo) / (hi - lo)) - 1;
+    const b4 = fishPS * prevB4 + (1 - fishPS) * loc;
+    const sl = Math.max(-0.99, Math.min(0.99, b4));
+    const fIdx = Math.log((1 + sl) / (1 - sl));
+    let f = fishIS * prevFish + (1 - fishIS) * fIdx;
+    if (i < drawStart) f = 0;
+    fish[i] = f;
+    prevB4 = b4;
+    prevFish = f;
+  }
+
+  // Elite Algo v13 ATR12 entry trail
+  const eliteBuyArr = new Uint8Array(n);
+  const eliteSellArr = new Uint8Array(n);
+  let prevE = ohlc4[0];
+  let prevS = ohlc4[0];
+  for (let i = 1; i < n; i++) {
+    const s = ohlc4[i];
+    const a = Number.isFinite(atr12[i]) ? atr12[i] : atr14[i];
+    if (!Number.isFinite(a) || a <= 0) {
+      prevE = s;
+      prevS = s;
+      continue;
+    }
+    const loss = eliteSens * a;
+    const ps = prevE;
+    const cur =
+      s > ps && prevS > ps
+        ? Math.max(ps, s - loss)
+        : s < ps && prevS < ps
+          ? Math.min(ps, s + loss)
+          : s > ps
+            ? s - loss
+            : s + loss;
+    const stBull = st.direction[i] < 0;
+    const stBear = st.direction[i] > 0;
+    if (s > cur && prevS <= ps && (!eliteTrendOnly || stBull)) eliteBuyArr[i] = 1;
+    else if (s < cur && prevS >= ps && (!eliteTrendOnly || stBear)) eliteSellArr[i] = 1;
+    prevE = cur;
+    prevS = s;
+  }
+
+  const signals: RawSignal[] = [];
+  const markers: BtMarker[] = [];
+  const warnings: string[] = [];
+  if (isAuto) {
+    warnings.push(
+      'runMode is set to "Auto (Best per TF)" — custom override parameters (cUseRnd, cUseFish, cUseElite, cSlMult, cRr, cMaxSl, etc.) are ignored. Set runMode = "Custom" to sweep them!'
+    );
+  }
+
+  for (let i = 51; i < n; i++) {
+    const c = candles[i];
+    const a14 = atr14[i];
+    if (!Number.isFinite(a14) || a14 <= 0) continue;
+    if (useEma200 && !Number.isFinite(ema200[i])) continue;
+
+    const lvlLo = Math.floor(c.close / rndStep) * rndStep;
+    const lvlHi = lvlLo + rndStep;
+    const rndBuy = useRnd && c.low < lvlLo && c.close > lvlLo && c.close > c.open;
+    const rndSell = useRnd && c.high > lvlHi && c.close < lvlHi && c.close < c.open;
+
+    const fishBuy = useFish && i > drawStart && fish[i - 1] <= 0 && fish[i] > 0;
+    const fishSell = useFish && i > drawStart && fish[i - 1] >= 0 && fish[i] < 0;
+
+    const eBuy = useElite && eliteBuyArr[i] === 1;
+    const eSell = useElite && eliteSellArr[i] === 1;
+
+    const emaOkL = !useEma200 || c.close > ema200[i];
+    const emaOkS = !useEma200 || c.close < ema200[i];
+
+    const slDist = Math.min(maxSlCap, Math.max(0.8, a14 * slMult));
+    const tpDist = slDist * rrTarget;
+
+    if ((rndBuy || fishBuy || eBuy) && emaOkL) {
+      const src = [rndBuy ? "RND" : "", fishBuy ? "FISH" : "", eBuy ? "ELITE" : ""].filter(Boolean).join("+");
+      signals.push({ i, side: "BUY", slDist, tp1Dist: tpDist, comment: `BUY ${src}` });
+      if (includeVisuals) {
+        markers.push({ time: c.time, position: "belowBar", color: "#10b981", shape: "arrowUp", text: "Buy" });
+      }
+    } else if ((rndSell || fishSell || eSell) && emaOkS) {
+      const src = [rndSell ? "RND" : "", fishSell ? "FISH" : "", eSell ? "ELITE" : ""].filter(Boolean).join("+");
+      signals.push({ i, side: "SELL", slDist, tp1Dist: tpDist, comment: `SELL ${src}` });
+      if (includeVisuals) {
+        markers.push({ time: c.time, position: "aboveBar", color: "#f43f5e", shape: "arrowDown", text: "Sell" });
+      }
+    }
+  }
+
+  return {
+    signals,
+    plots: [],
+    fills: [],
+    hlines: [],
+    markers,
+    labels: [],
+    barColors: [],
+    warnings,
+    showAreas: true,
+  };
+}
+
 export function runBacktest(
   candles: BtCandle[],
   language: BtLanguage,
@@ -1075,12 +1231,15 @@ export function runBacktest(
       artifacts = runJsStrategy(candles, code, inputs, includeVisuals);
     } else if (language === "PINE" || language === "MQL5") {
       const isFib = /Fib Trend Retracement|fibEntry/i.test(code);
+      const isGoldTrinity = /GOLD TRINITY PRO|cUseRnd|cUseElite/i.test(code);
       const isElite13 = /entryAtrMultiplier|Elite Algo 13|entryAtrPeriod/i.test(code);
       artifacts = isFib
         ? runFibTrendPine(candles, inputs, includeVisuals)
-        : isElite13
-          ? runEliteAlgo13Pine(candles, inputs, includeVisuals)
-          : runGenericPine(candles, code, inputs, includeVisuals);
+        : isGoldTrinity
+          ? runGoldTrinityPine(candles, inputs, timeframe, includeVisuals)
+          : isElite13
+            ? runEliteAlgo13Pine(candles, inputs, includeVisuals)
+            : runGenericPine(candles, code, inputs, includeVisuals);
       if (language === "MQL5") {
         artifacts.warnings.unshift("MQL5 imported via Pine-compatible indicator rules. Review plots/signals carefully.");
       }
