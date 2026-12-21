@@ -343,29 +343,67 @@ export async function getMt5GoldSnapshot(cfg: StoredGoldMt5Config): Promise<Mt5G
   }
 }
 
+const MT5_CANDLE_CACHE_TTL_MS = 20_000;
+const mt5CandleCache = new Map<string, { fetchedAt: number; count: number; candles: GoldCandle[] }>();
+const mt5CandleInFlight = new Map<string, { count: number; promise: Promise<GoldCandle[]> }>();
+
 /**
  * Broker-native candles from the MT5 terminal itself.
  *
- * This is the feed the bot must analyse: it is the exact instrument being traded, on the broker
- * clock, with broker spreads and session gaps. Exchange proxies (Binance XAUUSDT) are a different
- * instrument priced in USDT and can sit dollars away, so signals computed on them do not transfer.
+ * Uses a 20s per-(account, symbol, timeframe) cache + in-flight deduplication so a single
+ * cycle scanning 6m/9m/11m/12m (which all resample from 1m count=720..1500) only hits the
+ * MT5 bridge ONCE instead of 6-14 serial HTTP calls (eliminating 45s cycle timeouts).
  */
 export async function getMt5GoldCandles(
   cfg: StoredGoldMt5Config,
   timeframe: string,
   count = 500
 ): Promise<GoldCandle[]> {
-  const qs = `?timeframe=${encodeURIComponent(timeframe)}&count=${count}` +
-    (cfg.symbol ? `&symbol=${encodeURIComponent(cfg.symbol)}` : "");
-  try {
-    const res = await mt5Fetch<{ candles: GoldCandle[] }>(cfg, "GET", `/candles${qs}`, undefined, 20000, 2);
-    return (res.candles || []).filter((c) => Number.isFinite(c.close) && c.close > 0);
-  } catch (err: any) {
-    if (isMt5DisconnectError(err)) {
-      await ensureMt5Connected(cfg).catch(() => {});
-    }
-    throw err;
+  const safeCount = Math.max(1, Math.floor(count));
+  const cacheKey = `${cfg.bridgeUrl || ""}:${cfg.login || ""}:${cfg.symbol || "XAUUSD"}:${timeframe}`;
+  const now = Date.now();
+
+  const cached = mt5CandleCache.get(cacheKey);
+  if (cached && now - cached.fetchedAt < MT5_CANDLE_CACHE_TTL_MS && cached.count >= safeCount) {
+    return cached.candles.length > safeCount ? cached.candles.slice(-safeCount) : cached.candles;
   }
+
+  const inflight = mt5CandleInFlight.get(cacheKey);
+  if (inflight && inflight.count >= safeCount) {
+    const shared = await inflight.promise;
+    return shared.length > safeCount ? shared.slice(-safeCount) : shared;
+  }
+
+  // For 1m scans (6m/9m/11m/12m), prefetch 1500 once so every smaller request slices from cache.
+  const fetchCount = timeframe === "1m" && safeCount >= 500 ? Math.max(safeCount, 1500) : safeCount;
+  const qs = `?timeframe=${encodeURIComponent(timeframe)}&count=${fetchCount}` +
+    (cfg.symbol ? `&symbol=${encodeURIComponent(cfg.symbol)}` : "");
+
+  const entry: { count: number; promise: Promise<GoldCandle[]> } = {
+    count: fetchCount,
+    promise: Promise.resolve([]),
+  };
+  entry.promise = (async () => {
+    try {
+      const res = await mt5Fetch<{ candles: GoldCandle[] }>(cfg, "GET", `/candles${qs}`, undefined, 20000, 2);
+      const candles = (res.candles || []).filter((c) => Number.isFinite(c.close) && c.close > 0);
+      if (candles.length > 0) {
+        mt5CandleCache.set(cacheKey, { fetchedAt: Date.now(), count: fetchCount, candles });
+      }
+      return candles;
+    } catch (err: any) {
+      if (isMt5DisconnectError(err)) {
+        await ensureMt5Connected(cfg).catch(() => {});
+      }
+      throw err;
+    } finally {
+      if (mt5CandleInFlight.get(cacheKey) === entry) mt5CandleInFlight.delete(cacheKey);
+    }
+  })();
+
+  mt5CandleInFlight.set(cacheKey, entry);
+  const result = await entry.promise;
+  return result.length > safeCount ? result.slice(-safeCount) : result;
 }
 
 
