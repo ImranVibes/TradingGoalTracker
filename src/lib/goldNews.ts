@@ -66,7 +66,9 @@ export interface NewsLockoutStatus {
 }
 
 let cachedCalendar: { events: EconomicEventItem[]; fetchedAt: number } | null = null;
+let calendarNextRetryAt = 0;
 let cachedMacro: { data: MacroMarketSnapshot; fetchedAt: number } | null = null;
+let macroNextRetryAt = 0;
 
 function classifyImpact(title: string, rawImpact: string, country: string): NewsImpactLevel {
   const t = title.toLowerCase();
@@ -108,23 +110,31 @@ export async function fetchEconomicCalendar(): Promise<{
   events: EconomicEventItem[];
   error: string | null;
 }> {
-  if (cachedCalendar && Date.now() - cachedCalendar.fetchedAt < 5 * 60 * 1000) {
+  const now = Date.now();
+  // Weekly calendar: cache successes for 30 minutes.
+  if (cachedCalendar && now - cachedCalendar.fetchedAt < 30 * 60 * 1000) {
     return { events: cachedCalendar.events, error: null };
+  }
+  // Back off after HTTP 429 / network errors so we don't keep hammering ForexFactory every 15s.
+  if (now < calendarNextRetryAt) {
+    return { events: cachedCalendar?.events || [], error: null };
   }
 
   try {
     const res = await fetch("https://nfs.faireconomy.media/ff_calendar_thisweek.json", {
       cache: "no-store",
+      headers: { "User-Agent": "Mozilla/5.0" },
     });
     if (!res.ok) {
+      calendarNextRetryAt = Date.now() + (res.status === 429 ? 30 * 60 * 1000 : 10 * 60 * 1000);
       return { events: cachedCalendar?.events || [], error: `Calendar HTTP ${res.status}` };
     }
     const raw = await res.json();
     if (!Array.isArray(raw)) {
+      calendarNextRetryAt = Date.now() + 10 * 60 * 1000;
       return { events: cachedCalendar?.events || [], error: "Unexpected calendar payload" };
     }
 
-    const now = Date.now();
     const events: EconomicEventItem[] = raw
       .map((item: any, idx: number) => {
         const ts = Date.parse(item.date || "");
@@ -151,14 +161,20 @@ export async function fetchEconomicCalendar(): Promise<{
       .sort((a, b) => a.timestampMs - b.timestampMs);
 
     cachedCalendar = { events, fetchedAt: Date.now() };
+    calendarNextRetryAt = 0;
     return { events, error: null };
   } catch (err: any) {
+    calendarNextRetryAt = Date.now() + 10 * 60 * 1000;
     return { events: cachedCalendar?.events || [], error: err?.message || "Calendar fetch failed" };
   }
 }
 
 export async function fetchMacroMarketSnapshot(): Promise<MacroMarketSnapshot> {
-  if (cachedMacro && Date.now() - cachedMacro.fetchedAt < 3 * 60 * 1000) {
+  const nowMacro = Date.now();
+  if (cachedMacro && nowMacro - cachedMacro.fetchedAt < 5 * 60 * 1000) {
+    return cachedMacro.data;
+  }
+  if (nowMacro < macroNextRetryAt && cachedMacro) {
     return cachedMacro.data;
   }
 
@@ -198,7 +214,9 @@ export async function fetchMacroMarketSnapshot(): Promise<MacroMarketSnapshot> {
         if (prev > 0) us10yChangePct = Number((((us10yYield - prev) / prev) * 100).toFixed(2));
       }
     }
-  } catch {}
+  } catch {
+    macroNextRetryAt = Date.now() + 10 * 60 * 1000;
+  }
 
   let macroNote = "DXY & US 10Y Treasury yields monitored live.";
   if (dxyChangePct !== null && us10yChangePct !== null) {

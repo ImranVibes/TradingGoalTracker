@@ -1557,6 +1557,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
               requireBrokerFeed: isSpotBrokerLive,
               maxSpreadUsd: config.maxSpreadUsd ?? DEFAULT_GOLD_GUARDS.maxSpreadUsd,
               maxOpenPositions: config.maxOpenPositions ?? DEFAULT_GOLD_GUARDS.maxOpenPositions,
+              maxRiskPerTradeUsd: config.maxRiskPerTradeUsd ?? DEFAULT_GOLD_GUARDS.maxRiskPerTradeUsd,
               session: {
                 ...DEFAULT_GOLD_GUARDS.session,
                 allowAsian: config.allowAsianSession ?? DEFAULT_GOLD_GUARDS.session.allowAsian,
@@ -1583,12 +1584,16 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
         if (blockReason) {
           topSignal.status = "BLOCKED_RISK";
           topSignal.blockReason = blockReason;
-          state.auditLog.unshift({
-            id: `blk_${now}`,
-            timestamp: now,
-            type: "RISK_GUARD",
-            message: `Blocked ${topSignal.side} (${topSignal.strategyLabel}): ${blockReason}`,
-          });
+          const msg = `Blocked ${topSignal.side} (${topSignal.strategyLabel}): ${blockReason}`;
+          const prevAudit = state.auditLog[0];
+          if (!prevAudit || prevAudit.message !== msg || now - prevAudit.timestamp > 5 * 60_000) {
+            state.auditLog.unshift({
+              id: `blk_${now}`,
+              timestamp: now,
+              type: "RISK_GUARD",
+              message: msg,
+            });
+          }
         } else if (isSpotBrokerLive && activeBrokerSnap) {
           const activeLabel = isExnessLive ? exnessCfg?.label || "Exness" : mt5Cfg?.label || "MT5";
           const activeIsDemo = isExnessLive ? Boolean(exnessCfg?.isDemo) : Boolean(mt5Cfg?.isDemo);
@@ -1610,9 +1615,19 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
             const baseScaledLots = config.autoEquityLotScalingEnabled
               ? computeAutoScaledLots(activeBrokerSnap.equity, config)
               : topSignal.suggestedLots;
+            const rawSlDist = Math.abs((topSignal.entryPrice || livePrice) - (topSignal.stopLoss || 0));
+            const maxRiskUsd = Number(config.maxRiskPerTradeUsd || 0);
+            const riskCapLots =
+              maxRiskUsd > 0 && rawSlDist > 0
+                ? Math.max(0.01, Math.floor((maxRiskUsd / (rawSlDist * 100)) * 100) / 100)
+                : autoCapLots;
             const mt5Lots = Math.max(
               0.01,
-              Math.min(autoCapLots, Number((baseScaledLots * (config.autoEquityLotScalingEnabled ? 1.0 : dynMult)).toFixed(2)))
+              Math.min(
+                autoCapLots,
+                riskCapLots,
+                Number((baseScaledLots * (config.autoEquityLotScalingEnabled ? 1.0 : dynMult)).toFixed(2))
+              )
             );
             const estMarginUsd = (livePrice * mt5Lots * 100) / Math.max(1, activeBrokerSnap.leverage || 200);
             if (activeBrokerSnap.freeMargin <= 0 || activeBrokerSnap.freeMargin < estMarginUsd * 1.05) {
@@ -1695,6 +1710,8 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
             const liveJournal = state.liveTradeJournal || [];
             liveJournal.unshift({
               id: `${isExnessLive ? "exnj" : "mt5j"}_${now}`,
+              ticket: Number(execRes.ticket) || undefined,
+              cid,
               side: topSignal.side,
               entryTime: now,
               entryPrice: execRes.price || livePrice,

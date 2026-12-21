@@ -1522,16 +1522,16 @@ def history(days: int = 14, authorization: Optional[str] = Header(default=None))
 
     closed = []
     for pos_id, g in grouped.items():
-        if g["exitQty"] <= 0 or g["entryQty"] <= 0:
+        if g["exitQty"] <= 0:
             continue
-        entry_px = round(g["entryNotional"] / g["entryQty"], 2)
-        exit_px = round(g["exitNotional"] / g["exitQty"], 2)
+        entry_px = round(g["entryNotional"] / g["entryQty"], 3) if g["entryQty"] > 0 else round(g["exitNotional"] / g["exitQty"], 3)
+        exit_px = round(g["exitNotional"] / g["exitQty"], 3)
         net_pnl = round(g["profit"] + g["commission"] + g["swap"], 2)
         closed.append({
             "dealId": g["lastDealId"],
             "positionId": pos_id,
             "side": g["entrySide"] or "BUY",
-            "lots": round(g["exitQty"], 2),
+            "lots": round(g["exitQty"], 4),
             "entryPrice": entry_px,
             "exitPrice": exit_px,
             "executionPrice": exit_px,
@@ -1544,4 +1544,4 @@ def history(days: int = 14, authorization: Optional[str] = Header(default=None))
         })
 
     closed.sort(key=lambda x: x["timestamp"], reverse=True)
-    return {"trades": closed[:100]}
+    return {"trades": closed[:500], "truncated": len(closed) > 500}

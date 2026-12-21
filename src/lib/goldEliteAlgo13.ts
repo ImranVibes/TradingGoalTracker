@@ -100,7 +100,7 @@ function evaluateEliteAlgo13Core(
   styleLabel: string
 ): EliteAlgo13SignalResult | null {
   const n = candles.length;
-  if (n < Math.max(100, params.atrPeriod + 15)) return null;
+  if (n < Math.max(100, params.atrPeriod * 2)) return null;
 
   const tr = new Float64Array(n);
   const ohlc4 = new Float64Array(n);
@@ -238,12 +238,8 @@ export function evaluateEliteAlgo13Scalp(
   timeframe: string,
   maxSlDist = 5.0
 ): EliteAlgo13SignalResult | null {
-  const params = ELITE_ALGO_13_SCALP_PARAMS[timeframe] ?? {
-    sens: 1.8,
-    atrPeriod: 10,
-    cloud: "Short term",
-    trendOnly: false,
-  };
+  const params = ELITE_ALGO_13_SCALP_PARAMS[timeframe];
+  if (!params) return null;
   return evaluateEliteAlgo13Core(candles, timeframe, params, 1.5, 2.0, true, maxSlDist, "Scalp");
 }
 
