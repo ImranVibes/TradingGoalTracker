@@ -16,8 +16,10 @@ import {
   Calendar,
   ArrowUpDown,
   Send,
+  Bot,
 } from "lucide-react";
 import GoldTelegramTab from "./GoldTelegramTab";
+import GoldAiProvidersTab from "./GoldAiProvidersTab";
 import { EquityCurveSvg } from "./EquityCurveSvg";
 import { ALL_GOLD_STRATEGIES, GoldStrategyId } from "@/lib/goldConstants";
 import type { CTraderPosition } from "@/lib/ctrader";
@@ -31,6 +33,7 @@ export type DockTabId =
   | "backtest"
   | "performance"
   | "telegram"
+  | "ai"
   | "audit";
 
 interface GoldBottomDockProps {
@@ -508,6 +511,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
     { id: "backtest", label: "Backtester", icon: FlaskConical },
     { id: "performance", label: "Performance & Report", icon: Award },
     ...(isAdmin ? [{ id: "telegram" as DockTabId, label: "Telegram Signals", icon: Send }] : []),
+    ...(isAdmin ? [{ id: "ai" as DockTabId, label: "AI Providers", icon: Bot }] : []),
     { id: "audit", label: `Bot Audit (${auditLog.length})`, icon: Terminal },
   ];
 
@@ -2633,6 +2637,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
 
         {/* 7. TELEGRAM SIGNALS */}
         {dockTab === "telegram" && <GoldTelegramTab />}
+        {dockTab === "ai" && <GoldAiProvidersTab />}
 
         {/* 8. BOT AUDIT */}
         {dockTab === "audit" && (
