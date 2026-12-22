@@ -42,18 +42,8 @@ import type { QxOptimizationReport, QxWalkForwardResult } from "@/lib/quotexBack
 import type { QxScanReport, QxScanRow } from "@/lib/quotexScanner";
 
 // ---------------------------------------------------------------- local types
-const DEFAULT_PAIRS = [
-  "EURUSD",
-  "GBPUSD",
-  "USDJPY",
-  "USDCHF",
-  "USDCAD",
-  "AUDUSD",
-  "NZDUSD",
-  "EURJPY",
-  "GBPJPY",
-  "EURGBP",
-];
+import { QX_ALL_PAIR_SYMBOLS } from "@/lib/quotexPairs";
+const DEFAULT_PAIRS = QX_ALL_PAIR_SYMBOLS;
 const QUICK_DURATIONS = [15, 30, 60, 120, 300, 900];
 const QUOTEX_EXPIRIES = [5, 10, 15, 30, 60, 120, 180, 300, 600, 900, 1800, 3600];
 
@@ -265,6 +255,7 @@ export function QuotexTerminal({ onExit }: { onExit?: () => void }) {
 
   // charts
   const [chartTf, setChartTf] = useState<Record<string, string>>({});
+  const [chartFocusPair, setChartFocusPair] = useState<string>(DEFAULT_PAIRS[0] || "EURUSD");
   const [chartData, setChartData] = useState<Record<string, ChartEntry>>({});
 
   // selected heat cell
@@ -1254,7 +1245,7 @@ export function QuotexTerminal({ onExit }: { onExit?: () => void }) {
                         </tr>
                       </thead>
                       <tbody>
-                        {pairsList.map((pair) => {
+                        {[chartFocusPair].map((pair) => {
                           const ps = report.pairs.find((p) => p.pair === pair);
                           return (
                             <tr key={pair}>
@@ -1713,7 +1704,7 @@ export function QuotexTerminal({ onExit }: { onExit?: () => void }) {
           <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0A121A]/95 border border-white/10 rounded-2xl p-4">
             <div>
               <h2 className="text-sm font-bold text-white flex items-center gap-2">
-                <LayoutGrid className="w-4 h-4 text-emerald-300" /> MULTI-CHART MONITOR ({pairsList.length} charts)
+                <LayoutGrid className="w-4 h-4 text-emerald-300" /> SINGLE CHART VIEW
               </h2>
               <p className="text-xs text-slate-400 mt-1">
                 Each chart has 15 timeframes (1m–15m). Data comes from the free feed (Yahoo Finance / TradingView / HistData) — never Deriv. Auto-refresh 30s.
@@ -1728,8 +1719,19 @@ export function QuotexTerminal({ onExit }: { onExit?: () => void }) {
               <RefreshCw className="w-3.5 h-3.5" /> Refresh charts
             </button>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-            {pairsList.map((pair) => {
+          <div className="flex flex-wrap items-center gap-2 mb-2">
+            <select
+              value={chartFocusPair}
+              onChange={(e) => setChartFocusPair(e.target.value)}
+              className="bg-[#050A0F] border border-white/10 rounded-lg px-2 py-1 text-xs font-mono text-emerald-300"
+            >
+              {pairsList.map((p) => (
+                <option key={p} value={p}>{p}</option>
+              ))}
+            </select>
+          </div>
+          <div className="grid grid-cols-1 gap-3">
+            {[chartFocusPair].map((pair) => {
               const tf = chartTf[pair] || "5m";
               const entry = chartData[`${pair}:${tf}`];
               const candles = entry?.candles || [];
