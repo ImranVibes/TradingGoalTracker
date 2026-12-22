@@ -67,8 +67,12 @@ function isBinarySurface(pathname: string): boolean {
   if (pathname === "/pocket-option" || pathname.startsWith("/pocket-option/")) {
     return true;
   }
+  if (pathname === "/quotex" || pathname.startsWith("/quotex/")) {
+    return true;
+  }
   if (pathname.startsWith("/api/binary/")) return true;
   if (pathname.startsWith("/api/pocket-option/")) return true;
+  if (pathname.startsWith("/api/quotex/")) return true;
   if (pathname === "/api/profile" || pathname.startsWith("/api/profile/")) return true;
   if (pathname === "/api/admin" || pathname.startsWith("/api/admin/")) return true;
   if (pathname === "/profile" || pathname.startsWith("/profile/")) return true;

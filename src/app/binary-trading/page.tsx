@@ -1233,6 +1233,16 @@ export default function BinaryTradingPage() {
                 Pocket Option
               </button>
 
+              {/* Quotex Desk (separate workspace) */}
+              <button
+                onClick={() => router.push("/quotex")}
+                className="px-3.5 py-2 rounded-xl bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 hover:bg-emerald-500/25 transition-all text-xs font-bold flex items-center gap-1.5 shadow-[0_0_20px_rgba(16,185,129,0.15)]"
+                title="Open the separate Quotex trading desk"
+              >
+                <Zap className="w-3.5 h-3.5 text-emerald-400" />
+                Quotex
+              </button>
+
               {/* 3-Way Account Switcher */}
               <div className="inline-flex p-1 rounded-xl bg-[#07090E] border border-[rgba(56,189,248,0.14)]">
                 {(

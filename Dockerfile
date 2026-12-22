@@ -23,12 +23,14 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 
-RUN apk add --no-cache python3 py3-pip py3-pandas py3-numpy ca-certificates \
+RUN apk add --no-cache python3 py3-pip py3-pandas py3-numpy git ca-certificates \
  && python3 -m venv --system-site-packages /opt/po-venv \
  && /opt/po-venv/bin/pip install --no-cache-dir pocketoptionapi-async "websockets>=12,<14" \
- && /opt/po-venv/bin/python -c "import pocketoptionapi_async, aiohttp, websockets, loguru; print('WS:', websockets.__version__)"
+ && /opt/po-venv/bin/pip install --no-cache-dir "git+https://github.com/cleitonleonel/pyquotex.git" \
+ && /opt/po-venv/bin/python -c "import pocketoptionapi_async, pyquotex, aiohttp, websockets, loguru; print('WS:', websockets.__version__)"
 
 ENV PO_PYTHON_PATH=/opt/po-venv/bin/python
+ENV QX_PYTHON_PATH=/opt/po-venv/bin/python
 
 RUN addgroup --system --gid 1001 nodejs
 RUN adduser --system --uid 1001 nextjs

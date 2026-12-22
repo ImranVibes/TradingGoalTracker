@@ -163,6 +163,14 @@ export const ALL_SIDEBAR_ITEMS: SidebarItemDef[] = [
     category: "Tools",
   },
   {
+    id: "quotex",
+    name: "Quotex Desk",
+    href: "/quotex",
+    icon: Zap,
+    badge: "QX",
+    category: "Tools",
+  },
+  {
     id: "settings",
     name: "Exchange & Settings",
     href: "/settings",
