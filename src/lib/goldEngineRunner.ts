@@ -383,9 +383,17 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
       }
     }
 
+    let cycleFallbackSource: string | null = null;
     const [fallbackCandles, h1Candles, h4Candles, d1Candles, cal, macro, newsRestrictions, localDemo, seasonality] =
       await Promise.all([
-        candles.length === 0 ? fetchSharedGoldFeed(timeframe, 240).then((f) => f.candles) : Promise.resolve([]),
+        candles.length === 0
+          ? fetchSharedGoldFeed(timeframe, 240).then((f) => {
+              if (f.source === "YAHOO_GOLD" || f.source === "BINANCE_XAUUSDT") {
+                cycleFallbackSource = f.source;
+              }
+              return f.candles;
+            })
+          : Promise.resolve([]),
         getCachedHtfCandles("1h", 60 * 1000),
         getCachedHtfCandles("4h", 3 * 60 * 1000),
         getCachedHtfCandles("1d", 10 * 60 * 1000),
@@ -1376,48 +1384,55 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
           if (activeCap > 0 && marginUsagePct >= activeCap) {
             blockReason = `${brokerTag} Margin usage (${marginUsagePct.toFixed(1)}%) >= cap (${activeCap}%)`;
           } else {
+            let historyFetchFailed = false;
             const liveDeals = (
               isExnessLive && exnessCfg
                 ? await getExnessGoldTrades(exnessCfg, 2).catch((e) => {
+                    historyFetchFailed = true;
                     console.error("[GoldWorker] Exness history fetch failed:", e?.message || e);
                     return [];
                   })
                 : mt5Cfg
                 ? await getMt5GoldTrades(mt5Cfg, 2).catch((e) => {
+                    historyFetchFailed = true;
                     console.error("[GoldWorker] MT5 history fetch failed:", e?.message || e);
                     return [];
                   })
                 : []
             ) as unknown as Mt5Deal[];
-            const utcStartOfDay = new Date();
-            utcStartOfDay.setUTCHours(0, 0, 0, 0);
-            const liveDailyPnl = realizedPnlSince(liveDeals, utcStartOfDay.getTime()) + activeBrokerSnap.unrealizedPnl;
-            const cb = evaluateLiveCircuitBreaker({
-              equity: activeBrokerSnap.equity,
-              balance: activeBrokerSnap.balance,
-              dailyPnl: liveDailyPnl,
-              consecutiveLosses: consecutiveLosses(liveDeals),
-              maxDailyLossPct: config.maxDailyLossPct,
-              maxDrawdownPct: localDemo.settings.maxDrawdownPct,
-              maxConsecutiveLosses: 0, // live loss-streak block handled only by config.lossStreakPause* below
-            });
-            if (cb.blocked) blockReason = cb.reason || `${brokerTag} circuit breaker triggered`;
-            else if (config.dailyProfitTargetEnabled && liveDailyPnl >= (config.dailyProfitTargetUsd ?? 70)) {
-              blockReason = `Daily profit target ($${(config.dailyProfitTargetUsd ?? 70).toFixed(2)}) reached — profits locked until tomorrow`;
-            } else if (config.lossStreakPauseEnabled !== false) {
-              const pauseAfter = Math.max(1, config.lossStreakPauseAfter ?? 3);
-              const pauseMs = Math.max(1, config.lossStreakPauseHours ?? 4) * 3600 * 1000;
-              const streak = consecutiveLosses(liveDeals);
-              if (streak >= pauseAfter) {
-                const newestTs = liveDeals.reduce((mx, d) => {
-                  const t = Number(d.timeMs ?? (d as unknown as { timestamp?: number }).timestamp ?? 0);
-                  return t > mx ? t : mx;
-                }, 0);
-                if (newestTs > 0 && now - newestTs < pauseMs) {
-                  const remMins = Math.ceil((pauseMs - (now - newestTs)) / 60000);
-                  const remH = Math.floor(remMins / 60);
-                  const remM = remMins % 60;
-                  blockReason = `Loss-streak cool-off (${streak} consecutive losses) — resumes in ${remH}h ${remM}m`;
+            if (historyFetchFailed) {
+              blockReason = `${brokerTag} trade history unavailable — skipping new entry to protect daily-loss limit`;
+            } else {
+              const utcStartOfDay = new Date();
+              utcStartOfDay.setUTCHours(0, 0, 0, 0);
+              const liveDailyPnl = realizedPnlSince(liveDeals, utcStartOfDay.getTime()) + activeBrokerSnap.unrealizedPnl;
+              const cb = evaluateLiveCircuitBreaker({
+                equity: activeBrokerSnap.equity,
+                balance: activeBrokerSnap.balance,
+                dailyPnl: liveDailyPnl,
+                consecutiveLosses: consecutiveLosses(liveDeals),
+                maxDailyLossPct: config.maxDailyLossPct,
+                maxDrawdownPct: localDemo.settings.maxDrawdownPct,
+                maxConsecutiveLosses: 0, // live loss-streak block handled only by config.lossStreakPause* below
+              });
+              if (cb.blocked) blockReason = cb.reason || `${brokerTag} circuit breaker triggered`;
+              else if (config.dailyProfitTargetEnabled && liveDailyPnl >= (config.dailyProfitTargetUsd ?? 70)) {
+                blockReason = `Daily profit target ($${(config.dailyProfitTargetUsd ?? 70).toFixed(2)}) reached — profits locked until tomorrow`;
+              } else if (config.lossStreakPauseEnabled !== false) {
+                const pauseAfter = Math.max(1, config.lossStreakPauseAfter ?? 3);
+                const pauseMs = Math.max(1, config.lossStreakPauseHours ?? 4) * 3600 * 1000;
+                const streak = consecutiveLosses(liveDeals);
+                if (streak >= pauseAfter) {
+                  const newestTs = liveDeals.reduce((mx, d) => {
+                    const t = Number(d.timeMs ?? (d as unknown as { timestamp?: number }).timestamp ?? 0);
+                    return t > mx ? t : mx;
+                  }, 0);
+                  if (newestTs > 0 && now - newestTs < pauseMs) {
+                    const remMins = Math.ceil((pauseMs - (now - newestTs)) / 60000);
+                    const remH = Math.floor(remMins / 60);
+                    const remM = remMins % 60;
+                    blockReason = `Loss-streak cool-off (${streak} consecutive losses) — resumes in ${remH}h ${remM}m`;
+                  }
                 }
               }
             }
@@ -1530,10 +1545,8 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
             : isBinanceLive
             ? binanceSnap?.positions || []
             : localDemo.positions || [];
-          const cycleFallback = getLastGoldFallbackMeta();
-          const fallbackUsedThisCycle = Boolean(cycleFallback && cycleFallback.at >= cycleStartedAt);
-          const guardFeedSource = fallbackUsedThisCycle
-            ? cycleFallback!.source
+          const guardFeedSource = cycleFallbackSource
+            ? (cycleFallbackSource as "YAHOO_GOLD" | "BINANCE_XAUUSDT")
             : isExnessLive
             ? "EXNESS_API"
             : isMt5Live
@@ -2299,8 +2312,13 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
   })();
 
   let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+  let forceReleaseHandle: ReturnType<typeof setTimeout> | null = null;
   let runGuard: Promise<void>;
   const releaseCycleLock = () => {
+    if (forceReleaseHandle) {
+      clearTimeout(forceReleaseHandle);
+      forceReleaseHandle = null;
+    }
     if (g.__goldCycleInFlightByUser!.get(userId) === runGuard) g.__goldCycleInFlightByUser!.delete(userId);
     if (isAdminUser && g.__goldCycleInFlight === runGuard) g.__goldCycleInFlight = null;
   };
@@ -2309,8 +2327,8 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
       cycleTimedOut = true;
       reject(new Error("Gold engine cycle timed out after 45s"));
       // Hard ceiling: if the underlying work never settles, free the worker after 2 minutes total.
-      const forceRelease = setTimeout(releaseCycleLock, 75_000);
-      if (typeof (forceRelease as any).unref === "function") (forceRelease as any).unref();
+      forceReleaseHandle = setTimeout(releaseCycleLock, 75_000);
+      if (typeof (forceReleaseHandle as any).unref === "function") (forceReleaseHandle as any).unref();
     }, 45_000);
   });
   // Prevent unhandled rejection if exec settles after timeout wins the race
