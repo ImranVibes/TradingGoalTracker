@@ -293,9 +293,9 @@ export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
   allowLondonSession: true,
   allowNySession: true,
   skipDeadChop: true,
-  dayOfWeekBiasEnabled: true,
-  smartWickReentryEnabled: true,
-  rollingAutoThrottleEnabled: true,
+  dayOfWeekBiasEnabled: false,
+  smartWickReentryEnabled: false,
+  rollingAutoThrottleEnabled: false,
   lossStreakPauseEnabled: false,
   lossStreakPauseAfter: 3,
   lossStreakPauseHours: 4,
@@ -376,6 +376,13 @@ export async function getGoldPortalConfig(userId?: string): Promise<GoldPortalCo
       // Remove default daily profit/loss caps (keep both toggles available to re-enable later).
       merged.dailyProfitTargetEnabled = false;
       merged.maxDailyLossPct = 100.0;
+    } else if (savedVersion < 14) {
+      // Exact v12 backtest parity: disable un-backtested live overrides (keep toggles in UI).
+      merged.dailyProfitTargetEnabled = false;
+      merged.maxDailyLossPct = 100.0;
+      merged.smartWickReentryEnabled = false;
+      merged.rollingAutoThrottleEnabled = false;
+      merged.dayOfWeekBiasEnabled = false;
     } else if (Array.isArray(merged.enabledStrategies)) {
       // A hand-picked list keeps its picks, minus the rules that lost money every sample.
       const kept = merged.enabledStrategies.filter((id) => !RETIRED_STRATEGIES.includes(id));

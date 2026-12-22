@@ -1179,7 +1179,8 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
         });
         if (wickCheck.shouldReenter) {
           const sSide = stoppedCtx.side;
-          const slDist = Math.max(1.3, Math.min(analysis.overview.atr * 2.0, stoppedCtx.slDistance));
+          const hardCap = Math.max(2.0, Number(config.intradayMaxSlUsd ?? config.maxRiskPerTradeUsd ?? 8.0));
+          const slDist = Math.max(1.3, Math.min(hardCap, analysis.overview.atr * 2.0, stoppedCtx.slDistance));
           const tp1Dist = Number((slDist * 0.85).toFixed(2));
           const tp2Dist = Number((slDist * 2.0).toFixed(2));
           const tp3Dist = Number((slDist * 3.0).toFixed(2));
@@ -1342,6 +1343,12 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
           blockReason = `Spread ($${spread.toFixed(2)}) > Max ($${config.maxSpreadUsd.toFixed(2)})`;
         else if (!isWickReentrySignal && now - state.lastAutoOrderAt < cooldownMs)
           blockReason = `Cooldown active (${config.cooldownMinutes}m)`;
+        else if (
+          !isWickReentrySignal &&
+          state.lastClosedPosition?.closedAt &&
+          now - state.lastClosedPosition.closedAt < cooldownMs
+        )
+          blockReason = `Post-close cooldown active (${config.cooldownMinutes}m)`;
         else if (!isParityStrategy && !isWickReentrySignal && (reentryGuard = checkPostCloseReentry(state.lastClosedPosition, topSignal.side, livePrice, analysis.overview.atr, now, config.cooldownMinutes)).blocked)
           blockReason = reentryGuard.reason;
         else if (
@@ -1673,6 +1680,12 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
               );
             }
             const cid = `auto-${topSignal.id}-${now}`;
+            const hardSlCapLive = Math.max(2.0, Number(config.intradayMaxSlUsd ?? config.maxRiskPerTradeUsd ?? 8.0));
+            const liveSlDist = Math.abs(livePrice - (topSignal.stopLoss || livePrice));
+            const safeOrderSl =
+              topSignal.stopLoss && liveSlDist > hardSlCapLive
+                ? Number((topSignal.side === "BUY" ? livePrice - hardSlCapLive : livePrice + hardSlCapLive).toFixed(2))
+                : topSignal.stopLoss;
             const lockOwner = `auto:${cid}`;
             if (!(await acquireGoldLock(lockOwner, 25000, userId))) {
               throw new Error("Another gold order is in flight; entry skipped");
@@ -1684,7 +1697,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
                   ? await placeExnessGoldMarketOrder(exnessCfg, {
                       side: topSignal.side,
                       lots: mt5Lots,
-                      stopLossPrice: topSignal.stopLoss,
+                      stopLossPrice: safeOrderSl,
                       takeProfitPrice: topSignal.tp2,
                       cid,
                       comment: `Auto:${topSignal.strategy}`,
@@ -1692,7 +1705,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
                   : await placeMt5GoldMarketOrder(mt5Cfg!, {
                       side: topSignal.side,
                       lots: mt5Lots,
-                      stopLossPrice: topSignal.stopLoss,
+                      stopLossPrice: safeOrderSl,
                       takeProfitPrice: topSignal.tp2,
                       cid,
                       comment: `Auto:${topSignal.strategy}`,

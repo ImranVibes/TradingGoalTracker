@@ -111,5 +111,3 @@ export async function POST(req: NextRequest) {
     }
   });
 }
-EOF
-echo done
