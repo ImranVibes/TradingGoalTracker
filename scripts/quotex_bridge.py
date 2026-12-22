@@ -355,7 +355,8 @@ class BridgeState:
         if not self.raw_ssid:
             return False
         now = time.time()
-        if now - self._reconnect_at < 2.0:
+        backoff = min(30.0, 2.0 * max(1, self._reconnect_attempts))
+        if now - self._reconnect_at < backoff:
             return False
         self._reconnect_at = now
         async with self._lock:
