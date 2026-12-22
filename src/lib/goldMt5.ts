@@ -245,7 +245,8 @@ async function mt5Fetch<T = any>(
       if (method === "POST" && isTimeout) throw err;
       const network = !status;
       if (attempt >= retries || (!network && !RETRYABLE_MT5.has(status))) throw err;
-      const wait = Math.min(Number(err?.retryAfterMs || 0) || 1200 * (attempt + 1), 30_000);
+      // Keep retry waits short: a 45s engine cycle must never sleep 30-60s waiting for a booting bridge.
+      const wait = Math.min(Number(err?.retryAfterMs || 0) || 1200 * (attempt + 1), 3_000);
       attempt += 1;
       await new Promise((resolve) => setTimeout(resolve, wait));
     }
@@ -338,7 +339,7 @@ export async function ensureMt5Connected(cfg: StoredGoldMt5Config): Promise<bool
 export async function getMt5GoldSnapshot(cfg: StoredGoldMt5Config): Promise<Mt5GoldSnapshot> {
   const qs = cfg.symbol ? `?symbol=${encodeURIComponent(cfg.symbol)}` : "";
   try {
-    return await mt5Fetch<Mt5GoldSnapshot>(cfg, "GET", `/snapshot${qs}`, undefined, 15000, 2);
+    return await mt5Fetch<Mt5GoldSnapshot>(cfg, "GET", `/snapshot${qs}`, undefined, 8000, 1);
   } catch (err: any) {
     if (isMt5DisconnectError(err)) {
       await ensureMt5Connected(cfg);
@@ -447,7 +448,7 @@ export async function getMt5GoldCandlesFresh(
 
 export async function getMt5GoldTrades(cfg: StoredGoldMt5Config, days = 14) {
   try {
-    const res = await mt5Fetch<{ trades: any[] }>(cfg, "GET", `/history?days=${days}`, undefined, 15000, 2);
+    const res = await mt5Fetch<{ trades: any[] }>(cfg, "GET", `/history?days=${days}`, undefined, 10000, 1);
     return res.trades || [];
   } catch (err: any) {
     // A silent empty history would zero the daily-loss circuit breaker — log it.

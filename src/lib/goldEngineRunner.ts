@@ -60,7 +60,7 @@ import {
   getGoldExnessConfig,
   placeExnessGoldMarketOrder,
 } from "@/lib/goldExness";
-import { fetchGoldFeed, fetchSharedGoldFeed, getLastGoldFeedMeta } from "@/lib/goldFeed";
+import { fetchGoldFeed, fetchSharedGoldFeed, getLastGoldFallbackMeta, getLastGoldFeedMeta } from "@/lib/goldFeed";
 import { GOLD_ADMIN_ID, listGoldUsers } from "@/lib/goldUsers";
 import { isGoldAdminId } from "@/lib/goldTenant";
 import { reconcileBrokerPositions } from "@/lib/goldReconcile";
@@ -116,7 +116,7 @@ async function getCachedHtfCandles(tf: "1h" | "4h" | "1d", ttlMs: number): Promi
   }
   // HTF context must come from the same feed as the entry timeframe (broker first),
   // without overwriting lastFeedMeta for the primary trading timeframe.
-  const feed = await fetchGoldFeed(tf, 120, false);
+  const feed = await fetchSharedGoldFeed(tf, 120);
   const candles = feed.candles;
   if (candles.length > 0) {
     htfCache[tf] = { candles, fetchedAt: Date.now() };
@@ -250,6 +250,8 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
   const tgOpened = (p: Parameters<typeof notifyGoldTradeOpened>[0]) => (isAdminUser ? notifyGoldTradeOpened(p) : Promise.resolve(false));
   const tgClosed = (p: Parameters<typeof notifyGoldTradeClosed>[0]) => (isAdminUser ? notifyGoldTradeClosed(p) : Promise.resolve(false));
 
+  let cycleTimedOut = false;
+  const cycleStartedAt = Date.now();
   const exec = (async () => {
     const config = await getGoldPortalConfig(userId);
     const state = await getGoldEngineState(userId);
@@ -455,7 +457,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
       const extraResults = await Promise.all(
         extraTfs.map(async (etf) => {
           try {
-            const ec = (await fetchGoldFeed(etf, 240, false)).candles;
+            const ec = (await fetchSharedGoldFeed(etf, 240)).candles;
             if (ec.length < 55) return [];
             const ea = analyzeGoldSignals({
               candles: ec,
@@ -526,18 +528,18 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
     // Evaluate Dedicated Gold Scalping Strategies when SCALPING or BOTH
     let latestScalpSignals: GoldSignal[] = [];
     if (effectiveStyle === "SCALPING" || effectiveStyle === "BOTH") {
-      const m5ForTrendRaw = timeframe === "5m" ? candles : (await fetchGoldFeed("5m", 100, false)).candles;
+      const m5ForTrendRaw = timeframe === "5m" ? candles : (await fetchSharedGoldFeed("5m", 100)).candles;
       const m5ForTrend = m5ForTrendRaw.length > 2 ? m5ForTrendRaw.slice(0, -1) : m5ForTrendRaw;
-      const m15Raw = timeframe === "15m" ? candles : (await fetchGoldFeed("15m", 120, false)).candles;
+      const m15Raw = timeframe === "15m" ? candles : (await fetchSharedGoldFeed("15m", 120)).candles;
       const m15Closed = m15Raw.length > 2 ? m15Raw.slice(0, -1) : m15Raw;
-      const h1Raw = (await fetchGoldFeed("1h", 120, false)).candles;
+      const h1Raw = (await fetchSharedGoldFeed("1h", 120)).candles;
       const h1Closed = h1Raw.length > 2 ? h1Raw.slice(0, -1) : h1Raw;
-      const h4Raw = (await fetchGoldFeed("4h", 100, false)).candles;
+      const h4Raw = (await fetchSharedGoldFeed("4h", 100)).candles;
       const h4Closed = h4Raw.length > 2 ? h4Raw.slice(0, -1) : h4Raw;
       const scalpSignals: GoldSignal[] = [];
       for (const stf of scalpCfg.timeframes) {
         try {
-          const scRaw = stf === timeframe ? candles : (await fetchGoldFeed(stf, 120, false)).candles;
+          const scRaw = stf === timeframe ? candles : (await fetchSharedGoldFeed(stf, 120)).candles;
           // Exclude the forming, unclosed candle so scalping strategies never repaint mid-bar.
           const sc = scRaw.length > 1 ? scRaw.slice(0, -1) : scRaw;
           if (sc.length < 55) continue;
@@ -1296,6 +1298,10 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
           topSignal.strategy === "ELITE_ALGO_13_INTRADAY" ||
           topSignal.strategy === "SCALP_ELITE_ALGO_13" ||
           topSignal.strategy === "ONE_MIN_SHOT";
+        // MT5 bar timestamps use broker server time (UTC+2/+3); align "now" to the candle clock
+        // so the stale-signal guard is not bypassed by a 2-3h clock offset.
+        const lastFeedCandleMs = candles.length > 0 ? (candles[candles.length - 1].time || 0) * 1000 : 0;
+        const signalClockNow = lastFeedCandleMs > 0 ? Math.max(now, lastFeedCandleMs) : now;
         let blockReason: string | null = null;
         let reentryGuard: { blocked: boolean; reason: string } = { blocked: false, reason: "" };
         if (newsLockout.isLocked) blockReason = newsLockout.reason;
@@ -1331,9 +1337,9 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
         else if (
           !isWickReentrySignal &&
           topSignal.timestamp > 0 &&
-          now - topSignal.timestamp > signalMaxAgeMs(topSignal.timeframe)
+          signalClockNow - topSignal.timestamp > signalMaxAgeMs(topSignal.timeframe)
         )
-          blockReason = `Stale signal: ${topSignal.timeframe} setup is ${Math.round((now - topSignal.timestamp) / 60000)}m old`;
+          blockReason = `Stale signal: ${topSignal.timeframe} setup is ${Math.round((signalClockNow - topSignal.timestamp) / 60000)}m old`;
         else if (config.skipIfMinLotExceedsRisk && minLotRiskUsd > maxAllowedRiskUsd)
           blockReason = `Min size risk ($${minLotRiskUsd.toFixed(2)}) exceeds max risk cap`;
         else if (
@@ -1393,7 +1399,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
               consecutiveLosses: consecutiveLosses(liveDeals),
               maxDailyLossPct: config.maxDailyLossPct,
               maxDrawdownPct: localDemo.settings.maxDrawdownPct,
-              maxConsecutiveLosses: localDemo.settings.maxConsecutiveLosses,
+              maxConsecutiveLosses: 0, // live loss-streak block handled only by config.lossStreakPause* below
             });
             if (cb.blocked) blockReason = cb.reason || `${brokerTag} circuit breaker triggered`;
             else if (config.dailyProfitTargetEnabled && liveDailyPnl >= (config.dailyProfitTargetUsd ?? 70)) {
@@ -1431,7 +1437,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
               consecutiveLosses: bnRisk.consecutiveLosses,
               maxDailyLossPct: config.maxDailyLossPct,
               maxDrawdownPct: localDemo.settings.maxDrawdownPct,
-              maxConsecutiveLosses: localDemo.settings.maxConsecutiveLosses,
+              maxConsecutiveLosses: 0, // live loss-streak block handled only by config.lossStreakPause* below
             });
             if (cb.blocked) blockReason = cb.reason || "Live circuit breaker triggered";
           }
@@ -1524,7 +1530,11 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
             : isBinanceLive
             ? binanceSnap?.positions || []
             : localDemo.positions || [];
-          const guardFeedSource = isExnessLive
+          const cycleFallback = getLastGoldFallbackMeta();
+          const fallbackUsedThisCycle = Boolean(cycleFallback && cycleFallback.at >= cycleStartedAt);
+          const guardFeedSource = fallbackUsedThisCycle
+            ? cycleFallback!.source
+            : isExnessLive
             ? "EXNESS_API"
             : isMt5Live
             ? "MT5_BROKER"
@@ -1579,6 +1589,10 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
           if (latestCfg.mode !== "FULL_AUTO") {
             blockReason = `Engine mode changed to ${latestCfg.mode} during cycle; order aborted`;
           }
+        }
+
+        if (!blockReason && cycleTimedOut) {
+          blockReason = "Cycle timed out before entry — order skipped";
         }
 
         if (blockReason) {
@@ -1991,6 +2005,11 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
       }
     }
 
+    if (cycleTimedOut) {
+      // Never let a timed-out cycle overwrite state saved by a newer cycle.
+      return { success: false, error: "Engine cycle timed out and was cancelled before saving state", config };
+    }
+
     if (combinedSignals.length > 0) {
       const existingIds = new Set(state.signals.map((s) => s.id));
       const fresh = combinedSignals.filter((s) => !existingIds.has(s.id));
@@ -2280,16 +2299,34 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
   })();
 
   let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+  let runGuard: Promise<void>;
+  const releaseCycleLock = () => {
+    if (g.__goldCycleInFlightByUser!.get(userId) === runGuard) g.__goldCycleInFlightByUser!.delete(userId);
+    if (isAdminUser && g.__goldCycleInFlight === runGuard) g.__goldCycleInFlight = null;
+  };
   const timeoutPromise = new Promise<never>((_, reject) => {
-    timeoutHandle = setTimeout(() => reject(new Error("Gold engine cycle timed out after 45s")), 45_000);
+    timeoutHandle = setTimeout(() => {
+      cycleTimedOut = true;
+      reject(new Error("Gold engine cycle timed out after 45s"));
+      // Hard ceiling: if the underlying work never settles, free the worker after 2 minutes total.
+      const forceRelease = setTimeout(releaseCycleLock, 75_000);
+      if (typeof (forceRelease as any).unref === "function") (forceRelease as any).unref();
+    }, 45_000);
   });
   // Prevent unhandled rejection if exec settles after timeout wins the race
   exec.catch(() => {});
-  const race = Promise.race([exec, timeoutPromise]);
-  g.__goldCycleInFlightByUser!.set(userId, race);
-  if (isAdminUser) g.__goldCycleInFlight = race;
+  // Hold the in-flight lock until the real work ends (not just until the 45s wait ends),
+  // so the next 15s tick can never start a second cycle beside a slow one.
+  runGuard = exec
+    .then(
+      () => {},
+      () => {}
+    )
+    .finally(releaseCycleLock);
+  g.__goldCycleInFlightByUser!.set(userId, runGuard);
+  if (isAdminUser) g.__goldCycleInFlight = runGuard;
   try {
-    const result = await race;
+    const result = await Promise.race([exec, timeoutPromise]);
     // Cache every finished cycle (success or skip) so read-only polling can serve the latest state.
     const wrapped = { result, finishedAt: Date.now() };
     g.__goldLastCycleByUser!.set(userId, wrapped);
@@ -2297,7 +2334,5 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
     return result;
   } finally {
     if (timeoutHandle) clearTimeout(timeoutHandle);
-    g.__goldCycleInFlightByUser!.delete(userId);
-    if (isAdminUser) g.__goldCycleInFlight = null;
   }
 }

@@ -38,6 +38,13 @@ export interface GoldFeedResult {
 let lastFeedMeta: { source: GoldFeedSource; spreadUsd: number | null; at: number } | null = null;
 const sharedFeedCache = new Map<string, { at: number; res: GoldFeedResult }>();
 
+let lastFallbackMeta: { source: GoldFeedSource; at: number } | null = null;
+
+/** Last time any non-broker fallback feed (Yahoo/Binance) was actually used this process. */
+export function getLastGoldFallbackMeta() {
+  return lastFallbackMeta;
+}
+
 export function getLastGoldFeedMeta() {
   return lastFeedMeta;
 }
@@ -53,6 +60,9 @@ export async function fetchSharedGoldFeed(
   const key = `${timeframe}:${limit}`;
   const hit = sharedFeedCache.get(key);
   if (hit && Date.now() - hit.at < 8_000) {
+    if (hit.res.source === "YAHOO_GOLD" || hit.res.source === "BINANCE_XAUUSDT") {
+      lastFallbackMeta = { source: hit.res.source, at: Date.now() };
+    }
     return hit.res;
   }
   const res = await fetchGoldFeed(timeframe, limit, true);
@@ -135,6 +145,7 @@ export async function fetchGoldFeed(
 
   const fb = await fetchFallbackGoldCandlesDetailed(timeframe, limit);
   const fbSource: GoldFeedSource = fb.source === "BINANCE_XAUUSDT" ? "BINANCE_XAUUSDT" : "YAHOO_GOLD";
+  lastFallbackMeta = { source: fbSource, at: Date.now() };
   if (trackMeta) {
     lastFeedMeta = { source: fbSource, spreadUsd: null, at: Date.now() };
   }
