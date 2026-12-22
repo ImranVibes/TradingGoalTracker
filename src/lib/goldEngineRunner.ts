@@ -1662,7 +1662,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
             const rawSlDist = Math.abs((topSignal.entryPrice || livePrice) - (topSignal.stopLoss || 0));
             const maxRiskUsd = Number(config.maxRiskPerTradeUsd || 0);
             const riskCapLots =
-              maxRiskUsd > 0 && rawSlDist > 0
+              !config.autoEquityLotScalingEnabled && maxRiskUsd > 0 && rawSlDist > 0
                 ? Math.max(0.01, Math.floor((maxRiskUsd / (rawSlDist * 100)) * 100) / 100)
                 : autoCapLots;
             const mt5Lots = Math.max(

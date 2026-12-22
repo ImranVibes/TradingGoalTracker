@@ -280,8 +280,8 @@ export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
   maxRiskPerTradeUsd: 8.0,
   dailyProfitTargetEnabled: false,
   dailyProfitTargetUsd: 70,
-  autoEquityLotScalingEnabled: false,
-  autoLotStepUsd: 500,
+  autoEquityLotScalingEnabled: true,
+  autoLotStepUsd: 400,
   autoLotMaxLots: 0.50,
   maxSpreadUsd: 0.75,
   cooldownMinutes: 3,
@@ -383,6 +383,12 @@ export async function getGoldPortalConfig(userId?: string): Promise<GoldPortalCo
       merged.smartWickReentryEnabled = false;
       merged.rollingAutoThrottleEnabled = false;
       merged.dayOfWeekBiasEnabled = false;
+      merged.autoEquityLotScalingEnabled = true;
+      merged.autoLotStepUsd = 400;
+    } else if (savedVersion < 15) {
+      // Enable Auto Lot Growth: +0.01 lot per $400 equity (scales up and down).
+      merged.autoEquityLotScalingEnabled = true;
+      merged.autoLotStepUsd = 400;
     } else if (Array.isArray(merged.enabledStrategies)) {
       // A hand-picked list keeps its picks, minus the rules that lost money every sample.
       const kept = merged.enabledStrategies.filter((id) => !RETIRED_STRATEGIES.includes(id));
