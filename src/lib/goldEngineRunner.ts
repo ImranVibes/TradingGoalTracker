@@ -1695,14 +1695,22 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
               await releaseGoldLock(lockOwner, userId);
             }
             // The fill must be selectable again at the broker before it is called executed.
+            // Retry up to 3 times (1.5s apart) because BridgeEA flushes snapshot.json asynchronously.
             if (execRes.confirmed === false) {
-              const recheck =
-                isExnessLive && exnessCfg
-                  ? await getExnessGoldSnapshot(exnessCfg).catch(() => null)
-                  : await getMt5GoldSnapshot(mt5Cfg!).catch(() => null);
-              const found = (recheck?.positions || []).find(
-                (p) => Number(p.positionId) === Number(execRes.ticket)
-              );
+              let found: any = null;
+              for (let attempt = 0; attempt < 3; attempt++) {
+                await new Promise((r) => setTimeout(r, 1500));
+                const recheck =
+                  isExnessLive && exnessCfg
+                    ? await getExnessGoldSnapshot(exnessCfg).catch(() => null)
+                    : await getMt5GoldSnapshot(mt5Cfg!).catch(() => null);
+                found = (recheck?.positions || []).find(
+                  (p: any) =>
+                    Number(p.positionId) === Number(execRes.ticket) ||
+                    Number(p.ticket) === Number(execRes.ticket)
+                );
+                if (found) break;
+              }
               if (!found) {
                 await appendGoldAudit({
                   ts: now,
