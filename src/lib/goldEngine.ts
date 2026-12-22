@@ -276,7 +276,7 @@ export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
   defaultRrRatio: 2.0,
   atrSlMultiplier: 1.5,
   maxOpenPositions: 1,
-  maxDailyLossPct: 12.0,
+  maxDailyLossPct: 100.0,
   maxRiskPerTradeUsd: 8.0,
   dailyProfitTargetEnabled: false,
   dailyProfitTargetUsd: 70,
@@ -361,7 +361,8 @@ export async function getGoldPortalConfig(userId?: string): Promise<GoldPortalCo
       merged.maxOpenPositions = 1;
       merged.maxRiskPerTradeUsd = 8.0;
       merged.intradayMaxSlUsd = 8.0;
-      merged.maxDailyLossPct = 12.0;
+      merged.maxDailyLossPct = 100.0;
+      merged.dailyProfitTargetEnabled = false;
       merged.lossStreakPauseEnabled = false;
       merged.postNewsCooldownEnabled = true;
       merged.autoBreakeven = false;
@@ -371,6 +372,10 @@ export async function getGoldPortalConfig(userId?: string): Promise<GoldPortalCo
       merged.partialTp2Pct = 0;
       merged.oppositeFlowEarlyExitEnabled = false;
       merged.progressiveTrailingEnabled = false;
+    } else if (savedVersion < 13) {
+      // Remove default daily profit/loss caps (keep both toggles available to re-enable later).
+      merged.dailyProfitTargetEnabled = false;
+      merged.maxDailyLossPct = 100.0;
     } else if (Array.isArray(merged.enabledStrategies)) {
       // A hand-picked list keeps its picks, minus the rules that lost money every sample.
       const kept = merged.enabledStrategies.filter((id) => !RETIRED_STRATEGIES.includes(id));

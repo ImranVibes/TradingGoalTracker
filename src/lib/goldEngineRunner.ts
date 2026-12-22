@@ -1457,7 +1457,11 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
             if (cb.blocked) blockReason = cb.reason || "Live circuit breaker triggered";
           }
         } else if (!blockReason && !isSpotBrokerLive && !isBinanceLive) {
-          if (demoPreMetrics.dailyPnl <= -(localDemo.balance * (config.maxDailyLossPct / 100))) {
+          if (
+            config.maxDailyLossPct > 0 &&
+            config.maxDailyLossPct < 100 &&
+            demoPreMetrics.dailyPnl <= -(localDemo.balance * (config.maxDailyLossPct / 100))
+          ) {
             blockReason = `Daily loss limit (${config.maxDailyLossPct}%) reached`;
           } else if (demoPreMetrics.drawdownPct >= localDemo.settings.maxDrawdownPct) {
             blockReason = `Max drawdown (${localDemo.settings.maxDrawdownPct}%) reached`;
