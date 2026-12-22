@@ -31,6 +31,17 @@ from urllib.parse import unquote
 
 from aiohttp import web
 
+# pyquotex writes `session.json` into the current working directory at import/connect
+# time (its config.base_dir = Path.cwd()). In the container cwd is /app, owned by root,
+# so that raises `[Errno 13] Permission denied: '/app/session.json'`. Switch to a writable
+# temp directory BEFORE importing pyquotex so the session store lands in /tmp.
+_BRIDGE_DATA_DIR = os.path.join(tempfile.gettempdir(), "quotex_bridge_session")
+try:
+    os.makedirs(_BRIDGE_DATA_DIR, exist_ok=True)
+    os.chdir(_BRIDGE_DATA_DIR)
+except Exception:
+    pass
+
 try:
     from pyquotex.stable_api import Quotex
     from pyquotex.qxtypes import ReconnectPolicy
@@ -210,6 +221,10 @@ class BridgeState:
             )
         data_dir = os.path.join(tempfile.gettempdir(), "quotex_bridge_session")
         os.makedirs(data_dir, exist_ok=True)
+        try:
+            os.chdir(data_dir)
+        except Exception:
+            pass
         # A per-instance session store stops two accounts from overwriting each other.
         store = os.path.join(data_dir, f"session_{uuid.uuid4().hex[:8]}.json")
         try:
