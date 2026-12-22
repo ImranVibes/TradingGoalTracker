@@ -2386,7 +2386,7 @@ export function QuotexTerminal({ onExit }: { onExit?: () => void }) {
               <Plug className="w-4 h-4 text-emerald-300" /> CONNECT QUOTEX (SSID)
             </h2>
             <p className="text-xs text-slate-400">
-              Open Quotex in your browser → F12 → Application → Cookies → copy the <span className="font-mono text-slate-300">ssid</span> value. Paste it here. Demo and Real SSIDs are stored separately. Demo is the default.
+              Open Quotex in your browser → F12 → Application → Cookies → copy the <span className="font-mono text-slate-300">ssid</span> value. You can also paste the WebSocket line <span className="font-mono text-slate-300">{`42["authorization",{...}]`}</span> or the session JSON. The bridge picks out the session token. Demo and Real SSIDs are stored separately. Demo is the default.
             </p>
             <div className="inline-flex p-1 rounded-xl bg-[#050A0F] border border-emerald-500/20">
               {(["DEMO", "REAL"] as const).map((m) => (
@@ -2425,7 +2425,7 @@ export function QuotexTerminal({ onExit }: { onExit?: () => void }) {
                 value={ssidInput}
                 onChange={(e) => setSsidInput(e.target.value)}
                 rows={3}
-                placeholder={config?.hasSsid ? "Leave empty to reconnect with the saved SSID" : "Paste your Quotex ssid cookie value here"}
+                placeholder={config?.hasSsid ? "Leave empty to reconnect with the saved SSID" : "Paste ssid, session token, or the 42[\"authorization\",...] line here"}
                 className="mt-1 w-full bg-[#050A0F] border border-white/10 rounded-lg px-2.5 py-2 font-mono text-[11px] text-white resize-none"
               />
             </label>

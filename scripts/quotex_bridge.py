@@ -97,11 +97,22 @@ def _num(value: Any, default: float = 0.0) -> float:
 
 
 def ssid_candidates(raw: str) -> List[str]:
-    """Accept a bare ssid, a `ssid=...; ...` cookie paste, or a URL-encoded ssid."""
+    """Accept a bare ssid, a cookie paste, or a WebSocket authorization line/JSON.
+
+    Examples that all work:
+      ZQf0hihMZNyIpnCb5JXLg4bDCbNJEEFgVn3WB1Y4
+      ssid=ZQf0...; other=value
+      42["authorization",{"session":"ZQf0...","isDemo":0,"tournamentId":0}]
+      {"session":"ZQf0...","isDemo":1}
+    """
     s = (raw or "").strip().strip('"').strip("'")
-    m = re.search(r"(?i)(?:^|[;\s])ssid=([^;]+)", s)
-    if m and (";" in s or "=" in s[:16]):
+    m = re.search(r'["\']session["\']\s*:\s*["\']([^"\']+)["\']', s)
+    if m:
         s = m.group(1).strip()
+    else:
+        m = re.search(r"(?i)(?:^|[;\s])ssid=([^;]+)", s)
+        if m and (";" in s or "=" in s[:16]):
+            s = m.group(1).strip().strip('"').strip("'")
     out = [s] if s else []
     if "%" in s:
         try:
@@ -300,6 +311,7 @@ class BridgeState:
                     "SUCCESS",
                     f"Connected to Quotex ({mode}) · Balance ${self.balance:.2f} {self.currency}",
                 )
+                self.connecting = False
                 return self.snapshot()
             except Exception as exc:
                 err_msg = str(exc) or type(exc).__name__
