@@ -252,6 +252,8 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
 
   let cycleTimedOut = false;
   const cycleStartedAt = Date.now();
+  let cachedLiveDeals: any[] | null = null;
+  let cachedLiveDealsBroker: "exness" | "mt5" | null = null;
   const exec = (async () => {
     const config = await getGoldPortalConfig(userId);
     const state = await getGoldEngineState(userId);
@@ -1400,6 +1402,10 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
                   })
                 : []
             ) as unknown as Mt5Deal[];
+            if (!historyFetchFailed) {
+              cachedLiveDeals = liveDeals;
+              cachedLiveDealsBroker = isExnessLive ? "exness" : mt5Cfg ? "mt5" : null;
+            }
             if (historyFetchFailed) {
               blockReason = `${brokerTag} trade history unavailable — skipping new entry to protect daily-loss limit`;
             } else {
@@ -1766,6 +1772,22 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
               maeR: 0,
             });
             state.liveTradeJournal = liveJournal.slice(0, 100);
+            // Persist order metadata immediately so a crash/timeout later in the cycle cannot lose it.
+            await updateGoldEngineState((cur) => {
+              const seenJ = new Set<string>();
+              const mergedJ = [...(state.liveTradeJournal || []), ...(cur.liveTradeJournal || [])].filter((j: any) => {
+                const k = String(j?.ticket || j?.id || "");
+                if (!k || seenJ.has(k)) return false;
+                seenJ.add(k);
+                return true;
+              });
+              return {
+                ...cur,
+                lastAutoOrderAt: Math.max(cur.lastAutoOrderAt || 0, now),
+                lastSignalId: topSignal.id,
+                liveTradeJournal: mergedJ.slice(0, 100),
+              };
+            }, userId).catch((err) => console.error("[GoldWorker] Immediate order-state save failed:", err?.message || err));
             autoActionMsg = `Auto-executed (${activeLabel}) ${topSignal.side} ${execRes.lots} lots @ $${execRes.price || livePrice}`;
             state.auditLog.unshift({
               id: `mord_${now}`,
@@ -1893,6 +1915,22 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
               maeR: 0,
             });
             state.liveTradeJournal = liveJournal.slice(0, 100);
+            // Persist order metadata immediately so a crash/timeout later in the cycle cannot lose it.
+            await updateGoldEngineState((cur) => {
+              const seenJ = new Set<string>();
+              const mergedJ = [...(state.liveTradeJournal || []), ...(cur.liveTradeJournal || [])].filter((j: any) => {
+                const k = String(j?.ticket || j?.id || "");
+                if (!k || seenJ.has(k)) return false;
+                seenJ.add(k);
+                return true;
+              });
+              return {
+                ...cur,
+                lastAutoOrderAt: Math.max(cur.lastAutoOrderAt || 0, now),
+                lastSignalId: topSignal.id,
+                liveTradeJournal: mergedJ.slice(0, 100),
+              };
+            }, userId).catch((err) => console.error("[GoldWorker] Immediate order-state save failed:", err?.message || err));
             autoActionMsg = `Auto-executed (${binanceCfg.isDemo ? "Binance Demo" : binanceCfg.label}) ${topSignal.side} ${quantity} oz @ ~$${livePrice.toFixed(2)}`;
             state.auditLog.unshift({
               id: `bord_${now}`,
@@ -2052,9 +2090,17 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
           return true;
         });
         mergedAudit.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+        const seenJournal = new Set<string>();
+        const mergedJournal = [...(state.liveTradeJournal || []), ...(cur.liveTradeJournal || [])].filter((j: any) => {
+          const k = String(j?.ticket || j?.id || "");
+          if (!k || seenJournal.has(k)) return false;
+          seenJournal.add(k);
+          return true;
+        });
         return {
           ...cur,
           ...state,
+          liveTradeJournal: mergedJournal.slice(0, 100),
           liveTradeNotes: { ...(cur.liveTradeNotes || {}), ...(state.liveTradeNotes || {}) },
           lastAutoOrderAt: Math.max(cur.lastAutoOrderAt || 0, state.lastAutoOrderAt || 0),
           auditLog: mergedAudit,
@@ -2070,9 +2116,17 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
     const rawBinanceTrades =
       isBinanceLive && binanceCfg ? await getBinanceGoldTrades(binanceCfg).catch(() => []) : [];
     const rawExnessTrades =
-      isExnessLive && exnessCfg ? await getExnessGoldTrades(exnessCfg).catch(() => []) : [];
+      isExnessLive && exnessCfg
+        ? cachedLiveDealsBroker === "exness" && cachedLiveDeals
+          ? cachedLiveDeals
+          : await getExnessGoldTrades(exnessCfg).catch(() => [])
+        : [];
     const rawMt5Trades =
-      isMt5Live && mt5Cfg ? await getMt5GoldTrades(mt5Cfg).catch(() => []) : [];
+      isMt5Live && mt5Cfg
+        ? cachedLiveDealsBroker === "mt5" && cachedLiveDeals
+          ? cachedLiveDeals
+          : await getMt5GoldTrades(mt5Cfg).catch(() => [])
+        : [];
     const journalList = state.liveTradeJournal || [];
     const liveNotesMap = state.liveTradeNotes || {};
 

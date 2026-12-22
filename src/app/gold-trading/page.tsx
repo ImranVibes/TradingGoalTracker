@@ -168,6 +168,7 @@ export default function GoldTradingPortalPage() {
   selectedTfRef.current = selectedTf;
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const chartCandlesTfRef = useRef<string>("");
+  const lastLiveChartFetchRef = useRef<number>(0);
   // Consecutive polls where the engine feed diverged from the chart by >0.5%. After a few in a
   // row the feed (not the chart) is considered truth, so a diverged chart self-heals instead of
   // freezing until a manual reload.
@@ -467,8 +468,31 @@ export default function GoldTradingPortalPage() {
             // Live engine candles win for their slots; older history stays untouched.
             return mergeGoldCandles(incoming, prev, activeTf);
           });
+        } else if (
+          activeTf === selectedTfRef.current &&
+          Date.now() - lastLiveChartFetchRef.current > 9000
+        ) {
+          // Engine runs on v12 timeframes (e.g. 11m) while the chart may show 1m/5m/15m.
+          // Poll latest candles for the displayed chart TF so the chart stays live automatically.
+          lastLiveChartFetchRef.current = Date.now();
+          fetch(`/api/gold-portal/candles?timeframe=${activeTf}&limit=120`, { cache: "no-store" })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => {
+              if (!d?.success || !Array.isArray(d.candles) || d.candles.length === 0) return;
+              if (activeTf !== selectedTfRef.current) return;
+              setChartCandles((prev) => {
+                const incoming = normalizeGoldCandles(d.candles, activeTf);
+                if (incoming.length === 0) return prev;
+                if (prev.length === 0 || chartCandlesTfRef.current !== activeTf) {
+                  chartCandlesTfRef.current = activeTf;
+                  return incoming;
+                }
+                return mergeGoldCandles(incoming, prev, activeTf);
+              });
+            })
+            .catch(() => {});
         }
-        if (e.telemetry && tfMatches && activeTf === selectedTfRef.current) setTelemetry(e.telemetry);
+        if (e.telemetry && activeTf === selectedTfRef.current) setTelemetry(e.telemetry);
         if (e.overview && tfMatches && activeTf === selectedTfRef.current) setOverview(e.overview);
         if (e.news) setNewsState(e.news);
         if (e.localDemo) setLocalDemo(e.localDemo);

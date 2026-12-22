@@ -737,11 +737,17 @@ export async function placeExnessGoldMarketOrder(
     confirmed = opRes.status === "confirmed";
   }
 
-  const snap = await getExnessGoldSnapshot(cfg).catch(() => null);
-  const matching = (snap?.positions || [])
-    .filter((p) => p.symbol === symbol && p.side === params.side)
-    .sort((a, b) => b.openTime - a.openTime);
-  const latestPos = matching[0];
+  let snap: Awaited<ReturnType<typeof getExnessGoldSnapshot>> | null = null;
+  let latestPos: any = undefined;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    snap = await getExnessGoldSnapshot(cfg).catch(() => null);
+    const matching = (snap?.positions || [])
+      .filter((p) => p.symbol === symbol && p.side === params.side)
+      .sort((a, b) => b.openTime - a.openTime);
+    latestPos = matching[0];
+    if (latestPos) break;
+    await new Promise((r) => setTimeout(r, 1500));
+  }
   const opNum = Number(ack?.operation_id || 0);
 
   return {
