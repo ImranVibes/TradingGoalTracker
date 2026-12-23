@@ -172,7 +172,7 @@ async function mt5FetchOnce<T = any>(
     try {
       res = await fetch(url, {
         method,
-        headers: getBridgeHeaders(cfg),
+        headers: { ...getBridgeHeaders(cfg), Connection: "close" },
         body: body ? JSON.stringify(body) : undefined,
         cache: "no-store",
         signal: controller.signal,
@@ -452,18 +452,50 @@ export async function getMt5GoldCandlesFresh(
   }
 }
 
+const mt5TradesCache = new Map<string, { fetchedAt: number; trades: any[] }>();
+const mt5TradesInFlight = new Map<string, Promise<any[]>>();
+
 export async function getMt5GoldTrades(cfg: StoredGoldMt5Config, days = 14) {
-  try {
-    const res = await mt5Fetch<{ trades: any[] }>(cfg, "GET", `/history?days=${days}`, undefined, 10000, 1);
-    return res.trades || [];
-  } catch (err: any) {
-    // A silent empty history would zero the daily-loss circuit breaker — log it.
-    console.error("[MT5] Trade history fetch failed:", err?.message || err);
-    if (String(err?.message || "").includes("not connected") || String(err?.message || "").includes("503")) {
-      await ensureMt5Connected(cfg).catch((e) => console.error("[MT5] reconnect failed:", e?.message || e));
-    }
-    return [];
+  const safeDays = Math.max(1, Math.floor(days));
+  const cacheKey = `${cfg.bridgeUrl || ""}:${cfg.login || ""}:${cfg.server || ""}:${safeDays}`;
+  const ttlMs = safeDays <= 2 ? 8_000 : 20_000;
+  const now = Date.now();
+
+  const cached = mt5TradesCache.get(cacheKey);
+  if (cached && now - cached.fetchedAt < ttlMs) {
+    return cached.trades.slice();
   }
+  const inflight = mt5TradesInFlight.get(cacheKey);
+  if (inflight) {
+    return (await inflight).slice();
+  }
+
+  const promise = (async () => {
+    try {
+      const res = await mt5Fetch<{ trades: any[] }>(cfg, "GET", `/history?days=${safeDays}`, undefined, 15000, 1);
+      const trades = res.trades || [];
+      mt5TradesCache.set(cacheKey, { fetchedAt: Date.now(), trades });
+      if (mt5TradesCache.size > 32) {
+        const tsNow = Date.now();
+        mt5TradesCache.forEach((v, k) => {
+          if (tsNow - v.fetchedAt >= 60_000) mt5TradesCache.delete(k);
+        });
+      }
+      return trades;
+    } catch (err: any) {
+      // A silent empty history would zero the daily-loss circuit breaker — log it.
+      console.error("[MT5] Trade history fetch failed:", err?.message || err);
+      if (String(err?.message || "").includes("not connected") || String(err?.message || "").includes("503")) {
+        await ensureMt5Connected(cfg).catch((e) => console.error("[MT5] reconnect failed:", e?.message || e));
+      }
+      return [];
+    } finally {
+      mt5TradesInFlight.delete(cacheKey);
+    }
+  })();
+
+  mt5TradesInFlight.set(cacheKey, promise);
+  return (await promise).slice();
 }
 
 export async function placeMt5GoldMarketOrder(
