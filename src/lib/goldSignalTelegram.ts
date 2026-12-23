@@ -1162,11 +1162,13 @@ export async function processTelegramSignalTick(params: {
       cfg.allowedMarketConditions.includes("ALL") ||
       cfg.allowedMarketConditions.includes(analysis.overview.condition);
     const cooldownOk = now - state.lastPublishedAt >= cfg.minMinutesBetweenSignals * 60_000;
+    const lastCompletedAt = Number(state.completedSignals?.[0]?.closedAt || 0);
+    const postCloseOk = now - lastCompletedAt >= 15 * 60_000;
     const postLossOk = now - (state.lastLossAt || 0) >= 20 * 60_000;
     const dailyCapOk = state.dailyPublishedCount < cfg.maxSignalsPerDay;
     const newsOk = cfg.allowDuringHighImpactNews || !newsLocked;
 
-    if (!weekendClosed && condAllowed && cooldownOk && postLossOk && dailyCapOk && newsOk) {
+    if (!weekendClosed && condAllowed && cooldownOk && postCloseOk && postLossOk && dailyCapOk && newsOk) {
       const pickFromList = (list?: GoldSignal[]) =>
         list?.find((s) => {
           if (s.id.startsWith("MONITOR_") || s.status !== "ACTIVE") return false;
@@ -1218,7 +1220,7 @@ export async function processTelegramSignalTick(params: {
               : useSignalLevels && validCandidateSl
                 ? Math.max(0.5, Math.abs(entryMid - candidate.stopLoss))
                 : Math.max(1.2, Number((atr * cfg.slAtrMultiplier).toFixed(2)));
-          const slDist = cfg.matchLivePanelEnabled ? Math.min(8.0, rawSlDist) : rawSlDist;
+          const slDist = cfg.matchLivePanelEnabled ? Math.min(8.0, rawSlDist) : Math.min(8.5, rawSlDist);
 
           const initialSl = useSignalLevels && validCandidateSl
             ? Number((candidate.side === "BUY" ? entryMid - slDist : entryMid + slDist).toFixed(2))
@@ -1331,6 +1333,7 @@ export async function processTelegramSignalTick(params: {
       dailyCapOk &&
       candles &&
       candles.length >= 2 &&
+      now - Number(state.completedSignals?.[0]?.closedAt || 0) >= 10 * 60_000 &&
       now - (state.lastHeadsUpAt || 0) >= 30 * 60_000 &&
       state.activeSignals.length === 0
     ) {
