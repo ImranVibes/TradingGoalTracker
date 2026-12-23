@@ -1416,6 +1416,26 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
             if (historyFetchFailed) {
               blockReason = `${brokerTag} trade history unavailable — skipping new entry to protect daily-loss limit`;
             } else {
+              // Enforce post-close cooldown directly against the broker's real latest closed deal time
+              // so a restart or missed snapshot poll can never allow a 6-second re-entry after SL/TP.
+              let latestBrokerCloseMs = 0;
+              for (const d of liveDeals as any[]) {
+                const rawTs = Number(d?.exitTime ?? d?.closedAt ?? d?.timestamp ?? d?.time ?? 0);
+                if (!Number.isFinite(rawTs) || rawTs <= 0) continue;
+                const ms = rawTs > 1e12 ? rawTs : rawTs * 1000;
+                if (ms > latestBrokerCloseMs) latestBrokerCloseMs = ms;
+              }
+              if (
+                !isWickReentrySignal &&
+                cooldownMs > 0 &&
+                latestBrokerCloseMs > 0 &&
+                now - latestBrokerCloseMs < cooldownMs
+              ) {
+                const remSec = Math.ceil((cooldownMs - (now - latestBrokerCloseMs)) / 1000);
+                blockReason = `Broker post-close cooldown active (${remSec}s remaining)`;
+              }
+            }
+            if (!blockReason) {
               const utcStartOfDay = new Date();
               utcStartOfDay.setUTCHours(0, 0, 0, 0);
               const liveDailyPnl = realizedPnlSince(liveDeals, utcStartOfDay.getTime()) + activeBrokerSnap.unrealizedPnl;
