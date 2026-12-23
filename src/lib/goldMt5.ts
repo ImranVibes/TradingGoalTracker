@@ -339,7 +339,7 @@ export async function ensureMt5Connected(cfg: StoredGoldMt5Config): Promise<bool
 export async function getMt5GoldSnapshot(cfg: StoredGoldMt5Config): Promise<Mt5GoldSnapshot> {
   const qs = cfg.symbol ? `?symbol=${encodeURIComponent(cfg.symbol)}` : "";
   try {
-    return await mt5Fetch<Mt5GoldSnapshot>(cfg, "GET", `/snapshot${qs}`, undefined, 8000, 1);
+    return await mt5Fetch<Mt5GoldSnapshot>(cfg, "GET", `/snapshot${qs}`, undefined, 15000, 2);
   } catch (err: any) {
     if (isMt5DisconnectError(err)) {
       await ensureMt5Connected(cfg);
@@ -348,7 +348,12 @@ export async function getMt5GoldSnapshot(cfg: StoredGoldMt5Config): Promise<Mt5G
   }
 }
 
-const MT5_CANDLE_CACHE_TTL_MS = 15_000;
+function getMt5CandleCacheTtlMs(timeframe: string): number {
+  const tf = (timeframe || "").toLowerCase();
+  if (tf === "1h" || tf === "4h" || tf === "1d") return 120_000;
+  if (tf === "5m" || tf === "15m" || tf === "30m") return 45_000;
+  return 18_000;
+}
 const mt5CandleCache = new Map<string, { fetchedAt: number; count: number; candles: GoldCandle[] }>();
 const mt5CandleInFlight = new Map<string, { count: number; promise: Promise<GoldCandle[]> }>();
 
@@ -368,14 +373,15 @@ export async function getMt5GoldCandles(
   const cacheKey = `${cfg.bridgeUrl || ""}:${cfg.login || ""}:${cfg.server || ""}:${cfg.symbol || "XAUUSD"}:${timeframe}`;
   const now = Date.now();
 
+  const ttlMs = getMt5CandleCacheTtlMs(timeframe);
   if (mt5CandleCache.size > 64) {
     mt5CandleCache.forEach((v, k) => {
-      if (now - v.fetchedAt >= MT5_CANDLE_CACHE_TTL_MS) mt5CandleCache.delete(k);
+      if (now - v.fetchedAt >= 120_000) mt5CandleCache.delete(k);
     });
   }
 
   const cached = mt5CandleCache.get(cacheKey);
-  if (cached && now - cached.fetchedAt < MT5_CANDLE_CACHE_TTL_MS && cached.count >= safeCount) {
+  if (cached && now - cached.fetchedAt < ttlMs && cached.count >= safeCount) {
     return cached.candles.length > safeCount ? cached.candles.slice(-safeCount) : cached.candles.slice();
   }
 
