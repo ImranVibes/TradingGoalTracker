@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import GoldTelegramTab from "./GoldTelegramTab";
 import GoldAiProvidersTab from "./GoldAiProvidersTab";
+import GoldBrokerReplayCard from "./GoldBrokerReplayCard";
 import { EquityCurveSvg } from "./EquityCurveSvg";
 import { ALL_GOLD_STRATEGIES, GoldStrategyId } from "@/lib/goldConstants";
 import type { CTraderPosition } from "@/lib/ctrader";
@@ -1846,6 +1847,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
         {/* 5. BACKTESTER */}
         {dockTab === "backtest" && (
           <div className="space-y-4 text-xs">
+            {isAdmin && <GoldBrokerReplayCard />}
             <div className="flex flex-wrap items-center justify-between gap-2.5 p-3 rounded-xl bg-slate-900/70 border border-slate-800">
               <div className="flex items-center gap-2 flex-wrap">
                 <select
