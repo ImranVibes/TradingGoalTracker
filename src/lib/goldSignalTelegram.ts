@@ -95,9 +95,9 @@ export const DEFAULT_GOLD_TG_SIGNAL_CONFIG: GoldTelegramSignalConfig = {
   slAtrMultiplier: 1.35,
   fixedSlPips: 40,
   tpTargetsCount: 1,
-  tp1Rr: 3.0,
-  tp2Rr: 1.8,
-  tp3Rr: 2.5,
+  tp1Rr: 1.5,
+  tp2Rr: 2.0,
+  tp3Rr: 2.0,
   maxSignalsPerDay: 12,
   minMinutesBetweenSignals: 15,
   allowDuringHighImpactNews: false,
@@ -132,7 +132,7 @@ export const DEFAULT_GOLD_TG_SIGNAL_CONFIG: GoldTelegramSignalConfig = {
   tradingStyle: "INTRADAY",
   matchLivePanelEnabled: false,
   headsUpAlertsEnabled: true,
-  tgSettingsVersion: 6,
+  tgSettingsVersion: 7,
 };
 
 export type TelegramSignalStatus =
@@ -264,18 +264,20 @@ export async function getGoldTelegramSignalConfig(): Promise<GoldTelegramSignalC
   merged.entryZoneDistance = Math.max(0.1, Number(merged.entryZoneDistance) || 0.5);
   merged.pipSize = Math.max(0.001, Number(merged.pipSize) || 0.1);
   merged.tpTargetsCount = merged.tpTargetsCount === 1 || merged.tpTargetsCount === 2 ? merged.tpTargetsCount : 3;
-  // One-time v6 migration: 1:3 RR (earn $3 per $1 risked), block opposite-side whipsaws, 20m post-loss cooldown
-  if (saved && (saved.tgSettingsVersion ?? 1) < 6) {
+  // One-time v7 migration (Telegram channel ONLY): 1:1.5 single TP (capped max 1:2) for higher visible win rate.
+  if (saved && (saved.tgSettingsVersion ?? 1) < 7) {
     merged.trailingEnabled = false;
     merged.trailingNotifyEnabled = false;
     merged.breakevenEnabled = false;
     merged.profitLockEnabled = false;
     merged.partialTpAccountingEnabled = true;
     merged.tpTargetsCount = 1;
-    merged.tp1Rr = 3.0;
+    merged.tp1Rr = 1.5;
+    merged.tp2Rr = 2.0;
+    merged.tp3Rr = 2.0;
     merged.matchLivePanelEnabled = false;
     merged.headsUpAlertsEnabled = true;
-    merged.tgSettingsVersion = 6;
+    merged.tgSettingsVersion = 7;
     await setSettingValue(GOLD_TG_SIGNAL_CONFIG_KEY, merged);
   }
   return merged;
