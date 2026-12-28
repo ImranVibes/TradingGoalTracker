@@ -1489,53 +1489,50 @@ export default function GoldTradingPortalPage() {
     : `Demo • $${(localDemo?.account?.balance ?? 0).toFixed(2)}`;
 
   return (
-    <div className="min-h-screen bg-[#070b13] text-slate-100 flex flex-col overflow-x-hidden pb-16 lg:pb-0">
+    <div className="gold-app min-h-screen text-slate-100 flex flex-col overflow-x-hidden pb-16 lg:pb-0">
       {/* Standalone Top Portal Bar */}
-      <header className="border-b border-amber-500/20 bg-[#0b101b]/95 backdrop-blur px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2.5 sticky top-0 z-40">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-amber-400 to-yellow-600 flex items-center justify-center shadow-lg shadow-amber-500/20 shrink-0">
-            <Crown className="w-4 h-4 text-slate-950" />
+      <header className="gp-topbar px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 sticky top-0 z-40">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="gp-logo-mark shrink-0">
+            <Crown className="w-4 h-4" />
           </div>
           <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <span className="text-xs sm:text-sm font-bold tracking-tight text-amber-300 truncate">
-                GOLD PORTAL
-              </span>
-              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                XAUUSD
+            <div className="flex items-center gap-2">
+              <span className="gp-wordmark truncate">Aurum<span>.</span></span>
+              <span className="hidden sm:inline text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-amber-500/10 text-amber-300 border border-amber-500/30">
+                XAU/USD
               </span>
             </div>
             <p className="text-[10px] sm:text-[11px] text-slate-400 truncate">
-              {telemetry?.session || "Initializing Gold Feed..."}
+              {telemetry?.session || "Initializing gold feed..."}
             </p>
           </div>
         </div>
 
         {/* Live XAUUSD Quote & Bias */}
-        <div className="flex items-center gap-3 sm:gap-4 bg-slate-950/80 border border-slate-800 rounded-xl px-3 py-1.5 order-3 lg:order-2 w-full lg:w-auto justify-between lg:justify-start">
-          <div>
-            <div className="text-[9px] text-slate-500 uppercase font-mono">Bid / Ask</div>
-            <div className="text-xs sm:text-sm font-mono font-bold text-white flex items-center gap-1">
-              <span className="text-rose-400">{liveBid ? liveBid.toFixed(2) : "--"}</span>
-              <span className="text-slate-600">/</span>
-              <span className="text-emerald-400">{liveAsk ? liveAsk.toFixed(2) : "--"}</span>
+        <div className="gp-quote-rail flex items-center gap-3 sm:gap-5 px-3.5 sm:px-4 py-1.5 order-3 lg:order-2 w-full lg:w-auto justify-between lg:justify-start">
+          <div className="min-w-0">
+            <div className="text-[10px] text-slate-500 font-mono">Bid / Ask</div>
+            <div className="flex items-baseline gap-2">
+              <span className="gp-quote-price text-slate-100">{liveBid ? liveBid.toFixed(2) : "--"}</span>
+              <span className="text-[11px] font-mono text-emerald-300">{liveAsk ? liveAsk.toFixed(2) : "--"}</span>
             </div>
           </div>
-          <div className="h-5 w-px bg-slate-800" />
+          <div className="h-8 w-px bg-slate-800" />
           <div>
-            <div className="text-[9px] text-slate-500 uppercase font-mono">Spread</div>
-            <div className="text-xs font-mono text-amber-300">${liveSpread.toFixed(2)}</div>
+            <div className="text-[10px] text-slate-500 font-mono">Spread</div>
+            <div className="text-sm font-mono text-amber-300 mt-0.5">${liveSpread.toFixed(2)}</div>
           </div>
-          <div className="h-5 w-px bg-slate-800" />
+          <div className="h-8 w-px bg-slate-800" />
           <div>
-            <div className="text-[9px] text-slate-500 uppercase font-mono">Bias</div>
+            <div className="text-[10px] text-slate-500 font-mono">Bias</div>
             <span
-              className={`text-xs font-mono font-semibold ${
+              className={`inline-flex items-center mt-0.5 px-2 py-0.5 rounded-md border text-[11px] font-mono font-semibold ${
                 telemetry?.bias === "BULLISH"
-                  ? "text-emerald-400"
+                  ? "text-emerald-300 border-emerald-500/35 bg-emerald-500/10"
                   : telemetry?.bias === "BEARISH"
-                  ? "text-rose-400"
-                  : "text-slate-300"
+                  ? "text-rose-300 border-rose-500/35 bg-rose-500/10"
+                  : "text-slate-300 border-slate-700 bg-slate-900/60"
               }`}
             >
               {telemetry?.bias || "NEUTRAL"}
@@ -1565,7 +1562,7 @@ export default function GoldTradingPortalPage() {
               <ChevronDown className="w-3.5 h-3.5 opacity-70" />
             </button>
             {accountMenuOpen && (
-              <div className="absolute right-0 mt-1.5 w-64 rounded-xl bg-[#0d1424] border border-slate-700/80 shadow-2xl p-1.5 z-50 space-y-1">
+              <div className="gp-menu-panel absolute right-0 mt-2 w-64 z-50 space-y-1">
                 <div className="px-2.5 py-1 text-[10px] font-mono uppercase tracking-wider text-slate-400">
                   Trading Account
                 </div>
@@ -1703,7 +1700,7 @@ export default function GoldTradingPortalPage() {
 
           {/* Bot Mode Toggle + Cloud Status Dot */}
           {config && (
-            <div className="flex items-center rounded-lg bg-slate-900 border border-slate-800 p-0.5">
+            <div className="gp-seg">
               {(["OFF", "SEMI_AUTO", "FULL_AUTO"] as BotExecutionMode[]).map((m) => (
                 <button
                   key={m}
@@ -1756,7 +1753,7 @@ export default function GoldTradingPortalPage() {
               <ChevronDown className="w-3.5 h-3.5 opacity-70" />
             </button>
             {userMenuOpen && (
-              <div className="absolute right-0 mt-1.5 w-56 rounded-xl bg-[#0d1424] border border-slate-700/80 shadow-2xl p-1.5 z-50 space-y-1 text-xs">
+              <div className="gp-menu-panel absolute right-0 mt-2 w-56 z-50 space-y-1 text-xs">
                 <Link
                   href="/gold-profile"
                   onClick={() => setUserMenuOpen(false)}
@@ -1931,8 +1928,8 @@ export default function GoldTradingPortalPage() {
       })()}
 
       {/* Account Telemetry Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3 px-4 pt-3">
-        <div className="bg-[#0b101b] border border-slate-800/80 rounded-xl px-3.5 py-2.5 flex flex-col justify-between">
+      <div className="gp-ledger mx-3 sm:mx-4 mt-3">
+        <div className="gp-ledger-cell flex flex-col justify-between">
           <div className="flex items-center justify-between text-xs text-slate-400">
             <span>Account Mode</span>
             <button
@@ -1993,19 +1990,16 @@ export default function GoldTradingPortalPage() {
             accent: telemetry?.rsi > 70 ? "text-rose-400" : telemetry?.rsi < 30 ? "text-emerald-400" : "text-slate-200",
           },
         ].map((stat) => (
-          <div
-            key={stat.label}
-            className="bg-[#0b101b] border border-slate-800/80 rounded-xl px-3.5 py-2.5"
-          >
-            <div className="text-xs text-slate-400">{stat.label}</div>
-            <div className={`text-base font-mono font-bold mt-1 ${stat.accent}`}>{stat.value}</div>
+          <div key={stat.label} className="gp-ledger-cell">
+            <div className="text-[11.5px] text-slate-400">{stat.label}</div>
+            <div className={`gp-ledger-value ${stat.accent}`}>{stat.value}</div>
           </div>
         ))}
       </div>
 
       {/* Market Overview Section (Structured, Spacious & Responsive) */}
       {overview && (
-        <div className="mx-4 mt-3 p-3.5 rounded-xl bg-[#0b101b] border border-slate-800/80 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 items-center">
+        <div className="mx-3 sm:mx-4 mt-3 p-3.5 rounded-xl bg-[#0b101b] border border-slate-800/80 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 items-center">
           {[
             { label: "Daily Trend", dir: overview.daily },
             { label: "4H Trend", dir: overview.h4 },
@@ -2071,13 +2065,13 @@ export default function GoldTradingPortalPage() {
       )}
 
       {/* Main Trading Workspace */}
-      <div className="flex-1 grid grid-cols-1 xl:grid-cols-12 gap-3 p-4">
+      <div className="flex-1 grid grid-cols-1 xl:grid-cols-12 gap-3 p-3 sm:p-4">
         {/* Left/Center: Chart + Bottom Dock */}
         <div className="xl:col-span-8 flex flex-col gap-3">
-          <div className="bg-[#0b101b] border border-slate-800/80 rounded-xl overflow-hidden">
-            <div className="px-3.5 py-2 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+          <div className="gp-panel overflow-hidden">
+            <div className="gp-toolbar px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1 flex-wrap">
-                {(["1m", "5m", "15m", "30m", "1h", "4h", "1d"] as const).map((tf) => (
+                {(["1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d"] as const).map((tf) => (
                   <button
                     key={tf}
                     onClick={() => handleTimeframeChange(tf)}
@@ -2350,14 +2344,14 @@ export default function GoldTradingPortalPage() {
         </div>
 
         {/* Right Panel: Order Ticket + Gold Strategy & Risk Config */}
-        <div id="gold-right-panel" className="xl:col-span-4 bg-[#0b101b] border border-slate-800/80 rounded-xl flex flex-col overflow-hidden">
-          <div className="grid grid-cols-3 border-b border-slate-800/80">
+        <div id="gold-right-panel" className="gp-panel xl:col-span-4 flex flex-col overflow-hidden">
+          <div className="grid grid-cols-3 border-b border-slate-800/80 gp-dock-tabs">
             <button
               onClick={() => setRightTab("ticket")}
               className={`py-2.5 text-[11px] font-semibold flex items-center justify-center gap-1 transition ${
                 rightTab === "ticket"
-                  ? "bg-amber-500/10 text-amber-300 border-b-2 border-amber-400"
-                  : "text-slate-400 hover:text-white"
+                  ? "gp-side-tab gp-side-tab-active"
+                  : "gp-side-tab"
               }`}
             >
               <Zap className="w-3.5 h-3.5" />
@@ -2367,8 +2361,8 @@ export default function GoldTradingPortalPage() {
               onClick={() => setRightTab("strategy")}
               className={`py-2.5 text-[11px] font-semibold flex items-center justify-center gap-1 transition ${
                 rightTab === "strategy"
-                  ? "bg-amber-500/10 text-amber-300 border-b-2 border-amber-400"
-                  : "text-slate-400 hover:text-white"
+                  ? "gp-side-tab gp-side-tab-active"
+                  : "gp-side-tab"
               }`}
             >
               <Sliders className="w-3.5 h-3.5" />
@@ -2378,8 +2372,8 @@ export default function GoldTradingPortalPage() {
               onClick={() => setRightTab("demo_news")}
               className={`py-2.5 text-[11px] font-semibold flex items-center justify-center gap-1 transition ${
                 rightTab === "demo_news"
-                  ? "bg-amber-500/10 text-amber-300 border-b-2 border-amber-400"
-                  : "text-slate-400 hover:text-white"
+                  ? "gp-side-tab gp-side-tab-active"
+                  : "gp-side-tab"
               }`}
             >
               <ShieldAlert className="w-3.5 h-3.5" />
@@ -2691,7 +2685,7 @@ export default function GoldTradingPortalPage() {
                   onMouseEnter={() => setHoveredOrderSide("BUY")}
                   onMouseLeave={() => setHoveredOrderSide(null)}
                   disabled={orderBusy}
-                  className="py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-bold text-sm flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-500/20 transition"
+                  className="gp-cta gp-cta-buy disabled:opacity-40"
                 >
                   <TrendingUp className="w-4 h-4" />
                   <span>BUY GOLD</span>
@@ -2701,7 +2695,7 @@ export default function GoldTradingPortalPage() {
                   onMouseEnter={() => setHoveredOrderSide("SELL")}
                   onMouseLeave={() => setHoveredOrderSide(null)}
                   disabled={orderBusy}
-                  className="py-3 rounded-xl bg-rose-500 hover:bg-rose-400 disabled:opacity-40 text-white font-bold text-sm flex items-center justify-center gap-1.5 shadow-lg shadow-rose-500/20 transition"
+                  className="gp-cta gp-cta-sell disabled:opacity-40"
                 >
                   <TrendingDown className="w-4 h-4" />
                   <span>SELL GOLD</span>

@@ -120,7 +120,7 @@ export default function GoldAdminPage() {
   const pendingUsers = users.filter((u) => u.status === "PENDING");
 
   return (
-    <div className="min-h-screen bg-[#070b13] text-slate-100 p-4 sm:p-6">
+    <div className="gold-app min-h-screen text-slate-100 p-4 sm:p-6">
       <div className="max-w-7xl mx-auto space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -131,14 +131,14 @@ export default function GoldAdminPage() {
               <ArrowLeft className="w-3.5 h-3.5" />
               <span>Gold Terminal</span>
             </Link>
-            <div className="flex items-center gap-2">
-              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-amber-400 to-yellow-600 flex items-center justify-center">
-                <Crown className="w-4 h-4 text-slate-950" />
+            <div className="gp-admin-head">
+              <div className="gp-logo-mark">
+                <Crown className="w-4 h-4" />
               </div>
               <div>
-                <h1 className="text-base font-bold text-amber-300">GOLD PLATFORM ADMIN PANEL</h1>
-                <p className="text-[11px] text-slate-400">
-                  Manage registrations, user accounts, passwords, balances & connected brokers
+                <h1 className="gp-display text-[26px] leading-none text-slate-100">Aurum <em className="not-italic text-amber-300">Admin</em></h1>
+                <p className="text-[11px] text-slate-400 mt-1">
+                  Registrations, accounts, passwords, balances and connected brokers
                 </p>
               </div>
             </div>

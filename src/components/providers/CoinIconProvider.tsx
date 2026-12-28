@@ -95,6 +95,18 @@ export const CoinIconProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   useEffect(() => {
     let active = true;
 
+    // Gold portal and auth pages do not show exchange coin icons. Skip the
+    // protected icon fetch there so unauthenticated pages stay free of 401 errors.
+    if (typeof window !== "undefined") {
+      const path = window.location.pathname;
+      if (path === "/login" || path === "/register" || path.startsWith("/gold-")) {
+        setLoaded(true);
+        return () => {
+          active = false;
+        };
+      }
+    }
+
     // 1. Check sessionStorage cache first for instant zero-flicker rendering
     try {
       const raw = sessionStorage.getItem(SESSION_CACHE_KEY);

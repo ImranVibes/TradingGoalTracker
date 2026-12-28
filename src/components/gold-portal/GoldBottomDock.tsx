@@ -525,8 +525,8 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
   };
 
   return (
-    <div className="bg-[#0b101b] border border-slate-800/80 rounded-xl overflow-hidden flex-1 min-h-[280px] flex flex-col">
-      <div className="flex items-center gap-1 px-3 py-2 border-b border-slate-800/80 bg-slate-950/50 overflow-x-auto">
+    <div className="gp-panel overflow-hidden flex-1 min-h-[280px] flex flex-col">
+      <div className="gp-dock-tabs flex items-center gap-1 px-3 py-2 border-b border-slate-800/80 overflow-x-auto">
         {tabs.map((t) => {
           const Icon = t.icon;
           const active = dockTab === t.id;
@@ -534,11 +534,7 @@ export const GoldBottomDock: React.FC<GoldBottomDockProps> = ({
             <button
               key={t.id}
               onClick={() => setDockTab(t.id)}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition ${
-                active
-                  ? "bg-amber-500/15 text-amber-300 border border-amber-500/35 font-semibold"
-                  : "text-slate-400 hover:text-slate-200 hover:bg-slate-900/60 border border-transparent"
-              }`}
+              className={`gp-dock-tab ${active ? "gp-dock-tab-active" : ""}`}
             >
               <Icon className="w-3.5 h-3.5" />
               <span>{t.label}</span>

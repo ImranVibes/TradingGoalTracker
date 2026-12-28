@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
-import { Crown, User, Mail, Lock, CheckCircle2, AlertCircle, Loader2, Clock } from "lucide-react";
+import { Crown, User, Mail, Lock, CheckCircle2, AlertCircle, Loader2, Clock, ArrowRight } from "lucide-react";
 
 export default function GoldRegisterPage() {
   const [name, setName] = useState("");
@@ -42,140 +42,192 @@ export default function GoldRegisterPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#070b13] text-slate-100 flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-[#0b101b] border border-amber-500/25 rounded-2xl p-6 sm:p-8 shadow-2xl shadow-black/60 space-y-6">
-        <div className="flex flex-col items-center text-center space-y-2">
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-amber-400 to-yellow-600 flex items-center justify-center shadow-lg shadow-amber-500/25">
-            <Crown className="w-6 h-6 text-slate-950" />
+    <div className="gold-app gp-auth-shell">
+      <aside className="gp-auth-brand">
+        <div className="relative flex items-center gap-3">
+          <div className="gp-logo-mark">
+            <Crown className="w-4 h-4" />
           </div>
-          <h1 className="text-xl font-bold tracking-tight text-amber-300">
-            REQUEST GOLD ACCOUNT
+          <span className="gp-wordmark">Aurum<span>.</span></span>
+        </div>
+
+        <div className="relative space-y-5">
+          <p className="gp-kicker">Request access</p>
+          <h1 className="gp-auth-headline">
+            Your own desk, <em>ready</em> when you are.
           </h1>
-          <p className="text-xs text-slate-400">
-            Create your independent Gold Trading workspace (Admin approval required)
+          <p className="text-[13.5px] leading-relaxed text-slate-400 max-w-[40ch]">
+            Each account gets an independent workspace for price, positions,
+            risk rules and strategy settings.
           </p>
         </div>
 
-        {submitted ? (
-          <div className="p-5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-center space-y-3">
-            <div className="w-10 h-10 rounded-full bg-amber-500/20 text-amber-300 flex items-center justify-center mx-auto">
-              <Clock className="w-5 h-5" />
+        <div className="relative">
+          <div className="gp-auth-facts">
+            <div>
+              <div className="v">1</div>
+              <div className="k">Send your request with a name, username and email.</div>
             </div>
-            <h2 className="text-sm font-bold text-white">Registration Submitted — Pending Approval</h2>
-            <p className="text-xs text-slate-300 leading-relaxed">
-              Your account request has been sent to the Administrator. You cannot log in until the Admin approves your registration.
-            </p>
-            <Link
-              href="/gold-login"
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition"
-            >
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>Back to Sign In</span>
-            </Link>
+            <div>
+              <div className="v">2</div>
+              <div className="k">The admin reviews the request by hand.</div>
+            </div>
+            <div>
+              <div className="v">3</div>
+              <div className="k">Sign in and set up your demo or broker.</div>
+            </div>
           </div>
-        ) : (
-          <>
-            {error && (
-              <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                <span>{error}</span>
+          <p className="mt-8 text-[11px] text-slate-500">
+            Accounts stay locked until the admin approves them.
+          </p>
+        </div>
+      </aside>
+
+      <main className="gp-auth-form-wrap">
+        <div className="gp-auth-card space-y-6">
+          {submitted ? (
+            <div className="text-center space-y-4 py-4">
+              <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/35 text-amber-300 flex items-center justify-center mx-auto">
+                <Clock className="w-5 h-5" />
               </div>
-            )}
-
-            <form onSubmit={handleSubmit} className="space-y-3.5">
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-300 mb-1">Full Name</label>
-                <div className="relative">
-                  <User className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    required
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="John Doe"
-                    className="w-full bg-slate-950 border border-slate-800 focus:border-amber-500/60 rounded-xl pl-9 pr-3 py-2 text-sm text-white outline-none"
-                  />
-                </div>
+              <div className="space-y-1.5">
+                <p className="gp-kicker">Request received</p>
+                <h2 className="gp-display text-[30px] leading-tight text-slate-100">Pending approval</h2>
               </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-300 mb-1">Username</label>
-                <input
-                  type="text"
-                  required
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  placeholder="johndoe"
-                  className="w-full bg-slate-950 border border-slate-800 focus:border-amber-500/60 rounded-xl px-3 py-2 text-sm text-white font-mono outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-300 mb-1">Email</label>
-                <div className="relative">
-                  <Mail className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@example.com"
-                    className="w-full bg-slate-950 border border-slate-800 focus:border-amber-500/60 rounded-xl pl-9 pr-3 py-2 text-sm text-white outline-none"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-300 mb-1">Password (min 8 chars)</label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="password"
-                    required
-                    minLength={8}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••"
-                    className="w-full bg-slate-950 border border-slate-800 focus:border-amber-500/60 rounded-xl pl-9 pr-3 py-2 text-sm text-white outline-none"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-300 mb-1">Confirm Password</label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="password"
-                    required
-                    minLength={8}
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="••••••••"
-                    className="w-full bg-slate-950 border border-slate-800 focus:border-amber-500/60 rounded-xl pl-9 pr-3 py-2 text-sm text-white outline-none"
-                  />
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={busy}
-                className="w-full py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 transition disabled:opacity-50"
-              >
-                {busy && <Loader2 className="w-4 h-4 animate-spin" />}
-                <span>{busy ? "Submitting..." : "Submit Registration Request"}</span>
-              </button>
-            </form>
-
-            <div className="pt-3 border-t border-slate-800/80 text-center text-xs text-slate-400">
-              Already approved?{" "}
-              <Link href="/gold-login" className="text-amber-300 hover:text-amber-200 font-semibold">
-                Sign In
+              <p className="text-xs text-slate-300 leading-relaxed max-w-[34ch] mx-auto">
+                Your request is now with the administrator. You can sign in as
+                soon as it is approved.
+              </p>
+              <Link href="/gold-login" className="gp-btn gp-btn-gold !py-2.5 !px-5 !text-xs inline-flex">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>Back to sign in</span>
               </Link>
             </div>
-          </>
-        )}
-      </div>
+          ) : (
+            <>
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2 lg:hidden mb-4">
+                  <div className="gp-logo-mark">
+                    <Crown className="w-4 h-4" />
+                  </div>
+                  <span className="gp-wordmark text-[20px]">Aurum<span>.</span></span>
+                </div>
+                <p className="gp-kicker">Request access</p>
+                <h2 className="gp-display text-[32px] leading-tight text-slate-100">Create your desk</h2>
+                <p className="text-xs text-slate-400">
+                  The administrator approves every new account.
+                </p>
+              </div>
+
+              {error && (
+                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/35 text-rose-200 text-xs flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                  <span className="leading-relaxed">{error}</span>
+                </div>
+              )}
+
+              <form onSubmit={handleSubmit} className="space-y-3.5">
+                <div>
+                  <label className="gp-field-label" htmlFor="gold-reg-name">Full name</label>
+                  <div className="relative">
+                    <User className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="gold-reg-name"
+                      type="text"
+                      required
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder="Your full name"
+                      className="gp-input pl-9"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="gp-field-label" htmlFor="gold-reg-username">Username</label>
+                  <input
+                    id="gold-reg-username"
+                    type="text"
+                    required
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder="e.g. tradingdesk"
+                    className="gp-input"
+                  />
+                </div>
+
+                <div>
+                  <label className="gp-field-label" htmlFor="gold-reg-email">Email</label>
+                  <div className="relative">
+                    <Mail className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="gold-reg-email"
+                      type="email"
+                      required
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="you@example.com"
+                      className="gp-input pl-9"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="gp-field-label" htmlFor="gold-reg-pass">Password</label>
+                    <div className="relative">
+                      <Lock className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        id="gold-reg-pass"
+                        type="password"
+                        required
+                        minLength={8}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="8+ characters"
+                        className="gp-input pl-9"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="gp-field-label" htmlFor="gold-reg-confirm">Confirm password</label>
+                    <div className="relative">
+                      <Lock className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        id="gold-reg-confirm"
+                        type="password"
+                        required
+                        minLength={8}
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        placeholder="Repeat password"
+                        className="gp-input pl-9"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="gp-btn gp-btn-gold w-full !py-3 !text-[13px] !rounded-xl disabled:opacity-55 mt-1"
+                >
+                  {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+                  <span>{busy ? "Sending request..." : "Send request"}</span>
+                  {!busy && <ArrowRight className="w-4 h-4" />}
+                </button>
+              </form>
+
+              <div className="pt-4 border-t border-slate-800/80 flex items-center justify-between text-xs text-slate-400">
+                <span>Already approved?</span>
+                <Link href="/gold-login" className="text-amber-300 hover:text-amber-200 font-semibold">
+                  Sign in
+                </Link>
+              </div>
+            </>
+          )}
+        </div>
+      </main>
     </div>
   );
 }

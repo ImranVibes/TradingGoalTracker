@@ -83,7 +83,7 @@ test("evaluateScalpingStrategies triggers BB+RSI snapback in Asian chop and bloc
     adx: 18,
     vwap: 3706.0,
     session: "ASIAN",
-    scalpSettings: DEFAULT_SCALP_SETTINGS,
+    scalpSettings: { ...DEFAULT_SCALP_SETTINGS, enabledStrategies: ["SCALP_BB_RSI_SNAPBACK"] },
     equityUsd: 40,
     spreadUsd: 0.25,
     now: new Date("2026-12-11T03:00:00Z"),
@@ -96,7 +96,7 @@ test("evaluateScalpingStrategies triggers BB+RSI snapback in Asian chop and bloc
     adx: 18,
     vwap: 3706.0,
     session: "ASIAN",
-    scalpSettings: DEFAULT_SCALP_SETTINGS,
+    scalpSettings: { ...DEFAULT_SCALP_SETTINGS, enabledStrategies: ["SCALP_BB_RSI_SNAPBACK"] },
     equityUsd: 40,
     spreadUsd: 0.9,
     now: new Date("2026-12-11T03:00:00Z"),
@@ -104,16 +104,9 @@ test("evaluateScalpingStrategies triggers BB+RSI snapback in Asian chop and bloc
   assert.equal(blockedWideSpread.length, 0);
 });
 
-test("DEFAULT_SCALP_SETTINGS selects only 5-yr verified timeframes and strategies", () => {
-  assert.deepEqual(DEFAULT_SCALP_SETTINGS.timeframes, ["1m", "3m", "5m"]);
-  assert.equal(DEFAULT_SCALP_SETTINGS.enabledStrategies.includes("SCALP_SILVER_BULLET_NY"), true);
-  assert.equal(DEFAULT_SCALP_SETTINGS.enabledStrategies.includes("SCALP_M15_IB_BREAK"), true);
-  assert.equal(DEFAULT_SCALP_SETTINGS.enabledStrategies.includes("SCALP_DOUBLE_IB_BREAK"), true);
-  assert.equal(DEFAULT_SCALP_SETTINGS.enabledStrategies.includes("SCALP_H1_M15_CONFLUENCE"), true);
-  assert.equal(DEFAULT_SCALP_SETTINGS.enabledStrategies.includes("SCALP_LONDON_FIX_REV"), true);
-  assert.equal(DEFAULT_SCALP_SETTINGS.enabledStrategies.includes("SCALP_BB_RSI_SNAPBACK"), true);
-  assert.equal(DEFAULT_SCALP_SETTINGS.enabledStrategies.includes("SCALP_STOCH_PULLBACK"), true);
-  assert.equal(DEFAULT_SCALP_SETTINGS.enabledStrategies.includes("SCALP_VOL_THRUST_RETRACE"), true);
+test("DEFAULT_SCALP_SETTINGS uses the 6-TF Elite Algo 13 set", () => {
+  assert.deepEqual(DEFAULT_SCALP_SETTINGS.timeframes, ["6m", "7m", "9m", "10m", "12m", "13m"]);
+  assert.deepEqual(DEFAULT_SCALP_SETTINGS.enabledStrategies, ["SCALP_ELITE_ALGO_13"]);
 });
 
 test("evaluateScalpingStrategies triggers SCALP_M15_IB_BREAK on 15m inside-bar breakout with 1H+4H trend", () => {
@@ -149,7 +142,7 @@ test("evaluateScalpingStrategies triggers SCALP_M15_IB_BREAK on 15m inside-bar b
     adx: 26,
     vwap: 3703,
     session: "LONDON",
-    scalpSettings: DEFAULT_SCALP_SETTINGS,
+    scalpSettings: { ...DEFAULT_SCALP_SETTINGS, enabledStrategies: ["SCALP_M15_IB_BREAK"] },
     equityUsd: 100,
     spreadUsd: 0.2,
     now: new Date("2026-12-11T09:00:00Z"),

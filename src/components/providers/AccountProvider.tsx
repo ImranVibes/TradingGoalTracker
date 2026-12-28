@@ -50,7 +50,10 @@ export const AccountProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   useEffect(() => {
     if (typeof window !== "undefined") {
-      if (window.location.pathname === "/login") return;
+      // The gold portal and auth pages have their own sessions and never show
+      // journal accounts, so do not call the journal API there (it returns 401).
+      const path = window.location.pathname;
+      if (path === "/login" || path === "/register" || path.startsWith("/gold-")) return;
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
         setActiveAccountIdState(saved);

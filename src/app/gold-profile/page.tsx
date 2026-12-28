@@ -66,87 +66,81 @@ export default function GoldProfilePage() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-[#070b13] text-slate-300 flex items-center justify-center">
+      <div className="gold-app min-h-screen text-slate-300 flex items-center justify-center">
         <Loader2 className="w-6 h-6 animate-spin text-amber-400" />
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-[#070b13] text-slate-100 p-4 sm:p-6">
-      <div className="max-w-2xl mx-auto space-y-6">
-        <div className="flex items-center justify-between">
-          <Link
-            href="/gold-trading"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs text-slate-200 transition"
-          >
+    <div className="gold-app min-h-screen text-slate-100 p-4 sm:p-8">
+      <div className="max-w-3xl mx-auto space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <Link href="/gold-trading" className="gp-btn gp-btn-ghost !px-3 !py-2">
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Back to Gold Terminal</span>
+            <span>Back to desk</span>
           </Link>
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-xs text-rose-300 font-semibold transition"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>Sign Out</span>
-          </button>
+          <div className="flex items-center gap-3">
+            <div className="hidden sm:flex items-center gap-2">
+              <div className="gp-logo-mark !w-7 !h-7 !rounded-lg">
+                <Crown className="w-3.5 h-3.5" />
+              </div>
+              <span className="gp-wordmark !text-[19px]">Aurum<span>.</span></span>
+            </div>
+            <button type="button" onClick={handleLogout} className="gp-btn !bg-transparent !border-rose-500/35 !text-rose-300 hover:!bg-rose-500/10">
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Sign out</span>
+            </button>
+          </div>
         </div>
 
-        <div className="bg-[#0b101b] border border-amber-500/25 rounded-2xl p-6 space-y-4">
-          <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-amber-400 to-yellow-600 flex items-center justify-center">
-              {user?.role === "ADMIN" ? (
-                <Crown className="w-5 h-5 text-slate-950" />
-              ) : (
-                <User className="w-5 h-5 text-slate-950" />
-              )}
+        <div className="gp-panel p-6 space-y-5">
+          <div className="flex flex-wrap items-center gap-3.5">
+            <div className="gp-logo-mark !w-11 !h-11 !rounded-xl">
+              {user?.role === "ADMIN" ? <Crown className="w-5 h-5" /> : <User className="w-5 h-5" />}
             </div>
-            <div>
-              <h1 className="text-lg font-bold text-white">{user?.name}</h1>
-              <p className="text-xs text-slate-400 font-mono">
-                @{user?.username} • {user?.email}
+            <div className="min-w-0">
+              <h1 className="gp-display text-[28px] leading-tight text-slate-100">{user?.name}</h1>
+              <p className="text-xs text-slate-400 font-mono truncate">
+                @{user?.username} / {user?.email}
               </p>
             </div>
-            <span className="ml-auto px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[11px] font-bold">
+            <span className="ml-auto px-2.5 py-1 rounded-md bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-[11px] font-semibold">
               {user?.status}
             </span>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-2 text-xs">
-            <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800">
-              <div className="text-slate-400 text-[10px] uppercase">Role</div>
-              <div className="font-mono font-bold text-amber-300 mt-0.5">{user?.role}</div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+            <div className="gp-ledger-cell !bg-slate-950/60 rounded-xl border border-slate-800">
+              <div className="text-slate-400 text-[11px]">Role</div>
+              <div className="font-mono font-bold text-amber-300 mt-1">{user?.role}</div>
             </div>
-            <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800">
-              <div className="text-slate-400 text-[10px] uppercase">Logins</div>
-              <div className="font-mono font-bold text-white mt-0.5">{user?.loginCount ?? 0}</div>
+            <div className="gp-ledger-cell !bg-slate-950/60 rounded-xl border border-slate-800">
+              <div className="text-slate-400 text-[11px]">Sign-ins</div>
+              <div className="font-mono font-bold text-white mt-1">{user?.loginCount ?? 0}</div>
             </div>
-            <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 col-span-2 sm:col-span-1">
-              <div className="text-slate-400 text-[10px] uppercase">Last Login</div>
-              <div className="font-mono text-slate-200 mt-0.5">
-                {user?.lastLoginAt ? new Date(user.lastLoginAt).toLocaleDateString() : "Active Session"}
+            <div className="gp-ledger-cell !bg-slate-950/60 rounded-xl border border-slate-800 col-span-2 sm:col-span-1">
+              <div className="text-slate-400 text-[11px]">Last sign-in</div>
+              <div className="font-mono text-slate-200 mt-1">
+                {user?.lastLoginAt ? new Date(user.lastLoginAt).toLocaleDateString() : "Active session"}
               </div>
             </div>
           </div>
 
           {user?.role === "ADMIN" && (
-            <div className="pt-2">
-              <Link
-                href="/gold-admin"
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition"
-              >
+            <div className="pt-1">
+              <Link href="/gold-admin" className="gp-btn gp-btn-gold !px-4 !py-2.5 !text-xs">
                 <ShieldCheck className="w-4 h-4" />
-                <span>Open Gold Admin Panel</span>
+                <span>Open admin panel</span>
               </Link>
             </div>
           )}
         </div>
 
-        <div className="bg-[#0b101b] border border-slate-800 rounded-2xl p-6 space-y-4">
+        <div className="gp-panel p-6 space-y-5">
           <div className="flex items-center gap-2">
             <KeyRound className="w-4 h-4 text-amber-400" />
-            <h2 className="text-sm font-bold text-white">Change Password</h2>
+            <h2 className="gp-display text-[23px] leading-none text-slate-100">Change password</h2>
           </div>
 
           {notice && (
@@ -162,47 +156,46 @@ export default function GoldProfilePage() {
             </div>
           )}
 
-          <form onSubmit={handlePasswordChange} className="space-y-3">
+          <form onSubmit={handlePasswordChange} className="space-y-3.5">
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Current Password</label>
+              <label className="gp-field-label" htmlFor="gold-prof-current">Current password</label>
               <input
+                id="gold-prof-current"
                 type="password"
                 required
                 value={currentPassword}
                 onChange={(e) => setCurrentPassword(e.target.value)}
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-white outline-none"
+                className="gp-input"
               />
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-[11px] text-slate-400 mb-1">New Password (min 8 chars)</label>
+                <label className="gp-field-label" htmlFor="gold-prof-new">New password (min 8 characters)</label>
                 <input
+                  id="gold-prof-new"
                   type="password"
                   required
                   minLength={8}
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-white outline-none"
+                  className="gp-input"
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Confirm New Password</label>
+                <label className="gp-field-label" htmlFor="gold-prof-confirm">Confirm new password</label>
                 <input
+                  id="gold-prof-confirm"
                   type="password"
                   required
                   minLength={8}
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-white outline-none"
+                  className="gp-input"
                 />
               </div>
             </div>
-            <button
-              type="submit"
-              disabled={busy}
-              className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition disabled:opacity-50"
-            >
-              {busy ? "Updating..." : "Update Password"}
+            <button type="submit" disabled={busy} className="gp-btn gp-btn-gold !px-4 !py-2.5 !text-xs disabled:opacity-55">
+              {busy ? "Updating..." : "Update password"}
             </button>
           </form>
         </div>

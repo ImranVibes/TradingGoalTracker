@@ -29,7 +29,7 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({ text }) => {
         <Info className="w-3.5 h-3.5" />
       </button>
       {open && (
-        <span className="absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 z-50 w-56 p-2 rounded-lg bg-slate-900 border border-slate-700 text-[11px] leading-snug text-slate-200 shadow-xl pointer-events-none">
+        <span className="gp-menu-panel absolute bottom-full left-1/2 -translate-x-1/2 mb-2 z-50 w-60 p-2.5 text-[11.5px] leading-relaxed text-slate-200 pointer-events-none">
           {text}
         </span>
       )}

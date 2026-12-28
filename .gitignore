@@ -10,8 +10,15 @@ yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 .env*.local
+.env.*
+!.env.example
 data/*.db
 data/*.sqlite
 data/*.json
+# local secret/session dumps
+session.json
+_cookie.txt
+__pycache__/
+*.pyc
 # strategy-lab data dumps
 .lab-*.json

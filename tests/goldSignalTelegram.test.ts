@@ -39,9 +39,12 @@ test("BUY and SELL signal formatting contains only clean trade fields", () => {
     tpTargetsCount: 3,
     rrRatio: 2.5,
   });
-  assert.ok(buy.includes("🟢 BUY SIGNAL"));
+  assert.ok(buy.includes("🟢 BUY SIGNAL • XAU/USD"));
   assert.ok(buy.includes("4200.50 – 4201.00"));
-  assert.ok(buy.includes("• TP3: 4212.00"));
+  assert.ok(buy.includes("TP1: 4204.00"));
+  assert.ok(buy.includes("TP2: 4207.00"));
+  assert.ok(buy.includes("TP3: 4212.00"));
+  assert.ok(buy.includes("Risk/Reward: 1:2.5"));
   assert.ok(!/strategy|timeframe|confidence/i.test(buy));
 
   const sell = formatTelegramSignalMessage({
@@ -70,9 +73,9 @@ test("BUY and SELL signal formatting contains only clean trade fields", () => {
     status: "TP1_HIT",
     tp1Hit: true,
   });
-  assert.ok(edited.includes("🎯 TP1 HIT"));
+  assert.ok(edited.includes("🎯 TP1 Successfully Reached"));
   assert.ok(edited.includes("4201.50 (was 4196.00)"));
-  assert.ok(edited.includes("• TP1: 4204.00 ✅"));
+  assert.ok(edited.includes("TP1: 4204.00") && edited.includes("✅"));
 });
 
 test("virtual trailing stop moves monotonically (BUY up only, SELL down only)", () => {
@@ -109,8 +112,10 @@ test("virtual trailing stop moves monotonically (BUY up only, SELL down only)", 
     conditionAtCreation: "STRONG_BULL_TREND",
   };
 
+  // Trailing is opt-in (default OFF); enable it for this check.
+  const trailCfg = { ...DEFAULT_GOLD_TG_SIGNAL_CONFIG, trailingEnabled: true };
   // +60 pips (+$6.00 = 1.5R on $4 SL) triggers trailing stop at livePrice - $2.50 = 4203.50
-  const up = evaluateVirtualSignalTrailing(baseBuy, 4206, DEFAULT_GOLD_TG_SIGNAL_CONFIG);
+  const up = evaluateVirtualSignalTrailing(baseBuy, 4206, trailCfg);
   assert.equal(up.eventKind, "TRAILING");
   assert.equal(up.newSl, 4203.5);
 
@@ -118,7 +123,7 @@ test("virtual trailing stop moves monotonically (BUY up only, SELL down only)", 
   const pullback = evaluateVirtualSignalTrailing(
     { ...baseBuy, currentSl: 4203.5, breakevenMoved: true, trailingActive: true },
     4204,
-    DEFAULT_GOLD_TG_SIGNAL_CONFIG
+    trailCfg
   );
   assert.equal(pullback.eventKind, null);
   assert.equal(pullback.newSl, 4203.5);
@@ -201,18 +206,20 @@ test("PNL calculation and Daily/Weekly/Monthly report formatting match spec", ()
   assert.equal(stats.losses, 1);
 
   const report = formatTelegramPerformanceReport("DAILY PERFORMANCE REPORT", stats);
-  assert.ok(report.includes("🟢 Winning Pips: +1,000"));
-  assert.ok(report.includes("🔴 Losing Pips: -100"));
-  assert.ok(report.includes("💰 Net Profit: +900 Pips"));
-  assert.ok(report.includes("🔄 Trailing SL vs. Raw (No-Trail):"));
-  assert.ok(report.includes("• With Trailing SL: +900 Pips (+1,000 / -100)"));
-  assert.ok(report.includes("• Raw (No Trailing): +900 Pips (+1,000 / -100)"));
+  assert.ok(report.includes("🟢 Winning Pips: +1,000 Pips"));
+  assert.ok(report.includes("🔴 Losing Pips: -100 Pips"));
+  assert.ok(report.includes("💰 Net Result: +900 Pips"));
+  assert.ok(report.includes("✅ Wins: 10  |  ❌ Losses: 1  |  ⚖️ BE: 0"));
+  assert.ok(report.includes("🎯 TP Hits: TP1 10 · TP2 0 · TP3 0"));
+  assert.ok(report.includes("📈 Win Rate: 90.9%"));
+  // The no-trail comparison is only printed when trailing changed the result.
+  assert.ok(!report.includes("Raw (No-Trail)"));
 
   const todaySummary = formatTodaySummaryBlock(sample, now);
-  assert.ok(todaySummary.includes("📊 Today's Summary:"));
-  assert.ok(todaySummary.includes("Trades: 11"));
-  assert.ok(todaySummary.includes("Profit: +1000.0 Pips"));
-  assert.ok(todaySummary.includes("Loss: -100.0 Pips"));
+  assert.ok(todaySummary.includes("📊 Today's Summary"));
+  assert.ok(todaySummary.includes("Trades: 11  |  ✅ 10W · ❌ 1L"));
+  assert.ok(todaySummary.includes("Won: +1000.0 pips  |  Lost: -100.0 pips"));
+  assert.ok(todaySummary.includes("Net: +900.0 pips"));
 });
 
 test("structure-based trailing places SELL SL above broken support-turned-resistance", () => {
@@ -255,17 +262,23 @@ test("structure-based trailing places SELL SL above broken support-turned-resist
     if (idx < 12) return { high: 4199.2, low: 4197.6, close: 4198.4 };
     return { high: 4196.5, low: 4194.8, close: 4195.2 };
   });
-  const res = evaluateVirtualSignalTrailing(sellSig, 4195.0, DEFAULT_GOLD_TG_SIGNAL_CONFIG, {
-    candles,
-    atr: 2.0,
-  });
+  const res = evaluateVirtualSignalTrailing(
+    sellSig,
+    4195.0,
+    { ...DEFAULT_GOLD_TG_SIGNAL_CONFIG, trailingEnabled: true },
+    {
+      candles,
+      atr: 2.0,
+    }
+  );
   assert.equal(res.eventKind, "TRAILING");
   // Broken support 4197.00 + buffer (max(0.5, 2.0*0.28)=0.56) = 4197.56
   assert.equal(res.newSl, 4197.56);
 });
 
-test("pro automation features default to OFF and virtual balance/partial TP/PNG cards work", () => {
-  assert.equal(DEFAULT_GOLD_TG_SIGNAL_CONFIG.partialTpAccountingEnabled, false);
+test("pro automation flags match defaults and virtual balance/partial TP/PNG cards work", () => {
+  // Partial-TP accounting is on; the optional posting extras stay off until enabled.
+  assert.equal(DEFAULT_GOLD_TG_SIGNAL_CONFIG.partialTpAccountingEnabled, true);
   assert.equal(DEFAULT_GOLD_TG_SIGNAL_CONFIG.autoPinActiveSignal, false);
   assert.equal(DEFAULT_GOLD_TG_SIGNAL_CONFIG.milestoneAlertsEnabled, false);
   assert.equal(DEFAULT_GOLD_TG_SIGNAL_CONFIG.autoWrapCardEnabled, false);

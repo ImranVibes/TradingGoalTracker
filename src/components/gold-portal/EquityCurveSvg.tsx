@@ -22,7 +22,7 @@ export const EquityCurveSvg: React.FC<EquityCurveSvgProps> = ({
 }) => {
   if (!points || points.length < 2) {
     return (
-      <div className="h-[110px] rounded-lg bg-slate-950/60 border border-slate-800/80 flex items-center justify-center text-xs text-slate-500">
+      <div className="h-[110px] rounded-xl bg-slate-950/60 border border-slate-800/80 flex items-center justify-center text-xs text-slate-500">
         Not enough closed trades to plot {title.toLowerCase()}.
       </div>
     );
@@ -47,30 +47,48 @@ export const EquityCurveSvg: React.FC<EquityCurveSvgProps> = ({
 
   const lastEq = values[values.length - 1];
   const isProfit = lastEq >= startingBalance;
-  const strokeColor = isProfit ? "#10b981" : "#ef4444";
+  const strokeColor = isProfit ? "#57c793" : "#e8686e";
+  const fillColor = isProfit ? "rgba(87, 199, 147, 0.16)" : "rgba(232, 104, 110, 0.16)";
   const baseLineY = pad + (1 - (startingBalance - minVal) / range) * (height - pad * 2);
+  const areaD = `${pathD} L ${coords[coords.length - 1].x.toFixed(1)} ${(height - pad + 1).toFixed(1)} L ${coords[0].x.toFixed(1)} ${(height - pad + 1).toFixed(1)} Z`;
+  const gradId = isProfit ? "gpEqFillUp" : "gpEqFillDown";
 
   return (
-    <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800/80">
-      <div className="flex items-center justify-between text-xs mb-2">
-        <span className="font-semibold text-slate-300">{title}</span>
+    <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800/80">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs mb-2.5">
+        <span className="font-semibold text-slate-200">{title}</span>
         <div className="flex items-center gap-3 font-mono">
-          <span className="text-slate-400">Start: ${startingBalance.toFixed(2)}</span>
+          <span className="text-slate-500">Start: ${startingBalance.toFixed(2)}</span>
           <span className={`font-bold ${isProfit ? "text-emerald-400" : "text-rose-400"}`}>
-            Current: ${lastEq.toFixed(2)}
+            Now: ${lastEq.toFixed(2)}
           </span>
         </div>
       </div>
-      <svg viewBox={`0 0 ${width} ${height}`} className="w-full" style={{ height }}>
+      <svg viewBox={`0 0 ${width} ${height}`} className="w-full overflow-visible" style={{ height }} role="img" aria-label={title}>
+        <defs>
+          <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={fillColor} />
+            <stop offset="100%" stopColor="rgba(0,0,0,0)" />
+          </linearGradient>
+        </defs>
         <line
           x1={pad}
           y1={baseLineY}
           x2={width - pad}
           y2={baseLineY}
-          stroke="rgba(148,163,184,0.25)"
+          stroke="rgba(236, 224, 196, 0.2)"
           strokeDasharray="4 4"
         />
-        <path d={pathD} fill="none" stroke={strokeColor} strokeWidth={2.2} strokeLinejoin="round" />
+        <path d={areaD} fill={`url(#${gradId})`} stroke="none" />
+        <path d={pathD} fill="none" stroke={strokeColor} strokeWidth={2.2} strokeLinejoin="round" strokeLinecap="round" />
+        <circle
+          cx={coords[coords.length - 1].x}
+          cy={coords[coords.length - 1].y}
+          r={3.4}
+          fill={strokeColor}
+          stroke="#0b0d11"
+          strokeWidth={1.6}
+        />
       </svg>
     </div>
   );
