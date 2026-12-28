@@ -16,6 +16,7 @@ import {
 
 export type WaveKind = "BULLISH" | "BEARISH";
 export type WavePhase = "COMING" | "RUNNING" | "FADING";
+export type WaveHealth = "HEALTHY" | "WEAKENING" | "EXHAUSTED";
 
 export interface GoldWaveRead {
   kind: WaveKind;
@@ -34,6 +35,13 @@ export interface GoldWaveRead {
   invalidation?: number;
   startPrice: number;
   startTime: number;
+  // Advanced fields
+  velocity: number;
+  barsInWave: number;
+  waveHealth: WaveHealth;
+  continuationPct: number;
+  divergence: boolean;
+  divergenceNote: string;
 }
 
 export interface OrderFlowRead {
@@ -50,6 +58,14 @@ export interface OrderFlowRead {
   score: number;
   label: string;
   reasons: string[];
+  // Advanced fields
+  stackedImbalance: number;
+  cvdSlope: number;
+  deltaDivergence: boolean;
+  deltaDivergenceNote: string;
+  absorptionStrength: number;
+  regime: "ACCUMULATION" | "DISTRIBUTION" | "NEUTRAL";
+  flowScore: number;
 }
 
 export interface GoldSessionRead {
@@ -60,6 +76,12 @@ export interface GoldSessionRead {
   roundLevels: { above: number; below: number; minorAbove: number; minorBelow: number; step: number };
   volatility: { atr: number; atrPct: number; state: "LOW" | "NORMAL" | "HIGH" };
   note: string;
+  // Advanced fields
+  killzoneName: string;
+  dayOfWeek: string;
+  dayBias: "TREND" | "RANGE" | "MIXED";
+  bestWindow: string;
+  eventRisk: "LOW" | "MEDIUM" | "HIGH";
 }
 
 export interface GoldMacroInput {
@@ -78,14 +100,39 @@ export interface GoldMacroRead {
   dxyChangePct: number | null;
   us10yChangePct: number | null;
   us10yYield: number | null;
+  // Advanced fields
+  regime: "RISK_ON" | "RISK_OFF" | "MIXED";
+  dxyRegime: "STRONG" | "WEAK" | "NEUTRAL";
+  yieldRegime: "HIGH" | "LOW" | "NEUTRAL";
 }
 
 export type SuperGrade = "A+" | "A" | "B" | "C";
+
+export interface ConfluenceCheck {
+  label: string;
+  passed: boolean;
+  weight: number;
+  note: string;
+}
+
+export interface TradePlan {
+  side: "BUY" | "SELL";
+  entry: number;
+  stopLoss: number;
+  tp1: number;
+  tp2: number;
+  rr: number;
+  invalidation: number;
+  note: string;
+}
 
 export interface SuperSignalPlan extends AutoSignalPlan {
   grade: SuperGrade;
   gradeLabel: string;
   superScore: number;
+  confidence: number;
+  confluenceChecks: ConfluenceCheck[];
+  tradePlan: TradePlan | null;
 }
 
 export interface GoldSuperAnalysis {
@@ -104,6 +151,8 @@ export interface GoldSuperAnalysis {
   waitReason?: string;
   signalStats: { wins: number; losses: number; open: number };
   headline: string;
+  confidence: number;
+  confluenceChecks: ConfluenceCheck[];
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -140,11 +189,23 @@ function median(values: number[]): number {
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
+function linearSlope(values: number[]): number {
+  const n = values.length;
+  if (n < 3) return 0;
+  let sx = 0, sy = 0, sxx = 0, sxy = 0;
+  for (let i = 0; i < n; i++) {
+    sx += i;
+    sy += values[i];
+    sxx += i * i;
+    sxy += i * values[i];
+  }
+  const denom = n * sxx - sx * sx;
+  if (denom === 0) return 0;
+  return (n * sxy - sx * sy) / denom;
+}
+
 /**
  * Gold wave read. A "wave" is the current impulse leg between confirmed swings.
- * - COMING: the wave is early, or a pullback against the higher timeframe is turning back.
- * - RUNNING: the wave is moving with momentum and is not stretched yet.
- * - FADING: the wave is extended, momentum is shrinking, or RSI is exhausted.
  */
 export function computeGoldWave(
   candles: GoldCandle[],
@@ -172,15 +233,18 @@ export function computeGoldWave(
   const e50 = lastOf(ema50)?.value ?? lastPrice;
   const e200 = lastOf(ema200)?.value ?? lastPrice;
   const rsiSeries = computeRsiSeries(bars, 14);
-  const rsi = lastOf(rsiSeries)?.value ?? 50;
-  const rsiPrev = rsiSeries.length > 2 ? rsiSeries[rsiSeries.length - 2].value : rsi;
+  // Smoothed RSI over the last few bars so one candle does not flip the wave.
+  const rsiWindow = rsiSeries.slice(-5);
+  const rsi = rsiWindow.length ? rsiWindow.reduce((a, b) => a + b.value, 0) / rsiWindow.length : 50;
+  const rsiPrev = rsiSeries.length > 6 ? rsiSeries[rsiSeries.length - 6].value : rsi;
   const macd = computeMacdSeries(bars, 12, 26, 9);
   const histArr = macd.histogram;
   const hist = lastOf(histArr)?.value ?? 0;
-  const histPrev = histArr.length > 1 ? histArr[histArr.length - 2].value : hist;
-  const histPrev2 = histArr.length > 3 ? histArr[histArr.length - 3].value : histPrev;
+  // Smoothed MACD histogram over the last 3 bars for stability.
+  const histSmooth = histArr.length >= 3 ? (histArr[histArr.length - 1].value + histArr[histArr.length - 2].value + histArr[histArr.length - 3].value) / 3 : hist;
+  const histPrev = histArr.length > 4 ? histArr[histArr.length - 4].value : hist;
+  const histPrev2 = histArr.length > 6 ? histArr[histArr.length - 6].value : histPrev;
 
-  // Average length of the recent completed legs.
   const legSizes: number[] = [];
   for (let i = Math.max(1, swings.length - 7); i < swings.length; i++) {
     legSizes.push(Math.abs(swings[i].price - swings[i - 1].price));
@@ -188,11 +252,6 @@ export function computeGoldWave(
   const avgLeg = legSizes.length ? legSizes.reduce((a, b) => a + b, 0) / legSizes.length : atr * 3;
   const avgSwing = Math.max(avgLeg, atr * 1.5);
 
-  let kind: WaveKind = lastSwing.kind === "low" ? "BULLISH" : "BEARISH";
-  let dir: 1 | -1 = kind === "BULLISH" ? 1 : -1;
-  let startSwing = lastSwing;
-
-  const momentum = Math.round(clamp((rsi - 50) * 1.2 + clamp((hist / atr) * 35, -35, 35), -100, 100));
   const htfDir: 0 | 1 | -1 =
     htfDirection === "UP"
       ? 1
@@ -203,30 +262,70 @@ export function computeGoldWave(
           : combinedDirection === "DOWN"
             ? -1
             : 0;
-  const againstHtf = htfDir !== 0 && dir !== htfDir;
+  // Predictive direction: lead with the higher-timeframe trend so the wave shows
+  // where price is likely to go next, not just where the last bar went.
+  let kind: WaveKind;
+  if (htfDir === 1) kind = "BULLISH";
+  else if (htfDir === -1) kind = "BEARISH";
+  else kind = lastSwing.kind === "low" ? "BULLISH" : "BEARISH";
+  let dir: 1 | -1 = kind === "BULLISH" ? 1 : -1;
+  let startSwing = lastSwing;
 
+  const momentum = Math.round(clamp((rsi - 50) * 1.2 + clamp((histSmooth / atr) * 35, -35, 35), -100, 100));
   const lastBar = bars[n - 1];
   const lastRange = Math.max(0.01, lastBar.high - lastBar.low);
-  const closeLoc = (lastBar.close - lastBar.low) / lastRange;
+  // Smoothed close location over last 3 bars for stability.
+  const recent3 = bars.slice(-3);
+  const closeLoc = recent3.length
+    ? recent3.reduce((s, b) => s + (b.close - b.low) / Math.max(0.01, b.high - b.low), 0) / recent3.length
+    : (lastBar.close - lastBar.low) / lastRange;
 
-  // Pullback inside the higher-timeframe trend that is turning back near value:
-  // show the higher-timeframe wave as "coming".
+  // Predictive pullback detection: even when the current bars are red inside a
+  // bullish higher-timeframe trend, show a bullish wave COMING once price is
+  // back at value and pressure is turning. This is the "future" read.
   let comingFromPullback = false;
-  if (againstHtf) {
-    const turning =
-      htfDir === 1
-        ? (closeLoc > 0.55 && (rsi <= 48 || rsi > rsiPrev)) || (rsi <= 36 && rsi > rsiPrev)
-        : (closeLoc < 0.45 && (rsi >= 52 || rsi < rsiPrev)) || (rsi >= 64 && rsi < rsiPrev);
+  if (htfDir !== 0) {
     const nearValue =
-      Math.abs(lastPrice - e20) <= atr * 1.6 ||
-      Math.abs(lastPrice - e50) <= atr * 2.2 ||
-      Math.abs(lastPrice - e200) <= atr * 2.2;
-    if (turning && nearValue) {
+      Math.abs(lastPrice - e20) <= atr * 1.8 ||
+      Math.abs(lastPrice - e50) <= atr * 2.4 ||
+      Math.abs(lastPrice - e200) <= atr * 2.4;
+    const rsiTurning =
+      htfDir === 1
+        ? rsi <= 55 && rsi >= rsiPrev - 2 // RSI not overbought and not falling fast
+        : rsi >= 45 && rsi <= rsiPrev + 2;
+    // Pressure building in trend direction: last 5 bars net move small but RSI leaning.
+    const last5 = bars.slice(-5);
+    const netMove = last5.length > 1 ? last5[last5.length - 1].close - last5[0].close : 0;
+    const pullbackInProgress = htfDir === 1 ? netMove <= atr * 0.6 : netMove >= -atr * 0.6;
+    if (nearValue && rsiTurning && pullbackInProgress) {
       kind = htfDir === 1 ? "BULLISH" : "BEARISH";
       dir = htfDir;
       comingFromPullback = true;
     }
   }
+
+  // Advanced: RSI divergence vs price over the last 20 bars
+  const recent20 = bars.slice(-20);
+  const priceHigh20 = Math.max(...recent20.map((b) => b.high));
+  const priceLow20 = Math.min(...recent20.map((b) => b.low));
+  const rsiVals20 = rsiSeries.slice(-20).map((p) => p.value);
+  const rsiHigh20 = rsiVals20.length ? Math.max(...rsiVals20) : rsi;
+  const rsiLow20 = rsiVals20.length ? Math.min(...rsiVals20) : rsi;
+  const firstHalf = recent20.slice(0, 10);
+  const secondHalf = recent20.slice(10);
+  const priceTrendUp = (secondHalf.reduce((s, b) => s + b.close, 0) / secondHalf.length) > (firstHalf.reduce((s, b) => s + b.close, 0) / firstHalf.length);
+  const rsiTrendUp = (rsiVals20.slice(10).reduce((s, v) => s + v, 0) / Math.max(1, rsiVals20.slice(10).length)) > (rsiVals20.slice(0, 10).reduce((s, v) => s + v, 0) / Math.max(1, rsiVals20.slice(0, 10).length));
+  const divergence = (priceTrendUp && !rsiTrendUp && rsi > 60) || (!priceTrendUp && rsiTrendUp && rsi < 40);
+  const divergenceNote = divergence
+    ? dir === 1
+      ? "Price pushed higher but RSI did not follow — bullish momentum is fading"
+      : "Price pushed lower but RSI did not follow — bearish momentum is fading"
+    : "No RSI divergence detected";
+
+  // Velocity: price change per bar over last 10 bars
+  const velocityBars = Math.min(10, n - 1);
+  const velocity = velocityBars > 0 ? (lastPrice - bars[n - 1 - velocityBars].close) / velocityBars : 0;
+  const velocityR = round2(velocity);
 
   const reasons: string[] = [];
   const legLength = Math.abs(lastPrice - startSwing.price);
@@ -243,16 +342,17 @@ export function computeGoldWave(
     );
   } else {
     const fadeFlags: string[] = [];
-    if (withWave <= -8) fadeFlags.push("Momentum has turned against the wave");
-    if (extension >= 1.55) fadeFlags.push(`The leg is ${extension.toFixed(1)}x the average swing — late entry risk`);
+    if (withWave <= -15) fadeFlags.push("Momentum has turned against the wave");
+    if (extension >= 1.8) fadeFlags.push(`The leg is ${extension.toFixed(1)}x the average swing — late entry risk`);
     if (dir === 1 && rsi >= 73) fadeFlags.push(`RSI ${rsi.toFixed(0)} is overbought`);
     if (dir === -1 && rsi <= 27) fadeFlags.push(`RSI ${rsi.toFixed(0)} is oversold`);
-    if (dir === 1 ? hist < histPrev && histPrev < histPrev2 : hist > histPrev && histPrev > histPrev2) {
+    if (dir === 1 ? histSmooth < histPrev && histPrev < histPrev2 : histSmooth > histPrev && histPrev > histPrev2) {
       fadeFlags.push("MACD momentum is shrinking");
     }
-    if (fadeFlags.length >= 2 || (fadeFlags.length === 1 && (extension >= 1.55 || Math.abs(withWave) < 15))) {
+    if (divergence) fadeFlags.push(divergenceNote);
+    if (fadeFlags.length >= 2 || (fadeFlags.length === 1 && (extension >= 1.8 || Math.abs(withWave) < 12))) {
       phase = "FADING";
-    } else if (extension < 0.45) {
+    } else if (extension < 0.5 || comingFromPullback) {
       phase = "COMING";
     } else {
       phase = "RUNNING";
@@ -267,7 +367,6 @@ export function computeGoldWave(
     }
   }
 
-  // Volume: last 5 bars against the 20 bars before them.
   let volRatio = 1;
   let volSum5 = 0;
   let volSumPrev = 0;
@@ -280,7 +379,6 @@ export function computeGoldWave(
   }
   volRatio = Number(volRatio.toFixed(2));
 
-  // Strength score 0-100 -> dots.
   let strengthScore = 0;
   if (htfDir !== 0 && htfDir === dir) strengthScore += 20;
   else if (combinedDirection === (dir === 1 ? "UP" : "DOWN")) strengthScore += 12;
@@ -293,6 +391,7 @@ export function computeGoldWave(
   strengthScore += stacked ? 15 : nearStack ? 9 : 3;
   const room = dir === 1 ? clamp((72 - rsi) / 22, 0, 1) : clamp((rsi - 28) / 22, 0, 1);
   strengthScore += 15 * room;
+  if (divergence) strengthScore -= 12;
   if (phase === "FADING") strengthScore *= 0.8;
   const strengthScoreRounded = Math.round(clamp(strengthScore, 0, 100));
   const strength: 1 | 2 | 3 = strengthScoreRounded >= 68 ? 3 : strengthScoreRounded >= 42 ? 2 : 1;
@@ -319,6 +418,25 @@ export function computeGoldWave(
   }
   reasons.push(`${kindWord === "Bullish" ? "Buyers" : "Sellers"} edge ${strengthScoreRounded}/100 (${strengthLabel.toLowerCase()})`);
 
+  const waveHealth: WaveHealth =
+    phase === "FADING" || divergence || strengthScoreRounded < 40
+      ? "EXHAUSTED"
+      : strengthScoreRounded < 60 || Math.abs(velocity) < atr * 0.05
+        ? "WEAKENING"
+        : "HEALTHY";
+
+  const continuationPct = Math.round(
+    clamp(
+      strengthScoreRounded * (phase === "RUNNING" ? 1.0 : phase === "COMING" ? 0.75 : 0.35) * (divergence ? 0.7 : 1.0),
+      0,
+      100
+    )
+  );
+
+  // bars since wave start
+  const startIdx = bars.findIndex((b) => b.time >= startSwing.time);
+  const barsInWave = startIdx >= 0 ? n - 1 - startIdx : 0;
+
   return {
     kind,
     phase,
@@ -329,17 +447,22 @@ export function computeGoldWave(
     progress,
     momentum,
     volumeRatio: volRatio,
-    reasons: reasons.slice(0, 4),
+    reasons: reasons.slice(0, 5),
     target,
     invalidation,
     startPrice: comingFromPullback ? round2(lastPrice) : round2(startSwing.price),
     startTime: comingFromPullback ? lastBar.time : startSwing.time,
+    velocity: velocityR,
+    barsInWave,
+    waveHealth,
+    continuationPct,
+    divergence,
+    divergenceNote,
   };
 }
 
 /**
- * Candle-based order flow proxy (no order book is available):
- * buying vs selling volume, cumulative delta, absorption, and liquidity sweeps.
+ * Candle-based order flow proxy with advanced features.
  */
 export function computeGoldOrderFlow(candles: GoldCandle[]): OrderFlowRead | null {
   const valid = validCandles(candles);
@@ -384,6 +507,28 @@ export function computeGoldOrderFlow(candles: GoldCandle[]): OrderFlowRead | nul
   const deltaPct50 = (delta10 / total50) * 100;
   const cvdTrend: OrderFlowRead["cvdTrend"] = deltaPct50 > 2 ? "RISING" : deltaPct50 < -2 ? "FALLING" : "FLAT";
 
+  // Advanced: CVD slope (linear regression over last 20 bars of cvdLine)
+  const cvdLast20 = cvdLine.slice(-20);
+  const cvdSlope = linearSlope(cvdLast20);
+
+  // Advanced: delta divergence — price new high/low but CVD not confirming
+  const priceRecentHigh = Math.max(...bars.slice(-10).map((b) => b.high));
+  const pricePriorHigh = Math.max(...bars.slice(-20, -10).map((b) => b.high));
+  const cvdRecentHigh = cvdLine.length >= 10 ? Math.max(...cvdLine.slice(-10)) : cvdLine[cvdLine.length - 1];
+  const cvdPriorHigh = cvdLine.length >= 20 ? Math.max(...cvdLine.slice(-20, -10)) : cvdRecentHigh;
+  const priceRecentLow = Math.min(...bars.slice(-10).map((b) => b.low));
+  const pricePriorLow = Math.min(...bars.slice(-20, -10).map((b) => b.low));
+  const cvdRecentLow = cvdLine.length >= 10 ? Math.min(...cvdLine.slice(-10)) : cvdLine[cvdLine.length - 1];
+  const cvdPriorLow = cvdLine.length >= 20 ? Math.min(...cvdLine.slice(-20, -10)) : cvdRecentLow;
+  const bearishDiv = priceRecentHigh > pricePriorHigh && cvdRecentHigh < cvdPriorHigh;
+  const bullishDiv = priceRecentLow < pricePriorLow && cvdRecentLow > cvdPriorLow;
+  const deltaDivergence = bearishDiv || bullishDiv;
+  const deltaDivergenceNote = bearishDiv
+    ? "Price made a higher high but CVD did not — buyers are losing strength"
+    : bullishDiv
+      ? "Price made a lower low but CVD did not — sellers are losing strength"
+      : "No CVD divergence";
+
   let volumeRatio = 1;
   if (hasVolume) {
     const cnt5 = Math.min(5, n);
@@ -398,6 +543,7 @@ export function computeGoldOrderFlow(candles: GoldCandle[]): OrderFlowRead | nul
   const ranges = bars.map((b) => b.high - b.low);
   const avgRange20 = sum(ranges, Math.max(0, n - 20), n) / Math.min(20, n);
   let absorption: OrderFlowRead["absorption"] = "NONE";
+  let absorptionStrength = 0;
   if (hasVolume) {
     const cnt20 = Math.min(20, n);
     const avgVol20 = sum(weights, Math.max(0, n - 20), n) / cnt20;
@@ -406,13 +552,16 @@ export function computeGoldOrderFlow(candles: GoldCandle[]): OrderFlowRead | nul
       const rng = b.high - b.low;
       if (avgVol20 > 0 && weights[i] >= avgVol20 * 1.8 && rng <= avgRange20 * 0.7) {
         const pos = rng > 0 ? (b.close - b.low) / rng : 0.5;
-        absorption = pos >= 0.6 ? "BUYERS" : pos <= 0.4 ? "SELLERS" : "NONE";
-        if (absorption !== "NONE") break;
+        const newAbs = pos >= 0.6 ? "BUYERS" : pos <= 0.4 ? "SELLERS" : "NONE";
+        if (newAbs !== "NONE") {
+          absorption = newAbs;
+          absorptionStrength = Math.round(clamp((weights[i] / avgVol20 - 1) * 50 + (1 - rng / avgRange20) * 50, 0, 100));
+          break;
+        }
       }
     }
   }
 
-  // Liquidity sweep: wick beyond a 20-bar extreme, then close back inside.
   let sweep: OrderFlowRead["sweep"] = null;
   for (let i = n - 1; i >= Math.max(20, n - 12); i--) {
     let priorHigh = -Infinity;
@@ -441,6 +590,28 @@ export function computeGoldOrderFlow(candles: GoldCandle[]): OrderFlowRead | nul
   }
   const imbalance = Math.round(clamp((imbNum / Math.max(0.0001, imbDen)) * 100, -100, 100));
 
+  // Advanced: stacked imbalance — consecutive bars with deltaPct >= 0.3 same direction
+  let stackedImbalance = 0;
+  let curStack = 0;
+  let curDir = 0;
+  for (let i = Math.max(0, n - 12); i < n; i++) {
+    const b = bars[i];
+    const rng = b.high - b.low;
+    const dp = rng > 0 ? (b.close - b.low) / rng - (b.high - b.close) / rng : 0;
+    const dir = dp >= 0.3 ? 1 : dp <= -0.3 ? -1 : 0;
+    if (dir !== 0 && dir === curDir) {
+      curStack++;
+      stackedImbalance = Math.max(stackedImbalance, curStack);
+    } else if (dir !== 0) {
+      curDir = dir;
+      curStack = 1;
+      stackedImbalance = Math.max(stackedImbalance, 1);
+    } else {
+      curDir = 0;
+      curStack = 0;
+    }
+  }
+
   const reasons: string[] = [];
   reasons.push(`${buyPressure}% of recent volume traded on buying candles`);
   reasons.push(`Cumulative buy/sell pressure is ${cvdTrend.toLowerCase()}`);
@@ -454,6 +625,10 @@ export function computeGoldOrderFlow(candles: GoldCandle[]): OrderFlowRead | nul
         : `Sell-side liquidity was swept at $${sweep.price.toFixed(2)} and price closed back above`
     );
   }
+  if (deltaDivergence) reasons.push(deltaDivergenceNote);
+  if (stackedImbalance >= 3) {
+    reasons.push(`${stackedImbalance} consecutive bars of stacked imbalance — strong ${imbalance > 0 ? "buying" : "selling"} pressure`);
+  }
 
   let score = (buyPressure - 50) * 1.3 + clamp(deltaPct50 * 1.5, -12, 12) + imbalance * 0.25;
   if (sweep) score += sweep.side === "LOW" ? 12 : -12;
@@ -461,9 +636,19 @@ export function computeGoldOrderFlow(candles: GoldCandle[]): OrderFlowRead | nul
   else if (absorption === "SELLERS") score -= 8;
   if (cvdTrend === "RISING") score += 6;
   else if (cvdTrend === "FALLING") score -= 6;
+  if (deltaDivergence) score += bullishDiv ? 8 : bearishDiv ? -8 : 0;
+  if (stackedImbalance >= 3) score += imbalance > 0 ? 6 : -6;
   score = Math.round(clamp(score, -100, 100));
   const bias: OrderFlowRead["bias"] = score >= 15 ? "BULLISH" : score <= -15 ? "BEARISH" : "NEUTRAL";
   const label = bias === "BULLISH" ? "Buyers in control" : bias === "BEARISH" ? "Sellers in control" : "Balanced flow";
+
+  // Regime
+  const regime: OrderFlowRead["regime"] =
+    score >= 25 && cvdTrend === "RISING" && buyPressure >= 60
+      ? "ACCUMULATION"
+      : score <= -25 && cvdTrend === "FALLING" && buyPressure <= 40
+        ? "DISTRIBUTION"
+        : "NEUTRAL";
 
   return {
     buyPressure,
@@ -477,7 +662,14 @@ export function computeGoldOrderFlow(candles: GoldCandle[]): OrderFlowRead | nul
     bias,
     score,
     label,
-    reasons: reasons.slice(0, 4),
+    reasons: reasons.slice(0, 5),
+    stackedImbalance,
+    cvdSlope: Math.round(cvdSlope * 100) / 100,
+    deltaDivergence,
+    deltaDivergenceNote,
+    absorptionStrength,
+    regime,
+    flowScore: score,
   };
 }
 
@@ -496,8 +688,11 @@ export function computeGoldSession(candles: GoldCandle[]): GoldSessionRead | nul
 
   const d = new Date(lastBar.time * 1000);
   const hour = d.getUTCHours();
+  const minute = d.getUTCMinutes();
   const day = d.getUTCDay();
   const weekend = day === 6 || (day === 0 && hour < 22) || (day === 5 && hour >= 21);
+
+  const dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
   let session: GoldSessionRead["session"] = "OFF_HOURS";
   if (!weekend) {
@@ -517,18 +712,41 @@ export function computeGoldSession(candles: GoldCandle[]): GoldSessionRead | nul
           : session === "NEW_YORK"
             ? "New York session"
             : "Off hours";
-  const killzone = weekend
-    ? false
-    : (session === "LONDON" && hour >= 7 && hour < 10) || (hour === 12 && d.getUTCMinutes() >= 30) || hour === 13 || hour === 14 || (hour === 15 && d.getUTCMinutes() < 30);
 
-  // Asian range of the current UTC day (00:00-07:00 UTC).
-  const dayKey = d.toISOString().slice(0, 10);
+  // Advanced killzone windows
+  let killzone = false;
+  let killzoneName = "None";
+  if (!weekend) {
+    if (hour >= 7 && hour < 10) { killzone = true; killzoneName = "London open (07:00-10:00 UTC)"; }
+    else if (hour === 12 && minute >= 30) { killzone = true; killzoneName = "NY pre-open (12:30-13:00 UTC)"; }
+    else if (hour >= 13 && hour < 15) { killzone = true; killzoneName = "NY open (13:00-15:00 UTC)"; }
+    else if (hour === 14) { killzone = true; killzoneName = "Silver Bullet (14:00-15:00 UTC)"; }
+  }
+
+  // Day bias: Mon/Tue often trend, Wed/Thu mixed, Fri range/reversal
+  const dayBias: GoldSessionRead["dayBias"] =
+    day === 1 || day === 2 ? "TREND" : day === 5 ? "RANGE" : "MIXED";
+
+  const bestWindow =
+    session === "OVERLAP"
+      ? "London/NY overlap (13:00-16:00 UTC) — highest liquidity, best for breakouts"
+      : session === "LONDON"
+        ? "London open (07:00-10:00 UTC) — gold often sets the day high/low"
+        : session === "NEW_YORK"
+          ? "NY open (13:00-15:00 UTC) — US data drives gold"
+          : session === "ASIA"
+            ? "Asia (00:00-07:00 UTC) — tight ranges, wait for London"
+            : "Off hours — thin liquidity, avoid";
+
+  const eventRisk: GoldSessionRead["eventRisk"] =
+    (session === "OVERLAP" || session === "NEW_YORK") ? "HIGH" : session === "LONDON" ? "MEDIUM" : "LOW";
+
   let asianHigh = -Infinity;
   let asianLow = Infinity;
   let asianBars = 0;
   for (const b of bars) {
     const bd = new Date(b.time * 1000);
-    if (bd.toISOString().slice(0, 10) !== dayKey) continue;
+    if (bd.toISOString().slice(0, 10) !== d.toISOString().slice(0, 10)) continue;
     const h = bd.getUTCHours();
     if (h >= 0 && h < 7) {
       asianHigh = Math.max(asianHigh, b.high);
@@ -550,7 +768,6 @@ export function computeGoldSession(candles: GoldCandle[]): GoldSessionRead | nul
     };
   }
 
-  // Gold round numbers: major $50 and minor $10 levels.
   const step = lastPrice >= 500 ? 50 : 5;
   const minorStep = lastPrice >= 500 ? 10 : 1;
   const below = Math.floor(lastPrice / step) * step;
@@ -590,6 +807,11 @@ export function computeGoldSession(candles: GoldCandle[]): GoldSessionRead | nul
     },
     volatility: { atr: round2(atr), atrPct: Number(atrNowPct.toFixed(2)), state },
     note,
+    killzoneName,
+    dayOfWeek: dayNames[day],
+    dayBias,
+    bestWindow,
+    eventRisk,
   };
 }
 
@@ -599,6 +821,7 @@ export function computeGoldMacroRead(input: GoldMacroInput | null | undefined): 
   const dxy = num(input?.dxyChangePct);
   const y10Chg = num(input?.us10yChangePct);
   const yLevel = num(input?.us10yYield);
+  const dxyPrice = num(input?.dxyPrice);
 
   const notes: string[] = [];
   let score = 0;
@@ -621,6 +844,17 @@ export function computeGoldMacroRead(input: GoldMacroInput | null | undefined): 
   if (!available) notes.push("Macro feed is not available yet. Let price action lead.");
   else if (notes.length === 0) notes.push("Dollar and yields are quiet — let price action lead.");
 
+  const dxyRegime: GoldMacroRead["dxyRegime"] =
+    dxy !== null && dxy <= -0.15 ? "WEAK" : dxy !== null && dxy >= 0.15 ? "STRONG" : "NEUTRAL";
+  const yieldRegime: GoldMacroRead["yieldRegime"] =
+    yLevel !== null && yLevel >= 4.3 ? "HIGH" : yLevel !== null && yLevel <= 3.9 ? "LOW" : "NEUTRAL";
+  const regime: GoldMacroRead["regime"] =
+    score >= 12 ? "RISK_ON" : score <= -12 ? "RISK_OFF" : "MIXED";
+
+  if (dxyPrice !== null) {
+    notes.push(`DXY level ${dxyPrice.toFixed(2)}`);
+  }
+
   return {
     available,
     score,
@@ -630,12 +864,14 @@ export function computeGoldMacroRead(input: GoldMacroInput | null | undefined): 
     dxyChangePct: dxy,
     us10yChangePct: y10Chg,
     us10yYield: yLevel,
+    regime,
+    dxyRegime,
+    yieldRegime,
   };
 }
 
 /**
- * Full gold desk read: multi-timeframe scenario, wave, order flow, session, macro,
- * a confluence grade, and one carefully gated BUY/SELL plan. Analysis only.
+ * Full gold desk read.
  */
 export function runGoldSuperAnalysis(
   candles: GoldCandle[],
@@ -661,6 +897,8 @@ export function runGoldSuperAnalysis(
       waitReason: "Not enough candles yet.",
       signalStats: emptyStats,
       headline: "Waiting for more candles.",
+      confidence: 0,
+      confluenceChecks: [],
     };
   }
 
@@ -676,8 +914,12 @@ export function runGoldSuperAnalysis(
     : 0;
   const flowContribution = orderFlow ? orderFlow.score * 0.18 : 0;
   const macroContribution = macroRead.available ? macroRead.score * 0.08 : 0;
+  const sessionContribution = session
+    ? (session.volatility.state === "HIGH" ? -4 : session.volatility.state === "LOW" ? 2 : 0) +
+      (session.killzone ? 6 : 0)
+    : 0;
   const superScore = Math.round(
-    clamp(multi.combinedScore * 0.46 + waveContribution + flowContribution + macroContribution, -100, 100)
+    clamp(multi.combinedScore * 0.42 + waveContribution + flowContribution + macroContribution + sessionContribution, -100, 100)
   );
 
   let grade: SuperGrade = "C";
@@ -697,16 +939,32 @@ export function runGoldSuperAnalysis(
           ? "B medium setup"
           : "C weak setup";
 
-  // Gate the base plan: only high-grade setups pass, and wave / flow must not fight it.
+  // Confluence checks
+  const sDir: 1 | -1 = (multi.signal?.side === "BUY" ? 1 : multi.signal?.side === "SELL" ? -1 : (superScore >= 0 ? 1 : -1));
+  const checks: ConfluenceCheck[] = [];
+  checks.push({ label: "Multi-timeframe alignment", passed: multi.alignment === "ALIGNED", weight: 20, note: multi.alignment === "ALIGNED" ? "All timeframes agree" : "Timeframes are mixed" });
+  checks.push({ label: "Higher-timeframe trend", passed: (multi.higherDirection === "UP" && sDir === 1) || (multi.higherDirection === "DOWN" && sDir === -1) || multi.higherDirection === "SIDEWAYS", weight: 15, note: multi.higherDirection });
+  checks.push({ label: "Wave supports direction", passed: wave ? (wave.kind === "BULLISH" ? 1 : -1) === sDir : false, weight: 15, note: wave ? wave.phaseLabel : "No wave" });
+  checks.push({ label: "Wave not fading against", passed: !(wave && (wave.kind === "BULLISH" ? 1 : -1) !== sDir && wave.phase === "RUNNING" && wave.strength >= 2), weight: 10, note: wave ? wave.waveHealth : "" });
+  checks.push({ label: "Order flow supports", passed: orderFlow ? orderFlow.score * sDir >= 10 : true, weight: 15, note: orderFlow ? orderFlow.label : "No flow" });
+  checks.push({ label: "No opposing flow", passed: !(orderFlow && orderFlow.score * sDir <= -40), weight: 10, note: orderFlow ? `score ${orderFlow.score}` : "" });
+  checks.push({ label: "Macro not opposing", passed: !macroRead.available || macroRead.score * sDir >= -10, weight: 8, note: macroRead.label });
+  checks.push({ label: "Session liquidity ok", passed: session ? session.session !== "OFF_HOURS" && session.volatility.state !== "HIGH" : true, weight: 7, note: session ? `${session.sessionLabel}, vol ${session.volatility.state}` : "" });
+  checks.push({ label: "Killzone bonus", passed: session ? session.killzone : false, weight: 5, note: session ? (session.killzone ? session.killzoneName : "Outside killzone") : "" });
+  checks.push({ label: "Volatility healthy", passed: session ? session.volatility.state !== "HIGH" : true, weight: 5, note: session ? session.volatility.state : "" });
+  const passedWeight = checks.filter((c) => c.passed).reduce((s, c) => s + c.weight, 0);
+  const totalWeight = checks.reduce((s, c) => s + c.weight, 0);
+  const confidence = Math.round(clamp((passedWeight / Math.max(1, totalWeight)) * 100, 0, 100));
+
   let signal: SuperSignalPlan | null = null;
   let waitReason: string | undefined = multi.waitReason;
   const base = multi.signal;
   if (base) {
-    const sDir: 1 | -1 = base.side === "BUY" ? 1 : -1;
+    const baseDir: 1 | -1 = base.side === "BUY" ? 1 : -1;
     const waveDir: 0 | 1 | -1 = wave ? (wave.kind === "BULLISH" ? 1 : -1) : 0;
-    const waveAgainst = wave && waveDir !== sDir && wave.phase === "RUNNING" && wave.strength >= 2;
-    const waveFadingWith = wave && waveDir === sDir && wave.phase === "FADING";
-    const flowAgainst = orderFlow && orderFlow.score * sDir <= -40;
+    const waveAgainst = wave && waveDir !== baseDir && wave.phase === "RUNNING" && wave.strength >= 2;
+    const waveFadingWith = wave && waveDir === baseDir && wave.phase === "FADING";
+    const flowAgainst = orderFlow && orderFlow.score * baseDir <= -40;
 
     if (waveAgainst) {
       waitReason = `The active ${wave!.kind.toLowerCase()} wave is still running against this setup. Wait for it to fade.`;
@@ -714,10 +972,35 @@ export function runGoldSuperAnalysis(
       waitReason = "Order flow leans against this setup. Wait for buyers/sellers to step in.";
     } else if (grade !== "A+" && grade !== "A") {
       waitReason = `Confluence is only grade ${grade} (super score ${superScore > 0 ? "+" : ""}${superScore}). Wait for a stronger setup.`;
-    } else if (waveFadingWith && !(grade === "A+" && (!orderFlow || orderFlow.score * sDir > 10))) {
+    } else if (waveFadingWith && !(grade === "A+" && (!orderFlow || orderFlow.score * baseDir > 10))) {
       waitReason = "The wave is fading after a long run. Wait for a pullback before you enter.";
     } else {
-      signal = { ...base, grade, gradeLabel, superScore };
+      const atr = session?.volatility.atr || 1;
+      const entry = base.entry;
+      const slDist = base.stopLoss ? Math.abs(entry - base.stopLoss) : atr * 1.2;
+      const tp1 = entry + baseDir * slDist * (base.rr || 2);
+      const tp2 = entry + baseDir * slDist * ((base.rr || 2) * 1.5);
+      const sl = entry - baseDir * slDist;
+      const rr = slDist > 0 ? (Math.abs(tp1 - entry) / slDist) : 0;
+      const tradePlan: TradePlan = {
+        side: base.side,
+        entry: round2(entry),
+        stopLoss: round2(sl),
+        tp1: round2(tp1),
+        tp2: round2(tp2),
+        rr: round2(rr),
+        invalidation: round2(wave?.invalidation ?? sl),
+        note: `Enter on confirmation. Risk ${round2(slDist)} pts, target ${round2(Math.abs(tp1 - entry))} pts (${round2(rr)}R).`,
+      };
+      signal = {
+        ...base,
+        grade,
+        gradeLabel,
+        superScore,
+        confidence,
+        confluenceChecks: checks,
+        tradePlan,
+      };
     }
   }
 
@@ -725,6 +1008,7 @@ export function runGoldSuperAnalysis(
     `Super score ${superScore > 0 ? "+" : ""}${superScore} (${grade})`,
     wave ? wave.phaseLabel : "",
     orderFlow ? orderFlow.label.toLowerCase() : "",
+    session ? session.sessionLabel : "",
   ].filter(Boolean);
 
   return {
@@ -741,5 +1025,7 @@ export function runGoldSuperAnalysis(
     waitReason,
     signalStats: multi.signalStats,
     headline: headlineParts.join(" · "),
+    confidence,
+    confluenceChecks: checks,
   };
 }

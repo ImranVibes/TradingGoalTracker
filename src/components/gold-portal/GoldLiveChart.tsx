@@ -1682,7 +1682,7 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
           </div>
           {!analysisCollapsed && (
             <div className="mt-1.5 space-y-1.5">
-              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-1.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-1.5">
                 {/* Wave card */}
                 <div className="rounded-md border border-slate-800 bg-slate-950/50 px-2 py-1.5 space-y-1">
                   <div className="flex items-center justify-between gap-1">
@@ -1750,6 +1750,20 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
                         )}
                       </div>
                       <div className="text-[9.5px] text-slate-400">{superAnalysis.wave.reasons[0]}</div>
+                      <div className="grid grid-cols-2 gap-x-2 font-mono text-[9px] text-slate-400">
+                        <span>
+                          Health{" "}
+                          <span className={superAnalysis.wave.waveHealth === "HEALTHY" ? "text-emerald-300" : superAnalysis.wave.waveHealth === "WEAKENING" ? "text-amber-300" : "text-rose-300"}>
+                            {superAnalysis.wave.waveHealth.toLowerCase()}
+                          </span>
+                        </span>
+                        <span>
+                          Continue <span className="text-slate-200">{superAnalysis.wave.continuationPct}%</span>
+                        </span>
+                        {superAnalysis.wave.divergence && (
+                          <span className="col-span-2 text-amber-300">{superAnalysis.wave.divergenceNote}</span>
+                        )}
+                      </div>
                     </>
                   ) : (
                     <div className="text-[9.5px] text-slate-500">Not enough swings yet.</div>
@@ -1812,6 +1826,20 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
                         </span>
                       </div>
                       <div className="text-[9.5px] text-slate-400">{superAnalysis.orderFlow.reasons[0]}</div>
+                      <div className="grid grid-cols-2 gap-x-2 font-mono text-[9px] text-slate-400">
+                        <span>
+                          Regime{" "}
+                          <span className={superAnalysis.orderFlow.regime === "ACCUMULATION" ? "text-emerald-300" : superAnalysis.orderFlow.regime === "DISTRIBUTION" ? "text-rose-300" : "text-slate-300"}>
+                            {superAnalysis.orderFlow.regime.toLowerCase()}
+                          </span>
+                        </span>
+                        <span>
+                          Stack <span className="text-slate-200">{superAnalysis.orderFlow.stackedImbalance}</span>
+                        </span>
+                        {superAnalysis.orderFlow.deltaDivergence && (
+                          <span className="col-span-2 text-amber-300">{superAnalysis.orderFlow.deltaDivergenceNote}</span>
+                        )}
+                      </div>
                     </>
                   ) : (
                     <div className="text-[9.5px] text-slate-500">Not enough candles.</div>
@@ -1893,6 +1921,30 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
                   ) : (
                     <div className="text-[9.5px] text-slate-500">Not enough candles.</div>
                   )}
+                </div>
+
+                {/* Confluence card */}
+                <div className="rounded-md border border-slate-800 bg-slate-950/50 px-2 py-1.5 space-y-1">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[9px] font-mono uppercase tracking-wide text-slate-500">Confluence</span>
+                    <span className="font-mono text-[9px] text-slate-400">{superAnalysis.confluenceChecks.filter((c) => c.passed).length}/{superAnalysis.confluenceChecks.length}</span>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full bg-amber-400"
+                      style={{ width: `${superAnalysis.confidence}%` }}
+                    />
+                  </div>
+                  <div className="font-mono text-[9px] text-slate-400">Confidence {superAnalysis.confidence}% · {superAnalysis.grade}</div>
+                  {superAnalysis.signal?.tradePlan && (
+                    <div className="text-[9px] font-mono text-slate-400 space-y-0.5">
+                      <div>Entry ${superAnalysis.signal.tradePlan.entry.toFixed(2)} · SL ${superAnalysis.signal.tradePlan.stopLoss.toFixed(2)}</div>
+                      <div>TP1 ${superAnalysis.signal.tradePlan.tp1.toFixed(2)} · TP2 ${superAnalysis.signal.tradePlan.tp2.toFixed(2)} · {superAnalysis.signal.tradePlan.rr}R</div>
+                    </div>
+                  )}
+                  {superAnalysis.confluenceChecks.filter((c) => !c.passed).slice(0, 2).map((c, i) => (
+                    <div key={i} className="text-[9px] text-rose-300/80">✗ {c.label}</div>
+                  ))}
                 </div>
 
                 {/* Gold signal card */}
