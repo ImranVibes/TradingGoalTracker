@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
+import { flushSync } from "react-dom";
 import {
   createChart,
   ColorType,
@@ -49,13 +50,14 @@ import {
   FIB_RATIOS,
   createBarTimeMapper,
   roundPrice,
+  snapDrawingTime,
   translateDrawing,
   type BarTimeMapper,
   type ChartDrawing,
   type DrawingPoint,
   type DrawingToolType,
 } from "@/lib/goldChartDrawings";
-import { runGoldAutoAnalysis } from "@/lib/goldAutoAnalysis";
+import { runGoldSuperAnalysis } from "@/lib/goldProAnalysis";
 
 class ChartZonesRenderer implements ISeriesPrimitivePaneRenderer {
   private zones: ChartZone[];
@@ -155,6 +157,7 @@ interface DrawingDragState {
   origin: ChartDrawing;
   moved: boolean;
   latest?: ChartDrawing;
+  pointer?: { x: number; y: number };
 }
 
 interface GoldLiveChartProps {
@@ -184,6 +187,10 @@ interface GoldLiveChartProps {
     rewardUsd: number;
     rr: number;
   } | null;
+  /** Macro snapshot for the gold-specific read (DXY and US 10Y yields). */
+  macroDxyChangePct?: number | null;
+  macroUs10yChangePct?: number | null;
+  macroUs10yYield?: number | null;
 }
 
 function formatCountdown(sec: number): string {
@@ -208,6 +215,10 @@ const TV_TF: Record<string, string> = {
 
 const DRAWINGS_KEY = "gold_portal_drawings_v1";
 const AUTO_ANALYSIS_KEY = "gold_portal_auto_analysis_v1";
+const CHART_HEIGHT_KEY = "gold_portal_chart_height_v1";
+const DEFAULT_CHART_HEIGHT = 490;
+const MIN_CHART_HEIGHT = 240;
+const MAX_CHART_HEIGHT = 1500;
 
 export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
   candles,
@@ -228,6 +239,9 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
   liveSpread,
   contractSize = 100,
   orderPreview = null,
+  macroDxyChangePct = null,
+  macroUs10yChangePct = null,
+  macroUs10yYield = null,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const subContainerRef = useRef<HTMLDivElement | null>(null);
@@ -269,6 +283,8 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
   const [pointerPos, setPointerPos] = useState<{ x: number; y: number } | null>(null);
   const [autoAnalysisOn, setAutoAnalysisOn] = useState(true);
   const [analysisCollapsed, setAnalysisCollapsed] = useState(false);
+  const [chartHeight, setChartHeight] = useState(DEFAULT_CHART_HEIGHT);
+  const [resizingHeight, setResizingHeight] = useState(false);
   const [dragLevel, setDragLevel] = useState<{
     pos: CTraderPosition;
     field: "TP" | "SL";
@@ -285,8 +301,13 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
   const drawingsRef = useRef<ChartDrawing[]>([]);
   const selectedIdRef = useRef<string | null>(null);
   const drawingDragRef = useRef<DrawingDragState | null>(null);
+  const drawingGroupRefs = useRef<Record<string, SVGGElement | null>>({});
+  const chartHeightRef = useRef(DEFAULT_CHART_HEIGHT);
+  const previewPosRef = useRef<{ x: number; y: number } | null>(null);
+  const previewRafRef = useRef<number | null>(null);
 
   drawingsCountRef.current = drawings.length;
+  chartHeightRef.current = chartHeight;
   positionsRef.current = positions;
   dragLevelRef.current = dragLevel;
   drawingsRef.current = drawings;
@@ -318,7 +339,7 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
   const syncPositionHandles = useCallback(() => {
     const series = candleSeriesRef.current;
     if (!series) return;
-    const maxY = showSubPaneRef.current ? 390 : 480;
+    const maxY = (containerRef.current?.clientHeight ?? chartHeightRef.current) - 8;
     const drag = dragLevelRef.current;
     for (const pos of positionsRef.current) {
       const levels: Array<["TP" | "SL", number | undefined]> = [
@@ -392,6 +413,10 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
       }
       const aa = localStorage.getItem(AUTO_ANALYSIS_KEY);
       if (aa === "0") setAutoAnalysisOn(false);
+      const savedHeight = Number(localStorage.getItem(CHART_HEIGHT_KEY));
+      if (Number.isFinite(savedHeight) && savedHeight >= MIN_CHART_HEIGHT && savedHeight <= MAX_CHART_HEIGHT) {
+        setChartHeight(Math.round(savedHeight));
+      }
     } catch {}
   }, []);
 
@@ -442,7 +467,7 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
         mouseWheel: true,
         pinch: true,
       },
-      height: showSubPane ? 400 : 490,
+      height: chartHeightRef.current,
     });
 
     const candleSeries = chart.addCandlestickSeries({
@@ -508,16 +533,18 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
     prevFirstTimeRef.current = null;
     prevLenRef.current = 0;
 
-    const handleResize = () => {
+    // Keep the canvas in sync with the container size (window resize and the drag-to-resize handle).
+    const resizeObserver = new ResizeObserver(() => {
       if (containerRef.current && chartRef.current) {
-        chartRef.current.applyOptions({ width: containerRef.current.clientWidth });
-        setSvgTick((t) => t + 1);
+        const el = containerRef.current;
+        chartRef.current.applyOptions({ width: el.clientWidth, height: el.clientHeight });
+        syncOverlay();
       }
-    };
-    window.addEventListener("resize", handleResize);
+    });
+    resizeObserver.observe(containerRef.current);
 
     return () => {
-      window.removeEventListener("resize", handleResize);
+      resizeObserver.disconnect();
       chart.remove();
       chartRef.current = null;
       candleSeriesRef.current = null;
@@ -589,15 +616,31 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
     };
   }, [mode, showSubPane, cleanCandles, indicators.rsi, indicators.macd, indicators.atr]);
 
+  // Apply the user-chosen chart height (drag handle) without rebuilding the chart.
+  useEffect(() => {
+    if (mode !== "engine") return;
+    chartRef.current?.applyOptions({ height: chartHeight });
+    syncOverlay();
+  }, [chartHeight, mode, syncOverlay]);
+
   const barMapper = useMemo(
     () => createBarTimeMapper(cleanCandles, TIMEFRAME_SECONDS[timeframe] || 300),
     [cleanCandles, timeframe]
   );
 
-  const autoAnalysis = useMemo(
-    () => (mode === "engine" ? runGoldAutoAnalysis(cleanCandles, timeframe) : null),
-    [cleanCandles, timeframe, mode]
+  const superAnalysis = useMemo(
+    () =>
+      mode === "engine"
+        ? runGoldSuperAnalysis(cleanCandles, timeframe, {
+            dxyChangePct: macroDxyChangePct,
+            us10yChangePct: macroUs10yChangePct,
+            us10yYield: macroUs10yYield,
+          })
+        : null,
+    [cleanCandles, timeframe, mode, macroDxyChangePct, macroUs10yChangePct, macroUs10yYield]
   );
+  const multiAnalysis = superAnalysis?.multi ?? null;
+  const autoAnalysis = multiAnalysis?.current ?? null;
 
   // Populate candles, indicators, price levels, and markers
   useEffect(() => {
@@ -730,7 +773,19 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
     for (const m of [...sweeps, ...signalMarkers]) {
       mergedMarkersMap.set(`${m.time}_${m.position}`, m);
     }
-    const mergedMarkers = Array.from(mergedMarkersMap.values()).sort((a, b) => a.time - b.time);
+    const autoMarkers =
+      autoAnalysisOn && multiAnalysis?.ready
+        ? multiAnalysis.markers
+            .filter((m) => !mergedMarkersMap.has(`${m.time}_${m.side === "BUY" ? "belowBar" : "aboveBar"}`))
+            .map((m) => ({
+              time: m.time,
+              position: m.side === "BUY" ? ("belowBar" as const) : ("aboveBar" as const),
+              color: m.side === "BUY" ? "#34d399" : "#f87171",
+              shape: m.side === "BUY" ? ("arrowUp" as const) : ("arrowDown" as const),
+              text: m.side === "BUY" ? "BUY" : "SELL",
+            }))
+        : [];
+    const mergedMarkers = [...Array.from(mergedMarkersMap.values()), ...autoMarkers].sort((a, b) => a.time - b.time);
     candleSeriesRef.current.setMarkers(mergedMarkers);
 
     for (const lvl of levels) {
@@ -830,7 +885,7 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
     }
 
     setSvgTick((t) => t + 1);
-  }, [candles, positions, signals, indicators, mode, timeframe, focusTimestamp, liveMarkPriceProp, contractSize, orderPreview]);
+  }, [candles, positions, signals, indicators, mode, timeframe, focusTimestamp, liveMarkPriceProp, contractSize, orderPreview, autoAnalysisOn, multiAnalysis]);
 
   // Jump to selected date if requested
   useEffect(() => {
@@ -900,6 +955,164 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
     [persistDrawings]
   );
 
+  // Builds the dragged drawing for the pointer position. During a drag `snap` is false
+  // so the shape follows the pointer smoothly; on release it snaps to the nearest candle.
+  const computeDragDrawing = useCallback(
+    (active: DrawingDragState, x: number, y: number, snap: boolean): ChartDrawing | null => {
+      const chart = chartRef.current;
+      const series = candleSeriesRef.current;
+      const mapper = mapperRef.current;
+      if (!chart || !series) return null;
+      const origin = active.origin;
+      if (active.mode === "move") {
+        const logicalNow = chart.timeScale().coordinateToLogical(x) as unknown as number;
+        const priceNow = series.coordinateToPrice(y);
+        if (logicalNow === null || priceNow === null || !Number.isFinite(logicalNow) || !Number.isFinite(priceNow)) {
+          return null;
+        }
+        const moved = translateDrawing(origin, logicalNow - active.startLogical, priceNow - active.startPrice, mapper);
+        return snap ? snapDrawingTime(moved, mapper) : moved;
+      }
+      const target = screenToData(x, y, snap);
+      if (!target) return null;
+      if (active.mode === "p1" || active.mode === "p2") {
+        const idx = active.mode === "p1" ? 0 : 1;
+        if (!origin.points[idx]) return null;
+        const pts = origin.points.map((p) => ({ ...p }));
+        pts[idx] = { time: target.time, price: target.price };
+        return { ...origin, points: pts };
+      }
+      // Rectangle corner resize: the pointer corner moves, the opposite corner stays fixed.
+      const a = origin.points[0];
+      const b = origin.points[1];
+      if (!a || !b) return null;
+      const aLog = mapper.timeToLogical(a.time);
+      const bLog = mapper.timeToLogical(b.time);
+      const leftLog = Math.min(aLog, bLog);
+      const rightLog = Math.max(aLog, bLog);
+      const topPrice = Math.max(a.price, b.price);
+      const bottomPrice = Math.min(a.price, b.price);
+      const isWest = active.mode === "rect-nw" || active.mode === "rect-sw";
+      const isNorth = active.mode === "rect-nw" || active.mode === "rect-ne";
+      const fixedTime = mapper.logicalToTime(isWest ? rightLog : leftLog);
+      const fixedPrice = isNorth ? bottomPrice : topPrice;
+      return {
+        ...origin,
+        points: [
+          { time: target.time, price: target.price },
+          { time: snap ? mapper.snapTime(fixedTime) : fixedTime, price: roundPrice(fixedPrice) },
+        ],
+      };
+    },
+    [screenToData]
+  );
+
+  // Moves / resizes the SVG nodes of the dragged drawing directly, without React state,
+  // so the shape stays glued to the pointer at full frame rate.
+  const paintDrawingGeometry = useCallback(
+    (groupEl: SVGGElement | null, drawing: ChartDrawing) => {
+      if (!groupEl) return;
+      const series = candleSeriesRef.current;
+      const f = (v: number) => v.toFixed(2);
+
+      if (drawing.type === "trend" || drawing.type === "fib") {
+        if (drawing.points.length < 2) return;
+        const p1 = toCoords(drawing.points[0]);
+        const p2 = toCoords(drawing.points[1]);
+        if (!p1 || !p2) return;
+        if (drawing.type === "trend") {
+          for (const role of ["line", "hit", "glow"]) {
+            const el = groupEl.querySelector(`[data-role="${role}"]`);
+            if (!el) continue;
+            el.setAttribute("x1", f(p1.x));
+            el.setAttribute("y1", f(p1.y));
+            el.setAttribute("x2", f(p2.x));
+            el.setAttribute("y2", f(p2.y));
+          }
+        } else {
+          const priceA = drawing.points[0].price;
+          const priceB = drawing.points[1].price;
+          const leftX = Math.min(p1.x, p2.x);
+          const rightX = Math.max(p1.x, p2.x);
+          let minY = Infinity;
+          let maxY = -Infinity;
+          FIB_RATIOS.forEach((r, idx) => {
+            const price = priceA + (priceB - priceA) * r;
+            const ly = series?.priceToCoordinate(price);
+            if (ly === null || ly === undefined || !Number.isFinite(ly)) return;
+            minY = Math.min(minY, ly);
+            maxY = Math.max(maxY, ly);
+            const ln = groupEl.querySelector(`[data-role="fib-line-${idx}"]`);
+            if (ln) {
+              ln.setAttribute("x1", f(leftX));
+              ln.setAttribute("x2", f(rightX));
+              ln.setAttribute("y1", f(ly));
+              ln.setAttribute("y2", f(ly));
+            }
+            const tx = groupEl.querySelector(`[data-role="fib-text-${idx}"]`);
+            if (tx) {
+              tx.setAttribute("x", f(rightX - 6));
+              tx.setAttribute("y", f(ly - 3));
+              tx.textContent = `${r} ($${price.toFixed(2)})`;
+            }
+          });
+          const box = groupEl.querySelector(`[data-role="box"]`);
+          if (box) {
+            const top = Number.isFinite(minY) ? minY - 5 : Math.min(p1.y, p2.y) - 5;
+            const bottom = Number.isFinite(maxY) ? maxY + 5 : Math.max(p1.y, p2.y) + 5;
+            box.setAttribute("x", f(leftX));
+            box.setAttribute("y", f(top));
+            box.setAttribute("width", f(Math.max(4, rightX - leftX)));
+            box.setAttribute("height", f(Math.max(4, bottom - top)));
+          }
+        }
+        const handlePts: Array<[string, { x: number; y: number }]> = [
+          ["p1", p1],
+          ["p2", p2],
+        ];
+        for (const [name, pt] of handlePts) {
+          const h = groupEl.querySelector(`[data-handle="${name}"]`);
+          if (!h) continue;
+          h.setAttribute("cx", f(pt.x));
+          h.setAttribute("cy", f(pt.y));
+        }
+        return;
+      }
+
+      if (drawing.type === "rect") {
+        if (drawing.points.length < 2) return;
+        const p1 = toCoords(drawing.points[0]);
+        const p2 = toCoords(drawing.points[1]);
+        if (!p1 || !p2) return;
+        const x = Math.min(p1.x, p2.x);
+        const y = Math.min(p1.y, p2.y);
+        const w = Math.max(2, Math.abs(p2.x - p1.x));
+        const h = Math.max(2, Math.abs(p2.y - p1.y));
+        for (const role of ["box", "hit"]) {
+          const el = groupEl.querySelector(`[data-role="${role}"]`);
+          if (!el) continue;
+          el.setAttribute("x", f(x));
+          el.setAttribute("y", f(y));
+          el.setAttribute("width", f(w));
+          el.setAttribute("height", f(h));
+        }
+        const corners: Array<[string, number, number]> = [
+          ["nw", x, y],
+          ["ne", x + w, y],
+          ["se", x + w, y + h],
+          ["sw", x, y + h],
+        ];
+        for (const [name, hx, hy] of corners) {
+          const el = groupEl.querySelector(`[data-handle="${name}"]`);
+          if (!el) continue;
+          el.setAttribute("cx", f(hx));
+          el.setAttribute("cy", f(hy));
+        }
+      }
+    },
+    [toCoords]
+  );
+
   const beginDrawingDrag = (
     e: React.PointerEvent<SVGElement>,
     drawing: ChartDrawing,
@@ -937,75 +1150,31 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
     setSelectedDrawingId(drawing.id);
     setDraggingDrawingId(drawing.id);
     chart.applyOptions({ handleScroll: false, handleScale: false });
+    const groupEl = drawingGroupRefs.current[drawing.id] ?? null;
+    const isMove = mode === "move";
 
     const onMove = (ev: PointerEvent) => {
       const active = drawingDragRef.current;
-      const ch = chartRef.current;
-      const se = candleSeriesRef.current;
       const rect = containerRef.current?.getBoundingClientRect();
-      if (!active || !ch || !se || !rect) return;
+      if (!active || !rect) return;
       const x = Math.max(0, Math.min(rect.width, ev.clientX - rect.left));
       const y = Math.max(0, Math.min(rect.height, ev.clientY - rect.top));
       if (!active.moved) {
         if (Math.hypot(x - active.startX, y - active.startY) < 2) return;
         active.moved = true;
       }
-      const logicalNow = ch.timeScale().coordinateToLogical(x) as unknown as number;
-      const priceNow = se.coordinateToPrice(y);
-      if (
-        logicalNow === null ||
-        priceNow === null ||
-        !Number.isFinite(logicalNow) ||
-        !Number.isFinite(priceNow)
-      ) {
-        return;
-      }
-      const mapper = mapperRef.current;
-      const origin = active.origin;
-      let nextDrawing: ChartDrawing | null = null;
-
-      if (active.mode === "move") {
-        nextDrawing = translateDrawing(origin, logicalNow - active.startLogical, priceNow - active.startPrice, mapper);
-      } else if (active.mode === "p1" || active.mode === "p2") {
-        const idx = active.mode === "p1" ? 0 : 1;
-        if (!origin.points[idx]) return;
-        const target = screenToData(x, y, true);
-        if (!target) return;
-        const pts = origin.points.map((p) => ({ ...p }));
-        pts[idx] = { time: target.time, price: target.price };
-        nextDrawing = { ...origin, points: pts };
+      active.pointer = { x, y };
+      if (isMove) {
+        // Moving the whole shape: a pixel transform on the group is instant for every type.
+        const dx = x - active.startX;
+        const dy = y - active.startY;
+        groupEl?.setAttribute("transform", `translate(${dx.toFixed(2)} ${dy.toFixed(2)})`);
       } else {
-        // Rectangle corner resize: the pointer corner moves, the opposite corner stays fixed.
-        const target = screenToData(x, y, true);
-        const a = origin.points[0];
-        const b = origin.points[1];
-        if (!target || !a || !b) return;
-        const aLog = mapper.timeToLogical(a.time);
-        const bLog = mapper.timeToLogical(b.time);
-        const leftLog = Math.min(aLog, bLog);
-        const rightLog = Math.max(aLog, bLog);
-        const topPrice = Math.max(a.price, b.price);
-        const bottomPrice = Math.min(a.price, b.price);
-        const isWest = active.mode === "rect-nw" || active.mode === "rect-sw";
-        const isNorth = active.mode === "rect-nw" || active.mode === "rect-ne";
-        const fixedTime = mapper.logicalToTime(isWest ? rightLog : leftLog);
-        const fixedPrice = isNorth ? bottomPrice : topPrice;
-        nextDrawing = {
-          ...origin,
-          points: [
-            { time: target.time, price: target.price },
-            { time: fixedTime, price: roundPrice(fixedPrice) },
-          ],
-        };
+        const live = computeDragDrawing(active, x, y, false);
+        if (!live) return;
+        active.latest = live;
+        paintDrawingGeometry(groupEl, live);
       }
-
-      if (!nextDrawing) return;
-      active.latest = nextDrawing;
-      const nextList = drawingsRef.current.map((item) =>
-        item.id === nextDrawing!.id ? nextDrawing! : item
-      );
-      drawingsRef.current = nextList;
-      setDrawings(nextList);
     };
 
     const finish = (commit: boolean) => {
@@ -1018,21 +1187,28 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
       setDraggingDrawingId(null);
       chartRef.current?.applyOptions({ handleScroll: true, handleScale: true });
       if (!active) return;
-      if (commit) {
-        if (active.moved && active.latest) {
-          const finalDrawing = active.latest;
-          const nextList = drawingsRef.current.map((item) =>
-            item.id === active.id ? finalDrawing : item
-          );
-          drawingsRef.current = nextList;
-          persistDrawings(nextList);
-        }
-      } else {
+
+      let finalDrawing: ChartDrawing | null = null;
+      if (commit && active.moved && active.pointer) {
+        finalDrawing = computeDragDrawing(active, active.pointer.x, active.pointer.y, true);
+      }
+      if (finalDrawing) {
+        const committed = finalDrawing;
         const nextList = drawingsRef.current.map((item) =>
-          item.id === active.id ? active.origin : item
+          item.id === active.id ? committed : item
         );
         drawingsRef.current = nextList;
-        persistDrawings(nextList);
+        flushSync(() => persistDrawings(nextList));
+        if (groupEl) {
+          groupEl.removeAttribute("transform");
+          if (!isMove) paintDrawingGeometry(groupEl, committed);
+        }
+        return;
+      }
+      // Cancelled (Esc / pointercancel) or no movement: put the shape back where it was.
+      if (groupEl) {
+        groupEl.removeAttribute("transform");
+        if (!isMove) paintDrawingGeometry(groupEl, active.origin);
       }
     };
     const onUp = () => finish(true);
@@ -1084,7 +1260,12 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
 
   const handleOverlayPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     if (activeTool === "cursor") return;
-    setPointerPos(getPointer(e));
+    previewPosRef.current = getPointer(e);
+    if (previewRafRef.current !== null) return;
+    previewRafRef.current = requestAnimationFrame(() => {
+      previewRafRef.current = null;
+      if (previewPosRef.current) setPointerPos(previewPosRef.current);
+    });
   };
 
   const handleOverlayContextMenu = (e: React.MouseEvent<SVGSVGElement>) => {
@@ -1103,6 +1284,46 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
       } catch {}
       return next;
     });
+  };
+
+  const saveChartHeight = (h: number) => {
+    try {
+      localStorage.setItem(CHART_HEIGHT_KEY, String(h));
+    } catch {}
+  };
+
+  const resetChartHeight = () => {
+    setChartHeight(DEFAULT_CHART_HEIGHT);
+    saveChartHeight(DEFAULT_CHART_HEIGHT);
+  };
+
+  // Drag the bottom handle (or corner) to make the chart taller or shorter, like a window edge.
+  const beginHeightResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const startY = e.clientY;
+    const startH = chartHeightRef.current;
+    let latest = startH;
+    setResizingHeight(true);
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = "ns-resize";
+    const onMove = (ev: PointerEvent) => {
+      latest = Math.round(Math.max(MIN_CHART_HEIGHT, Math.min(MAX_CHART_HEIGHT, startH + (ev.clientY - startY))));
+      setChartHeight(latest);
+    };
+    const finish = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      document.body.style.userSelect = "";
+      document.body.style.cursor = "";
+      setResizingHeight(false);
+      saveChartHeight(latest);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
   };
 
   // Delete selected drawing / cancel with the keyboard
@@ -1144,6 +1365,7 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
     return {
       style: {
         pointerEvents: interactive ? "auto" : "none",
+        touchAction: "none",
         cursor: interactive ? (draggingDrawingId === d.id ? "grabbing" : cursor) : "default",
       },
       onPointerDown: (e) => beginDrawingDrag(e, d, "move"),
@@ -1154,20 +1376,21 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
 
   const renderHandles = (
     d: ChartDrawing,
-    handles: Array<{ x: number; y: number; mode: DrawingDragMode; cursor?: string }>
+    handles: Array<{ name: string; x: number; y: number; mode: DrawingDragMode; cursor?: string }>
   ) => {
     if (activeTool !== "cursor" || d.locked) return null;
     if (selectedDrawingId !== d.id && hoverDrawingId !== d.id) return null;
     return handles.map((h, idx) => (
       <circle
         key={`h_${d.id}_${h.mode}_${idx}`}
+        data-handle={h.name}
         cx={h.x}
         cy={h.y}
         r={selectedDrawingId === d.id ? 4.8 : 4}
         fill="#0b0d11"
         stroke={d.color}
         strokeWidth={2}
-        style={{ pointerEvents: "auto", cursor: h.cursor || "grab" }}
+        style={{ pointerEvents: "auto", touchAction: "none", cursor: h.cursor || "grab" }}
         onPointerDown={(e) => beginDrawingDrag(e, d, h.mode)}
       />
     ));
@@ -1334,8 +1557,470 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
         </div>
       </div>
 
+      {/* Docked Gold Pro Analysis bar (never covers the candles) */}
+      {autoAnalysisOn && superAnalysis?.ready && multiAnalysis && autoAnalysis && (
+        <div className="border-b border-slate-800/70 bg-[#0d0f14]/90 px-3 py-1.5 text-[10.5px] leading-snug">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setAnalysisCollapsed((v) => !v)}
+              className="flex items-center gap-1 text-[10px] font-mono text-slate-400 hover:text-white"
+              title={analysisCollapsed ? "Show analysis details" : "Hide analysis details"}
+            >
+              <Sparkles className="w-3 h-3 text-amber-400" />
+              <span>Gold Pro Analysis</span>
+              {analysisCollapsed ? <ChevronDown className="w-3.5 h-3.5 text-slate-400" /> : <ChevronUp className="w-3.5 h-3.5 text-slate-400" />}
+            </button>
+            <span
+              className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold border whitespace-nowrap ${
+                multiAnalysis.combinedDirection === "UP"
+                  ? "text-emerald-300 border-emerald-500/35 bg-emerald-500/10"
+                  : multiAnalysis.combinedDirection === "DOWN"
+                  ? "text-rose-300 border-rose-500/35 bg-rose-500/10"
+                  : "text-amber-300 border-amber-500/35 bg-amber-500/10"
+              }`}
+            >
+              {multiAnalysis.combinedDirection === "UP" ? "▲ " : multiAnalysis.combinedDirection === "DOWN" ? "▼ " : "◆ "}
+              {multiAnalysis.combinedBiasLabel} {multiAnalysis.confidence}%
+            </span>
+            <span
+              className={`px-1.5 py-0.5 rounded font-mono text-[9.5px] font-bold border whitespace-nowrap ${
+                superAnalysis.grade === "A+" || superAnalysis.grade === "A"
+                  ? "text-amber-200 border-amber-400/50 bg-amber-400/15"
+                  : superAnalysis.grade === "B"
+                  ? "text-slate-200 border-slate-600/60 bg-slate-700/40"
+                  : "text-slate-400 border-slate-700/70 bg-slate-800/60"
+              }`}
+              title={`Super score ${superAnalysis.superScore > 0 ? "+" : ""}${superAnalysis.superScore} — ${superAnalysis.gradeLabel}`}
+            >
+              Super {superAnalysis.superScore > 0 ? "+" : ""}{superAnalysis.superScore} · {superAnalysis.grade}
+            </span>
+            <span className="w-px h-3.5 bg-slate-800" />
+            <div className="flex flex-wrap gap-1">
+              {multiAnalysis.timeframes.map((r) => (
+                <span
+                  key={r.timeframe}
+                  title={r.summary}
+                  className={`px-1.5 py-0.5 rounded font-mono text-[9px] font-bold border ${
+                    r.direction === "UP"
+                      ? "text-emerald-300 border-emerald-500/30 bg-emerald-500/10"
+                      : r.direction === "DOWN"
+                      ? "text-rose-300 border-rose-500/30 bg-rose-500/10"
+                      : "text-amber-300 border-amber-500/30 bg-amber-500/10"
+                  } ${r.role === "current" ? "ring-1 ring-amber-400/40" : ""}`}
+                >
+                  {r.label} {r.direction === "UP" ? "▲" : r.direction === "DOWN" ? "▼" : "◆"} {r.confidence}%
+                </span>
+              ))}
+            </div>
+            {superAnalysis.wave && (
+              <span
+                title={superAnalysis.wave.reasons.join(" · ")}
+                className={`px-1.5 py-0.5 rounded border font-mono text-[9.5px] font-bold flex items-center gap-1 ${
+                  superAnalysis.wave.phase === "COMING"
+                    ? "text-sky-300 border-sky-500/35 bg-sky-500/10"
+                    : superAnalysis.wave.phase === "FADING"
+                    ? "text-amber-300 border-amber-500/35 bg-amber-500/10"
+                    : superAnalysis.wave.kind === "BULLISH"
+                    ? "text-emerald-300 border-emerald-500/35 bg-emerald-500/10"
+                    : "text-rose-300 border-rose-500/35 bg-rose-500/10"
+                }`}
+              >
+                <span>{superAnalysis.wave.kind === "BULLISH" ? "▲ " : "▼ "}{superAnalysis.wave.phaseLabel}</span>
+                <span className="tracking-tight">
+                  {[0, 1, 2].map((i) => (
+                    <span
+                      key={i}
+                      className={
+                        i < superAnalysis.wave!.strength
+                          ? superAnalysis.wave!.kind === "BULLISH"
+                            ? "text-emerald-400"
+                            : "text-rose-400"
+                          : "text-slate-700"
+                      }
+                    >
+                      ●
+                    </span>
+                  ))}
+                </span>
+              </span>
+            )}
+            {superAnalysis.orderFlow && (
+              <span
+                className={`px-1.5 py-0.5 rounded border font-mono text-[9.5px] font-bold ${
+                  superAnalysis.orderFlow.bias === "BULLISH"
+                    ? "text-emerald-300 border-emerald-500/35 bg-emerald-500/10"
+                    : superAnalysis.orderFlow.bias === "BEARISH"
+                    ? "text-rose-300 border-rose-500/35 bg-rose-500/10"
+                    : "text-slate-300 border-slate-700/70 bg-slate-800/60"
+                }`}
+              >
+                {superAnalysis.orderFlow.label} · {superAnalysis.orderFlow.buyPressure}% buy
+              </span>
+            )}
+            <span className="w-px h-3.5 bg-slate-800" />
+            {superAnalysis.signal ? (
+              <span className="px-1.5 py-0.5 rounded font-mono text-[10px] font-extrabold inline-flex items-center gap-1.5">
+                <span
+                  className={`px-1.5 py-0.5 rounded ${
+                    superAnalysis.signal.side === "BUY" ? "bg-emerald-400 text-slate-950" : "bg-rose-400 text-slate-950"
+                  }`}
+                >
+                  {superAnalysis.signal.side} {superAnalysis.signal.grade}
+                </span>
+                <span className="text-slate-300 font-semibold">
+                  Entry <span className="text-amber-300">${superAnalysis.signal.entry.toFixed(2)}</span> · Stop{" "}
+                  <span className="text-rose-300">${superAnalysis.signal.stopLoss.toFixed(2)}</span> · Target{" "}
+                  <span className="text-emerald-300">${superAnalysis.signal.takeProfit.toFixed(2)}</span> · {superAnalysis.signal.rr.toFixed(2)}R
+                </span>
+              </span>
+            ) : (
+              <span className="rounded border border-amber-500/30 bg-amber-500/5 px-1.5 py-0.5 text-[10px] text-slate-300">
+                <span className="font-mono font-bold text-amber-300">WAIT</span> {superAnalysis.waitReason}
+              </span>
+            )}
+          </div>
+          {!analysisCollapsed && (
+            <div className="mt-1.5 space-y-1.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-1.5">
+                {/* Wave card */}
+                <div className="rounded-md border border-slate-800 bg-slate-950/50 px-2 py-1.5 space-y-1">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[9px] font-mono uppercase tracking-wide text-slate-500">Gold wave</span>
+                    {superAnalysis.wave && (
+                      <span
+                        className={`text-[9px] font-mono font-bold ${
+                          superAnalysis.wave.phase === "COMING"
+                            ? "text-sky-300"
+                            : superAnalysis.wave.phase === "FADING"
+                            ? "text-amber-300"
+                            : superAnalysis.wave.kind === "BULLISH"
+                            ? "text-emerald-300"
+                            : "text-rose-300"
+                        }`}
+                      >
+                        {superAnalysis.wave.phase}
+                      </span>
+                    )}
+                  </div>
+                  {superAnalysis.wave ? (
+                    <>
+                      <div className="flex items-center justify-between gap-1">
+                        <span className={`font-semibold ${superAnalysis.wave.kind === "BULLISH" ? "text-emerald-300" : "text-rose-300"}`}>
+                          {superAnalysis.wave.kind === "BULLISH" ? "Bullish" : "Bearish"} wave
+                        </span>
+                        <span className="flex items-center gap-1 font-mono text-[9px]" title={`Wave strength ${superAnalysis.wave.strengthScore}/100`}>
+                          <span className="tracking-tight">
+                            {[0, 1, 2].map((i) => (
+                              <span
+                                key={i}
+                                className={
+                                  i < superAnalysis.wave!.strength
+                                    ? superAnalysis.wave!.kind === "BULLISH"
+                                      ? "text-emerald-400"
+                                      : "text-rose-400"
+                                    : "text-slate-700"
+                                }
+                              >
+                                ●
+                              </span>
+                            ))}
+                          </span>
+                          <span className="text-slate-400">{superAnalysis.wave.strengthLabel}</span>
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full ${
+                            superAnalysis.wave.phase === "FADING"
+                              ? "bg-amber-400"
+                              : superAnalysis.wave.kind === "BULLISH"
+                              ? "bg-emerald-400"
+                              : "bg-rose-400"
+                          }`}
+                          style={{ width: `${Math.max(4, Math.min(100, superAnalysis.wave.progress))}%` }}
+                        />
+                      </div>
+                      <div className="flex justify-between font-mono text-[9px] text-slate-500">
+                        <span>Progress {superAnalysis.wave.progress}%</span>
+                        {superAnalysis.wave.target !== undefined && (
+                          <span>
+                            Target <span className="text-slate-300">${superAnalysis.wave.target.toFixed(2)}</span>
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[9.5px] text-slate-400">{superAnalysis.wave.reasons[0]}</div>
+                    </>
+                  ) : (
+                    <div className="text-[9.5px] text-slate-500">Not enough swings yet.</div>
+                  )}
+                </div>
+
+                {/* Order flow card */}
+                <div className="rounded-md border border-slate-800 bg-slate-950/50 px-2 py-1.5 space-y-1">
+                  <div className="text-[9px] font-mono uppercase tracking-wide text-slate-500">Order flow · candle proxy</div>
+                  {superAnalysis.orderFlow ? (
+                    <>
+                      <div className="flex items-center justify-between gap-1">
+                        <span
+                          className={`font-semibold ${
+                            superAnalysis.orderFlow.bias === "BULLISH"
+                              ? "text-emerald-300"
+                              : superAnalysis.orderFlow.bias === "BEARISH"
+                              ? "text-rose-300"
+                              : "text-amber-300"
+                          }`}
+                        >
+                          {superAnalysis.orderFlow.label}
+                        </span>
+                        <span className="font-mono text-[9px] text-slate-400">{superAnalysis.orderFlow.buyPressure}% buy</span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-rose-500/40 overflow-hidden">
+                        <div className="h-full bg-emerald-400/80" style={{ width: `${superAnalysis.orderFlow.buyPressure}%` }} />
+                      </div>
+                      <div className="grid grid-cols-2 gap-x-2 font-mono text-[9px] text-slate-400">
+                        <span>
+                          CVD{" "}
+                          <span
+                            className={
+                              superAnalysis.orderFlow.cvdTrend === "RISING"
+                                ? "text-emerald-300"
+                                : superAnalysis.orderFlow.cvdTrend === "FALLING"
+                                ? "text-rose-300"
+                                : "text-slate-300"
+                            }
+                          >
+                            {superAnalysis.orderFlow.cvdTrend.toLowerCase()}
+                          </span>
+                        </span>
+                        <span>
+                          Volume <span className="text-slate-200">{superAnalysis.orderFlow.volumeRatio.toFixed(2)}x</span>
+                        </span>
+                        <span>
+                          Sweep{" "}
+                          <span className="text-slate-200">
+                            {superAnalysis.orderFlow.sweep
+                              ? `${superAnalysis.orderFlow.sweep.side === "HIGH" ? "highs" : "lows"} ${superAnalysis.orderFlow.sweep.barsAgo}b`
+                              : "none"}
+                          </span>
+                        </span>
+                        <span>
+                          Absorb{" "}
+                          <span className="text-slate-200">
+                            {superAnalysis.orderFlow.absorption === "NONE" ? "none" : superAnalysis.orderFlow.absorption.toLowerCase()}
+                          </span>
+                        </span>
+                      </div>
+                      <div className="text-[9.5px] text-slate-400">{superAnalysis.orderFlow.reasons[0]}</div>
+                    </>
+                  ) : (
+                    <div className="text-[9.5px] text-slate-500">Not enough candles.</div>
+                  )}
+                </div>
+
+                {/* Gold context card */}
+                <div className="rounded-md border border-slate-800 bg-slate-950/50 px-2 py-1.5 space-y-1">
+                  <div className="text-[9px] font-mono uppercase tracking-wide text-slate-500">Gold context</div>
+                  {superAnalysis.session ? (
+                    <>
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-semibold text-slate-200">{superAnalysis.session.sessionLabel}</span>
+                        {superAnalysis.session.killzone && (
+                          <span className="px-1 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300 font-mono text-[8.5px] font-bold">
+                            KILLZONE
+                          </span>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-2 gap-x-2 font-mono text-[9px] text-slate-400">
+                        <span>
+                          Asia H/L{" "}
+                          <span className="text-slate-200">
+                            {superAnalysis.session.asianRange
+                              ? `${superAnalysis.session.asianRange.high.toFixed(1)} / ${superAnalysis.session.asianRange.low.toFixed(1)}`
+                              : "--"}
+                          </span>
+                        </span>
+                        <span>
+                          Break{" "}
+                          <span
+                            className={
+                              superAnalysis.session.asianRange?.broken === "UP"
+                                ? "text-emerald-300"
+                                : superAnalysis.session.asianRange?.broken === "DOWN"
+                                ? "text-rose-300"
+                                : "text-slate-300"
+                            }
+                          >
+                            {superAnalysis.session.asianRange?.broken ? superAnalysis.session.asianRange.broken.toLowerCase() : "none"}
+                          </span>
+                        </span>
+                        <span>
+                          Round{" "}
+                          <span className="text-slate-200">
+                            ${superAnalysis.session.roundLevels.below} / ${superAnalysis.session.roundLevels.above}
+                          </span>
+                        </span>
+                        <span>
+                          ATR{" "}
+                          <span
+                            className={
+                              superAnalysis.session.volatility.state === "HIGH"
+                                ? "text-amber-300"
+                                : superAnalysis.session.volatility.state === "LOW"
+                                ? "text-slate-300"
+                                : "text-slate-200"
+                            }
+                          >
+                            {superAnalysis.session.volatility.atrPct.toFixed(2)}% {superAnalysis.session.volatility.state.toLowerCase()}
+                          </span>
+                        </span>
+                      </div>
+                      <div className="text-[9.5px] text-slate-400">
+                        <span
+                          className={
+                            superAnalysis.macro.bias === "BULLISH"
+                              ? "text-emerald-300"
+                              : superAnalysis.macro.bias === "BEARISH"
+                              ? "text-rose-300"
+                              : "text-slate-300"
+                          }
+                        >
+                          {superAnalysis.macro.label}:
+                        </span>{" "}
+                        {superAnalysis.macro.notes[0]}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="text-[9.5px] text-slate-500">Not enough candles.</div>
+                  )}
+                </div>
+
+                {/* Gold signal card */}
+                <div
+                  className={`rounded-md border px-2 py-1.5 space-y-1 ${
+                    superAnalysis.signal
+                      ? superAnalysis.signal.side === "BUY"
+                        ? "border-emerald-500/45 bg-emerald-500/10"
+                        : "border-rose-500/45 bg-rose-500/10"
+                      : "border-slate-800 bg-slate-950/50"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[9px] font-mono uppercase tracking-wide text-slate-500">Gold signal</span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded border font-mono text-[9.5px] font-extrabold ${
+                        superAnalysis.grade === "A+" || superAnalysis.grade === "A"
+                          ? "text-amber-200 border-amber-400/50 bg-amber-400/15"
+                          : superAnalysis.grade === "B"
+                          ? "text-slate-200 border-slate-600/60 bg-slate-700/40"
+                          : "text-slate-400 border-slate-700/70 bg-slate-800/60"
+                      }`}
+                    >
+                      {superAnalysis.grade} · {superAnalysis.superScore > 0 ? "+" : ""}{superAnalysis.superScore}
+                    </span>
+                  </div>
+                  {superAnalysis.signal ? (
+                    <>
+                      <div className="flex items-center justify-between gap-1">
+                        <span
+                          className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-extrabold ${
+                            superAnalysis.signal.side === "BUY" ? "bg-emerald-400 text-slate-950" : "bg-rose-400 text-slate-950"
+                          }`}
+                        >
+                          {superAnalysis.signal.side} signal
+                        </span>
+                        <span className="font-mono text-[9.5px] text-slate-300">
+                          {superAnalysis.signal.rr.toFixed(2)}R · {superAnalysis.signal.confidence}%
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1 font-mono text-[9px]">
+                        <div className="rounded bg-slate-950/60 px-1 py-0.5">
+                          <div className="text-slate-500">Entry</div>
+                          <div className="text-amber-300">${superAnalysis.signal.entry.toFixed(2)}</div>
+                        </div>
+                        <div className="rounded bg-slate-950/60 px-1 py-0.5">
+                          <div className="text-slate-500">Stop</div>
+                          <div className="text-rose-300">${superAnalysis.signal.stopLoss.toFixed(2)}</div>
+                        </div>
+                        <div className="rounded bg-slate-950/60 px-1 py-0.5">
+                          <div className="text-slate-500">Target</div>
+                          <div className="text-emerald-300">${superAnalysis.signal.takeProfit.toFixed(2)}</div>
+                        </div>
+                      </div>
+                      <div className="text-[9px] text-slate-400">{superAnalysis.signal.reason}</div>
+                    </>
+                  ) : (
+                    <div className="text-[10px] text-slate-300">
+                      <span className="font-mono font-bold text-amber-300">WAIT</span> {superAnalysis.waitReason}
+                    </div>
+                  )}
+                  <div className="text-[9px] font-mono text-slate-500">
+                    Chart check: <span className="text-emerald-300">{superAnalysis.signalStats.wins}W</span> /{" "}
+                    <span className="text-rose-300">{superAnalysis.signalStats.losses}L</span>
+                    {superAnalysis.signalStats.open > 0 ? ` / ${superAnalysis.signalStats.open} open` : ""}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                <p className="text-slate-200 max-w-[680px]">{multiAnalysis.scenario}</p>
+                <span className="text-[9.5px] text-slate-500">{multiAnalysis.alignmentLabel}</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 font-mono text-[9.5px]">
+                {autoAnalysis.patterns.map((p, i) => (
+                  <span
+                    key={`${p.name}_${i}`}
+                    className={`px-1.5 py-0.5 rounded text-[9.5px] border ${
+                      p.bias === "bullish"
+                        ? "text-emerald-300 border-emerald-500/30 bg-emerald-500/10"
+                        : p.bias === "bearish"
+                        ? "text-rose-300 border-rose-500/30 bg-rose-500/10"
+                        : "text-amber-300 border-amber-500/30 bg-amber-500/10"
+                    }`}
+                  >
+                    {p.name} ({p.bias}{p.status === "forming" ? ", forming" : ""})
+                  </span>
+                ))}
+                <span className="text-slate-400">
+                  Support ({multiAnalysis.timeframes[0]?.label}):{" "}
+                  <span className="text-emerald-300">
+                    {autoAnalysis.nearestSupport !== undefined ? `$${autoAnalysis.nearestSupport.toFixed(2)}` : "--"}
+                  </span>
+                </span>
+                <span className="text-slate-400">
+                  Resistance ({multiAnalysis.timeframes[0]?.label}):{" "}
+                  <span className="text-rose-300">
+                    {autoAnalysis.nearestResistance !== undefined ? `$${autoAnalysis.nearestResistance.toFixed(2)}` : "--"}
+                  </span>
+                </span>
+                {autoAnalysis.invalidation !== undefined && (
+                  <span className="text-slate-500">
+                    Watch: <span className="text-slate-300">${autoAnalysis.invalidation.toFixed(2)}</span>
+                  </span>
+                )}
+              </div>
+              {autoAnalysis.reasons.length > 0 && (
+                <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-slate-400">
+                  {autoAnalysis.reasons.slice(0, 3).map((r, i) => (
+                    <span key={i} className="inline-flex items-center gap-1">
+                      <span className={r.weight >= 0 ? "text-emerald-400" : "text-rose-400"}>
+                        {r.weight > 0 ? "+" : r.weight < 0 ? "−" : "•"}
+                      </span>
+                      {r.text}
+                    </span>
+                  ))}
+                </div>
+              )}
+              <div className="flex flex-wrap gap-x-3 text-[9px] text-slate-500">
+                <span>Analysis only. It does not place orders.</span>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Main Chart + Synchronized Drawing SVG Overlay + Draggable TP/SL Handles */}
-      <div className="relative w-full select-none" style={{ height: showSubPane ? 400 : 490 }}>
+      <div className="relative w-full select-none" style={{ height: chartHeight }}>
         <div ref={containerRef} className="w-full h-full" />
 
         {/* Exness-Style Draggable TP & SL Handles */}
@@ -1501,7 +2186,7 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
                 if (!priceVal || !candleSeriesRef.current) return null;
                 const handleKey = `${pos.positionId}_${field}`;
                 const y = candleSeriesRef.current.priceToCoordinate(priceVal);
-                const maxY = showSubPane ? 390 : 480;
+                const maxY = (containerRef.current?.clientHeight ?? chartHeight) - 8;
                 const isVisible = y !== null && y >= 6 && y <= maxY;
                 const isDragging = dragLevel?.pos.positionId === pos.positionId && dragLevel.field === field;
                 const isTp = field === "TP";
@@ -1586,6 +2271,24 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
           {/* ==== Automatic analysis layer (view only) ==== */}
           {autoAnalysisOn && autoAnalysis?.ready && (
             <g pointerEvents="none">
+              {/* Higher-timeframe key levels (the longer scenario) */}
+              {multiAnalysis?.ready &&
+                multiAnalysis.levels.map((lvl) => {
+                  const series = candleSeriesRef.current;
+                  const boxH = containerRef.current?.clientHeight ?? chartHeight;
+                  const y = series?.priceToCoordinate(lvl.price);
+                  if (y === null || y === undefined || !Number.isFinite(y) || y < 4 || y > boxH - 4) return null;
+                  const isRes = lvl.kind === "resistance";
+                  const color = isRes ? "#c76a70" : "#4ea882";
+                  return (
+                    <g key={`htf_${lvl.timeframe}_${lvl.kind}_${lvl.price}`}>
+                      <line x1={0} y1={y} x2="100%" y2={y} stroke={color} strokeWidth={1} strokeDasharray="1 7" strokeOpacity={0.6} />
+                      <text x={8} y={y - 4} fill={color} fontSize={8.5} fillOpacity={0.9} fontWeight={600} fontFamily="JetBrains Mono, monospace">
+                        {`${lvl.label} ${isRes ? "R" : "S"} $${lvl.price.toFixed(2)}`}
+                      </text>
+                    </g>
+                  );
+                })}
               {autoAnalysis.levels.map((lvl) => {
                 const y = candleSeriesRef.current?.priceToCoordinate(lvl.price);
                 if (y === null || y === undefined || !Number.isFinite(y)) return null;
@@ -1646,12 +2349,77 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
                     )}
                     {labelAt && (
                       <text x={labelAt.x + 8} y={labelAt.y - 7} fill={color} fontSize={9.5} fontWeight={700} fontFamily="JetBrains Mono, monospace">
-                        {p.name} ({p.bias})
+                        {p.name} ({p.bias}{p.status === "forming" ? ", forming" : ""})
                       </text>
                     )}
                   </g>
                 );
               })}
+
+              {/* Gold signal trade plan: entry / stop / target lines and a BUY or SELL badge */}
+              {(() => {
+                const plan = superAnalysis?.signal;
+                const series = candleSeriesRef.current;
+                const chart = chartRef.current;
+                const lastBar = cleanCandles[cleanCandles.length - 1];
+                if (!plan || !series || !chart || !lastBar) return null;
+                const boxW = containerRef.current?.clientWidth ?? 0;
+                const boxH = containerRef.current?.clientHeight ?? chartHeight;
+                if (boxW <= 0) return null;
+                const yE = series.priceToCoordinate(plan.entry);
+                const yS = series.priceToCoordinate(plan.stopLoss);
+                const yT = series.priceToCoordinate(plan.takeProfit);
+                const yLast = series.priceToCoordinate(lastBar.close);
+                const xLastRaw = chart.timeScale().logicalToCoordinate((cleanCandles.length - 1) as any) as unknown as number | null;
+                if (
+                  yE === null ||
+                  yS === null ||
+                  yT === null ||
+                  xLastRaw === null ||
+                  !Number.isFinite(yE) ||
+                  !Number.isFinite(yS) ||
+                  !Number.isFinite(yT) ||
+                  !Number.isFinite(xLastRaw)
+                ) {
+                  return null;
+                }
+                const isBuy = plan.side === "BUY";
+                const entryColor = "#e2b45a";
+                const tpColor = "#34d399";
+                const slColor = "#f87171";
+                const x0 = Math.max(0, Math.min(boxW - 40, xLastRaw));
+                const x1 = Math.max(x0 + 20, boxW - 64);
+                const clampY = (v: number) => Math.max(8, Math.min(boxH - 8, v));
+                const yE2 = clampY(yE);
+                const yS2 = clampY(yS);
+                const yT2 = clampY(yT);
+                const badgeW = 94;
+                const badgeX = Math.max(4, Math.min(Math.max(4, boxW - badgeW - 70), xLastRaw - badgeW / 2));
+                const anchorY = yLast ?? yE2;
+                const badgeY = Math.max(4, Math.min(boxH - 24, isBuy ? Math.max(anchorY, yS2) + 10 : Math.min(anchorY, yS2) - 30));
+                return (
+                  <g>
+                    <rect x={x0} y={Math.min(yE2, yT2)} width={Math.max(0, x1 - x0)} height={Math.max(0, Math.abs(yT2 - yE2))} fill={tpColor} fillOpacity={0.08} />
+                    <rect x={x0} y={Math.min(yE2, yS2)} width={Math.max(0, x1 - x0)} height={Math.max(0, Math.abs(yS2 - yE2))} fill={slColor} fillOpacity={0.08} />
+                    <line x1={x0} y1={yT2} x2={x1} y2={yT2} stroke={tpColor} strokeWidth={1.2} strokeDasharray="5 3" />
+                    <line x1={x0} y1={yE2} x2={x1} y2={yE2} stroke={entryColor} strokeWidth={1.2} strokeDasharray="2 3" />
+                    <line x1={x0} y1={yS2} x2={x1} y2={yS2} stroke={slColor} strokeWidth={1.2} strokeDasharray="5 3" />
+                    <text x={x1 - 4} y={yT2 - 4} textAnchor="end" fill={tpColor} fontSize={8.5} fontWeight={700} fontFamily="JetBrains Mono, monospace">
+                      {`TP $${plan.takeProfit.toFixed(2)} (${plan.rr.toFixed(2)}R)`}
+                    </text>
+                    <text x={x1 - 4} y={yE2 - 4} textAnchor="end" fill={entryColor} fontSize={8.5} fontWeight={700} fontFamily="JetBrains Mono, monospace">
+                      {`Auto ${plan.side} ${plan.grade} $${plan.entry.toFixed(2)}`}
+                    </text>
+                    <text x={x1 - 4} y={yS2 + 10} textAnchor="end" fill={slColor} fontSize={8.5} fontWeight={700} fontFamily="JetBrains Mono, monospace">
+                      {`SL $${plan.stopLoss.toFixed(2)}`}
+                    </text>
+                    <rect x={badgeX} y={badgeY} width={badgeW} height={18} rx={4} fill={isBuy ? tpColor : slColor} fillOpacity={0.95} />
+                    <text x={badgeX + badgeW / 2} y={badgeY + 12.5} textAnchor="middle" fill="#0b0d11" fontSize={9.5} fontWeight={800} fontFamily="JetBrains Mono, monospace">
+                      {`${plan.side} ${plan.grade} · ${plan.confidence}%`}
+                    </text>
+                  </g>
+                );
+              })()}
             </g>
           )}
 
@@ -1668,7 +2436,13 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
               if (y === null || y === undefined || !Number.isFinite(y)) return null;
               const label = `$${d.points[0].price.toFixed(2)}`;
               return (
-                <g key={d.id} {...drawingEventProps(d, "ns-resize")}>
+                <g
+                  key={d.id}
+                  ref={(el) => {
+                    drawingGroupRefs.current[d.id] = el;
+                  }}
+                  {...drawingEventProps(d, "ns-resize")}
+                >
                   {emphasized && <line x1={0} y1={y} x2="100%" y2={y} stroke={color} strokeOpacity={0.18} strokeWidth={7} />}
                   <line x1={0} y1={y} x2="100%" y2={y} stroke={color} strokeWidth={strokeW} strokeDasharray={selected ? undefined : "5 3"} />
                   <line x1={0} y1={y} x2="100%" y2={y} stroke="transparent" strokeWidth={16} pointerEvents="stroke" />
@@ -1686,7 +2460,13 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
               if (!c) return null;
               const w = Math.max(30, (d.text || "").length * 6.8 + 14);
               return (
-                <g key={d.id} {...drawingEventProps(d, "move")}>
+                <g
+                  key={d.id}
+                  ref={(el) => {
+                    drawingGroupRefs.current[d.id] = el;
+                  }}
+                  {...drawingEventProps(d, "move")}
+                >
                   <rect
                     x={c.x - 5}
                     y={c.y - 13}
@@ -1713,13 +2493,19 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
 
             if (d.type === "trend") {
               return (
-                <g key={d.id} {...drawingEventProps(d, "move")}>
-                  {emphasized && <line x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke={color} strokeOpacity={0.2} strokeWidth={strokeW + 6} strokeLinecap="round" />}
-                  <line x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke={color} strokeWidth={strokeW} strokeLinecap="round" />
-                  <line x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke="transparent" strokeWidth={16} strokeLinecap="round" pointerEvents="stroke" />
+                <g
+                  key={d.id}
+                  ref={(el) => {
+                    drawingGroupRefs.current[d.id] = el;
+                  }}
+                  {...drawingEventProps(d, "move")}
+                >
+                  {emphasized && <line data-role="glow" x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke={color} strokeOpacity={0.2} strokeWidth={strokeW + 6} strokeLinecap="round" />}
+                  <line data-role="line" x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke={color} strokeWidth={strokeW} strokeLinecap="round" />
+                  <line data-role="hit" x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke="transparent" strokeWidth={16} strokeLinecap="round" pointerEvents="stroke" />
                   {renderHandles(d, [
-                    { x: p1.x, y: p1.y, mode: "p1" },
-                    { x: p2.x, y: p2.y, mode: "p2" },
+                    { name: "p1", x: p1.x, y: p1.y, mode: "p1" },
+                    { name: "p2", x: p2.x, y: p2.y, mode: "p2" },
                   ])}
                 </g>
               );
@@ -1730,16 +2516,22 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
               const y = Math.min(p1.y, p2.y);
               const w = Math.max(2, Math.abs(p2.x - p1.x));
               const h = Math.max(2, Math.abs(p2.y - p1.y));
-              const corners: Array<{ x: number; y: number; mode: DrawingDragMode; cursor: string }> = [
-                { x, y, mode: "rect-nw", cursor: "nwse-resize" },
-                { x: x + w, y, mode: "rect-ne", cursor: "nesw-resize" },
-                { x: x + w, y: y + h, mode: "rect-se", cursor: "nwse-resize" },
-                { x, y: y + h, mode: "rect-sw", cursor: "nesw-resize" },
+              const corners: Array<{ name: string; x: number; y: number; mode: DrawingDragMode; cursor: string }> = [
+                { name: "nw", x, y, mode: "rect-nw", cursor: "nwse-resize" },
+                { name: "ne", x: x + w, y, mode: "rect-ne", cursor: "nesw-resize" },
+                { name: "se", x: x + w, y: y + h, mode: "rect-se", cursor: "nwse-resize" },
+                { name: "sw", x, y: y + h, mode: "rect-sw", cursor: "nesw-resize" },
               ];
               return (
-                <g key={d.id} {...drawingEventProps(d, "move")}>
-                  <rect x={x} y={y} width={w} height={h} fill="rgba(165, 143, 224, 0.12)" stroke={color} strokeWidth={strokeW} strokeOpacity={emphasized ? 1 : 0.85} />
-                  <rect x={x} y={y} width={w} height={h} fill="transparent" pointerEvents="all" />
+                <g
+                  key={d.id}
+                  ref={(el) => {
+                    drawingGroupRefs.current[d.id] = el;
+                  }}
+                  {...drawingEventProps(d, "move")}
+                >
+                  <rect data-role="box" x={x} y={y} width={w} height={h} fill="rgba(165, 143, 224, 0.12)" stroke={color} strokeWidth={strokeW} strokeOpacity={emphasized ? 1 : 0.85} />
+                  <rect data-role="hit" x={x} y={y} width={w} height={h} fill="transparent" pointerEvents="all" />
                   {renderHandles(d, corners)}
                 </g>
               );
@@ -1762,13 +2554,20 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
               const boxTop = validYs.length ? Math.min(...validYs) - 5 : Math.min(p1.y, p2.y) - 5;
               const boxBottom = validYs.length ? Math.max(...validYs) + 5 : Math.max(p1.y, p2.y) + 5;
               return (
-                <g key={d.id} {...drawingEventProps(d, "move")}>
+                <g
+                  key={d.id}
+                  ref={(el) => {
+                    drawingGroupRefs.current[d.id] = el;
+                  }}
+                  {...drawingEventProps(d, "move")}
+                >
                   {FIB_RATIOS.map((r, idx) => {
                     const ly = levelYs[idx];
                     if (ly === null) return null;
                     return (
                       <line
                         key={`lvl_${r}`}
+                        data-role={`fib-line-${idx}`}
                         x1={leftX}
                         y1={ly}
                         x2={rightX}
@@ -1781,6 +2580,7 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
                     );
                   })}
                   <rect
+                    data-role="box"
                     x={leftX}
                     y={boxTop}
                     width={Math.max(4, rightX - leftX)}
@@ -1793,14 +2593,14 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
                     if (ly === null) return null;
                     const lvlPrice = priceA + (priceB - priceA) * r;
                     return (
-                      <text key={`txt_${r}`} x={rightX - 6} y={ly - 3} textAnchor="end" fill={color} fontSize={9} fontFamily="JetBrains Mono, monospace" pointerEvents="none">
+                      <text key={`txt_${r}`} data-role={`fib-text-${idx}`} x={rightX - 6} y={ly - 3} textAnchor="end" fill={color} fontSize={9} fontFamily="JetBrains Mono, monospace" pointerEvents="none">
                         {r} ($${lvlPrice.toFixed(2)})
                       </text>
                     );
                   })}
                   {renderHandles(d, [
-                    { x: p1.x, y: p1.y, mode: "p1" },
-                    { x: p2.x, y: p2.y, mode: "p2" },
+                    { name: "p1", x: p1.x, y: p1.y, mode: "p1" },
+                    { name: "p2", x: p2.x, y: p2.y, mode: "p2" },
                   ])}
                 </g>
               );
@@ -1877,94 +2677,6 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
           )}
         </svg>
 
-        {/* Auto Analysis summary card */}
-        {autoAnalysisOn && autoAnalysis?.ready && (
-          <div
-            className="gp-menu-panel absolute top-2 right-[78px] z-30 w-[238px] max-w-[calc(100%-6rem)] !p-0 overflow-hidden"
-            style={{ background: "rgba(13, 15, 20, 0.9)", backdropFilter: "blur(8px)" }}
-          >
-            <button
-              type="button"
-              onClick={() => setAnalysisCollapsed((v) => !v)}
-              className="w-full flex items-center justify-between gap-2 px-2.5 py-2 text-left"
-              title={analysisCollapsed ? "Show analysis details" : "Hide analysis details"}
-            >
-              <span className="flex items-center gap-1.5 text-[10px] font-mono text-slate-400">
-                <Sparkles className="w-3 h-3 text-amber-400" />
-                <span>Auto analysis</span>
-              </span>
-              <span
-                className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold border whitespace-nowrap ${
-                  autoAnalysis.direction === "UP"
-                    ? "text-emerald-300 border-emerald-500/35 bg-emerald-500/10"
-                    : autoAnalysis.direction === "DOWN"
-                    ? "text-rose-300 border-rose-500/35 bg-rose-500/10"
-                    : "text-amber-300 border-amber-500/35 bg-amber-500/10"
-                }`}
-              >
-                {autoAnalysis.direction === "UP" ? "▲ " : autoAnalysis.direction === "DOWN" ? "▼ " : "◆ "}
-                {autoAnalysis.biasLabel} {autoAnalysis.confidence}%
-              </span>
-              {analysisCollapsed ? <ChevronDown className="w-3.5 h-3.5 text-slate-400" /> : <ChevronUp className="w-3.5 h-3.5 text-slate-400" />}
-            </button>
-            {!analysisCollapsed && (
-              <div className="px-2.5 pb-2.5 pt-2 space-y-1.5 border-t border-slate-800/70 text-[10.5px] leading-snug">
-                <p className="text-slate-200">{autoAnalysis.summary}</p>
-                {autoAnalysis.patterns.length > 0 && (
-                  <div className="flex flex-wrap gap-1">
-                    {autoAnalysis.patterns.map((p, i) => (
-                      <span
-                        key={`${p.name}_${i}`}
-                        className={`px-1.5 py-0.5 rounded font-mono text-[9.5px] border ${
-                          p.bias === "bullish"
-                            ? "text-emerald-300 border-emerald-500/30 bg-emerald-500/10"
-                            : p.bias === "bearish"
-                            ? "text-rose-300 border-rose-500/30 bg-rose-500/10"
-                            : "text-amber-300 border-amber-500/30 bg-amber-500/10"
-                        }`}
-                      >
-                        {p.name} ({p.bias})
-                      </span>
-                    ))}
-                  </div>
-                )}
-                <div className="grid grid-cols-2 gap-1 font-mono text-[9.5px]">
-                  <div className="rounded-md bg-slate-950/60 border border-slate-800 px-1.5 py-1">
-                    <div className="text-slate-500">Support</div>
-                    <div className="text-emerald-300">
-                      {autoAnalysis.nearestSupport !== undefined ? `$${autoAnalysis.nearestSupport.toFixed(2)}` : "--"}
-                    </div>
-                  </div>
-                  <div className="rounded-md bg-slate-950/60 border border-slate-800 px-1.5 py-1">
-                    <div className="text-slate-500">Resistance</div>
-                    <div className="text-rose-300">
-                      {autoAnalysis.nearestResistance !== undefined ? `$${autoAnalysis.nearestResistance.toFixed(2)}` : "--"}
-                    </div>
-                  </div>
-                </div>
-                {autoAnalysis.reasons.length > 0 && (
-                  <ul className="space-y-0.5">
-                    {autoAnalysis.reasons.slice(0, 3).map((r, i) => (
-                      <li key={i} className="flex gap-1 text-slate-400 text-[10px]">
-                        <span className={r.weight >= 0 ? "text-emerald-400" : "text-rose-400"}>
-                          {r.weight > 0 ? "+" : r.weight < 0 ? "−" : "•"}
-                        </span>
-                        <span>{r.text}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {autoAnalysis.invalidation !== undefined && (
-                  <div className="text-[9.5px] font-mono text-slate-500">
-                    Watch level: <span className="text-slate-300">$${autoAnalysis.invalidation.toFixed(2)}</span>
-                  </div>
-                )}
-                <p className="text-[9px] text-slate-500">Analysis only. It does not place orders.</p>
-              </div>
-            )}
-          </div>
-        )}
-
         {/* Active Indicator Legend */}
         <div className="absolute top-2 left-3 flex items-center gap-2.5 text-[10px] font-mono pointer-events-none z-20 flex-wrap">
           {indicators.ema9.enabled && <span className="text-amber-400">● EMA {indicators.ema9.period}</span>}
@@ -1994,6 +2706,33 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
           <div ref={subContainerRef} className="w-full h-[115px]" />
         </div>
       )}
+
+      {/* Drag handle to resize the chart height (double-click resets) */}
+      <div
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Drag to resize chart height"
+        title="Drag up or down to resize the chart. Double-click to reset."
+        onPointerDown={beginHeightResize}
+        onDoubleClick={resetChartHeight}
+        className={`group relative h-3 w-full shrink-0 cursor-ns-resize touch-none select-none flex items-center justify-center border-t transition-colors ${
+          resizingHeight
+            ? "border-amber-500/60 bg-amber-500/15"
+            : "border-slate-800/80 bg-slate-950/60 hover:bg-amber-500/10"
+        }`}
+      >
+        <div
+          className={`h-1 w-14 rounded-full transition-colors ${
+            resizingHeight ? "bg-amber-400" : "bg-slate-700 group-hover:bg-amber-400/70"
+          }`}
+        />
+        <span className="absolute right-3 text-[9px] font-mono text-slate-500 group-hover:text-amber-300">
+          {resizingHeight ? `Drag height · ${chartHeight}px` : `Drag to resize · ${chartHeight}px`}
+        </span>
+        <span className="absolute left-3 text-[9px] font-mono text-slate-600 group-hover:text-amber-300/80">
+          ⤢
+        </span>
+      </div>
     </div>
   );
 };

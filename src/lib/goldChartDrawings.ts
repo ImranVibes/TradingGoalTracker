@@ -144,3 +144,9 @@ export function translateDrawing(
   });
   return { ...drawing, points };
 }
+
+/** Snaps drawing anchor times to the nearest candle, except horizontal lines (price only). */
+export function snapDrawingTime(drawing: ChartDrawing, mapper: BarTimeMapper): ChartDrawing {
+  if (drawing.type === "hline") return drawing;
+  return { ...drawing, points: drawing.points.map((p) => ({ ...p, time: mapper.snapTime(p.time) })) };
+}

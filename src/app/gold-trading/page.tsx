@@ -2224,7 +2224,7 @@ export default function GoldTradingPortalPage() {
               onClosePos={closePos}
               orderBusy={orderBusy}
               liveMarkPrice={liveBid || undefined}
-              liveSpread={liveSpread}
+              liveSpread={liveSpread} macroDxyChangePct={newsState?.macro?.dxyChangePct ?? null} macroUs10yChangePct={newsState?.macro?.us10yChangePct ?? null} macroUs10yYield={newsState?.macro?.us10yYield ?? null}
               contractSize={binanceActive ? 1 : 100}
               orderPreview={
                 hoveredOrderSide && (liveBid > 0 || Number(triggerPrice) > 0)
