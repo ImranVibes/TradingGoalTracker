@@ -289,8 +289,8 @@ export async function connectMt5Account(cfg: StoredGoldMt5Config, plainPassword?
  */
 const lastConnectAttemptByAccount = new Map<string, number>();
 let connectInFlight: Promise<any> | null = null;
-const CONNECT_COOLDOWN_MS = 3 * 60 * 1000;
-const BOOT_RETRY_COOLDOWN_MS = 30 * 1000;
+const CONNECT_COOLDOWN_MS = 10 * 60 * 1000;
+const BOOT_RETRY_COOLDOWN_MS = 90 * 1000;
 
 function isMt5DisconnectError(err: any): boolean {
   const msg = String(err?.message || "").toLowerCase();
@@ -310,11 +310,24 @@ function isMt5DisconnectError(err: any): boolean {
 }
 
 export async function ensureMt5Connected(cfg: StoredGoldMt5Config): Promise<boolean> {
+  let health: { connected?: boolean; starting?: boolean; initializing?: boolean; status?: string } | null = null;
   try {
-    const health = await mt5Fetch<{ connected?: boolean }>(cfg, "GET", "/health", undefined, 8000);
+    health = await mt5Fetch<{ connected?: boolean; starting?: boolean; initializing?: boolean; status?: string }>(
+      cfg,
+      "GET",
+      "/health",
+      undefined,
+      8000
+    );
     if (health?.connected) return true;
+    const hStatus = String(health?.status || "").toLowerCase();
+    if (health?.starting || health?.initializing || hStatus === "starting" || hStatus === "initializing" || hStatus === "connecting") {
+      // Bridge is actively starting/logging in — never interrupt it with a fresh POST /connect
+      return false;
+    }
   } catch {
-    // Bridge may still be booting or unreachable — fall through to cooldown-gated reconnect attempt
+    // If /health itself timed out or failed, the bridge is busy/restarting — do NOT hammer POST /connect
+    return false;
   }
   if (connectInFlight) return false;
   const acctKey = `${cfg.server}|${cfg.login}`;
@@ -325,8 +338,11 @@ export async function ensureMt5Connected(cfg: StoredGoldMt5Config): Promise<bool
     .catch((err) => {
       const msg = String(err?.message || "");
       if (msg.includes("Installing") || msg.includes("503")) {
-        // Allow faster retry while terminal is booting/installing
+        // Allow retry after boot wait while terminal is installing
         lastConnectAttemptByAccount.set(acctKey, Date.now() - (CONNECT_COOLDOWN_MS - BOOT_RETRY_COOLDOWN_MS));
+      } else {
+        // Stamp cooldown from completion time so a 240s timeout never immediately re-triggers /connect
+        lastConnectAttemptByAccount.set(acctKey, Date.now());
       }
       console.error("[MT5] Background reconnect failed:", msg);
     })
