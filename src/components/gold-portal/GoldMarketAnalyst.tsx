@@ -51,7 +51,7 @@ import {
 const ANALYST_TFS = ["1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d"] as const;
 const CARD_PREFS_KEY = "gold_analyst_card_prefs_v1";
 const LAYER_PREFS_KEY = "gold_analyst_layers_v1";
-const VIEW_MODE_KEY = "gold_analyst_view_mode_v1";
+const VIEW_MODE_KEY = "gold_analyst_view_mode_v2";
 
 const DEFAULT_LAYERS: AnalysisChartLayers = {
   levels: true,
@@ -152,12 +152,12 @@ export const GoldMarketAnalyst: React.FC<GoldMarketAnalystProps> = ({
   const [tapeEnabled, setTapeEnabled] = useState(true);
   const [showCardFilter, setShowCardFilter] = useState(false);
   const [viewMode, setViewMode] = useState<"easy" | "full">(() => {
-    if (typeof window === "undefined") return "easy";
+    if (typeof window === "undefined") return "full";
     try {
       const raw = localStorage.getItem(VIEW_MODE_KEY);
-      return raw === "full" ? "full" : "easy";
+      return raw === "easy" ? "easy" : "full";
     } catch {
-      return "easy";
+      return "full";
     }
   });
 
@@ -1031,9 +1031,8 @@ export const GoldMarketAnalyst: React.FC<GoldMarketAnalystProps> = ({
         />
       </div>
 
-      {/* EASY VIEW (Big, Plain-English Cards) vs FULL DETAILS (All 11 Institutional Cards) */}
-      {viewMode === "easy" ? (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+      {/* 3 BIG PLAIN-ENGLISH QUICK-READ CARDS (Always Visible Right Under Chart) */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
           <div className="rounded-2xl border border-slate-700 bg-[#0b1322] p-5 space-y-3">
             <h3 className="text-lg font-black text-white">1. What Is Happening?</h3>
             <p className="text-base text-slate-100 leading-relaxed">{verdict.briefing}</p>
@@ -1113,9 +1112,8 @@ export const GoldMarketAnalyst: React.FC<GoldMarketAnalystProps> = ({
             </ul>
           </div>
         </div>
-      ) : null}
 
-      {/* 11 Institutional Analyst Cards (Shown in Full Details mode) */}
+      {/* 11 Institutional Analyst Cards (Always Visible by Default; Large High-Contrast Text) */}
       {viewMode === "full" && (
       <GoldAnalystCards
         verdict={verdict}
