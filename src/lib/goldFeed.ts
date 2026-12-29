@@ -83,10 +83,9 @@ export async function fetchGoldFeed(
 ): Promise<GoldFeedResult> {
   const customMin = CUSTOM_MINUTE_TFS[timeframe];
   if (customMin) {
-    // Use one shared deep 1m window (4500 bars = 69h for 13m) so 13m Donchian (211 bars)
-    // and 12m Elite (100 bars) always have enough history, with a single cached fetch.
+    // Cap at 2000 1m bars so MT5 bridge stays on its fast path (never holding _cmd_lock for 45s on 4500 bars).
     const needed1m = Math.max(400, limit * customMin);
-    const baseLimit = needed1m <= 1000 ? needed1m : 4500;
+    const baseLimit = Math.min(2000, needed1m <= 1000 ? needed1m : 2000);
     const base1m = await fetchSharedGoldFeed("1m", baseLimit);
     const resampled = resampleGoldCandlesFrom1m(base1m.candles, customMin);
     const last = resampled[resampled.length - 1];

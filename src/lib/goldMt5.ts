@@ -407,8 +407,11 @@ export async function getMt5GoldCandles(
     return shared.length > safeCount ? shared.slice(-safeCount) : shared.slice();
   }
 
-  // For 1m scans (6m/9m/11m/12m), prefetch 1500 once so every smaller request slices from cache.
-  const fetchCount = timeframe === "1m" && safeCount >= 500 ? Math.max(safeCount, 1500) : safeCount;
+  // For 1m scans (6m/9m/11m/12m/13m), prefetch 1500–2000 max so we never trigger the 45s bridge lock path (count > 2000).
+  const fetchCount =
+    timeframe === "1m"
+      ? Math.min(2000, safeCount >= 500 ? Math.max(safeCount, 1500) : safeCount)
+      : Math.min(2000, safeCount);
   const qs = `?timeframe=${encodeURIComponent(timeframe)}&count=${fetchCount}` +
     (cfg.symbol ? `&symbol=${encodeURIComponent(cfg.symbol)}` : "");
 
