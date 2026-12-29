@@ -52,6 +52,7 @@ const ANALYST_TFS = ["1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d"] as const;
 const CARD_PREFS_KEY = "gold_analyst_card_prefs_v1";
 const LAYER_PREFS_KEY = "gold_analyst_layers_v1";
 const VIEW_MODE_KEY = "gold_analyst_view_mode_v2";
+const EXNESS_OFFSET_KEY = "gold_analyst_exness_offset_v1";
 
 const DEFAULT_LAYERS: AnalysisChartLayers = {
   levels: true,
@@ -160,6 +161,22 @@ export const GoldMarketAnalyst: React.FC<GoldMarketAnalystProps> = ({
       return "full";
     }
   });
+  const [exnessOffset, setExnessOffset] = useState<number>(() => {
+    if (typeof window === "undefined") return 0;
+    try {
+      const raw = Number(localStorage.getItem(EXNESS_OFFSET_KEY));
+      return Number.isFinite(raw) ? raw : 0;
+    } catch {
+      return 0;
+    }
+  });
+  const [exnessInput, setExnessInput] = useState<string>("");
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(EXNESS_OFFSET_KEY, String(exnessOffset));
+    } catch {}
+  }, [exnessOffset]);
 
   useEffect(() => {
     try {
@@ -673,6 +690,13 @@ export const GoldMarketAnalyst: React.FC<GoldMarketAnalystProps> = ({
     [verdict.whyNotToTrade]
   );
 
+  const fmtPx = (v: number) => `$${(v + exnessOffset).toFixed(2)}`;
+  const applyExnessMatch = () => {
+    const val = Number(exnessInput);
+    if (!Number.isFinite(val) || val <= 0 || lastPrice <= 0) return;
+    setExnessOffset(Number((val - lastPrice).toFixed(2)));
+  };
+
   return (
     <div className="flex-1 p-3 sm:p-5 space-y-4">
       {/* GIANT AT-A-GLANCE HERO BANNER (High Contrast, Built for Quick Reading) */}
@@ -765,28 +789,62 @@ export const GoldMarketAnalyst: React.FC<GoldMarketAnalystProps> = ({
 
         {/* 4 Big High-Contrast Number Tiles */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="rounded-xl border border-slate-700 bg-slate-950/70 px-4 py-3">
-            <div className="text-xs font-bold uppercase text-slate-300">Gold Price</div>
-            <div className="text-2xl font-mono font-black text-white mt-0.5">
-              {lastPrice > 0 ? `$${lastPrice.toFixed(2)}` : "--"}
+          <div className="rounded-xl border border-slate-700 bg-slate-950/70 px-4 py-3 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-bold uppercase text-slate-300">
+                {exnessOffset !== 0 ? "Your Exness Price" : "Gold Price"}
+              </div>
+              {exnessOffset !== 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExnessOffset(0);
+                    setExnessInput("");
+                  }}
+                  className="text-[11px] font-mono text-amber-300 hover:underline"
+                >
+                  {exnessOffset >= 0 ? `+${exnessOffset.toFixed(2)}` : exnessOffset.toFixed(2)} Reset
+                </button>
+              )}
+            </div>
+            <div className="text-2xl font-mono font-black text-white leading-tight">
+              {lastPrice > 0 ? fmtPx(lastPrice) : "--"}
+            </div>
+            <div className="flex items-center gap-1.5 pt-0.5">
+              <input
+                type="number"
+                step="0.01"
+                value={exnessInput}
+                onChange={(e) => setExnessInput(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && applyExnessMatch()}
+                placeholder="Type Exness price"
+                className="w-full min-w-0 rounded-lg border border-slate-600 bg-slate-900 px-2 py-1 text-xs font-mono text-white placeholder:text-slate-400 focus:border-amber-400 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={applyExnessMatch}
+                className="shrink-0 rounded-lg bg-amber-400 px-2 py-1 text-xs font-bold text-slate-950 hover:bg-amber-300"
+              >
+                Sync
+              </button>
             </div>
           </div>
           <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/30 px-4 py-3">
             <div className="text-xs font-bold uppercase text-emerald-300">Buy Target (TP1)</div>
             <div className="text-2xl font-mono font-black text-emerald-200 mt-0.5">
-              ${verdict.bullishScenario.targets.tp1.toFixed(2)}
+              {fmtPx(verdict.bullishScenario.targets.tp1)}
             </div>
             <div className="text-xs font-mono text-emerald-300/90 mt-0.5">
-              Stop below: ${verdict.bullishScenario.invalidation.toFixed(2)}
+              Stop below: {fmtPx(verdict.bullishScenario.invalidation)}
             </div>
           </div>
           <div className="rounded-xl border border-rose-500/40 bg-rose-950/30 px-4 py-3">
             <div className="text-xs font-bold uppercase text-rose-300">Sell Target (TP1)</div>
             <div className="text-2xl font-mono font-black text-rose-200 mt-0.5">
-              ${verdict.bearishScenario.targets.tp1.toFixed(2)}
+              {fmtPx(verdict.bearishScenario.targets.tp1)}
             </div>
             <div className="text-xs font-mono text-rose-300/90 mt-0.5">
-              Stop above: ${verdict.bearishScenario.invalidation.toFixed(2)}
+              Stop above: {fmtPx(verdict.bearishScenario.invalidation)}
             </div>
           </div>
           <div className="rounded-xl border border-amber-500/40 bg-amber-950/25 px-4 py-3">
@@ -1064,18 +1122,18 @@ export const GoldMarketAnalyst: React.FC<GoldMarketAnalystProps> = ({
               <div className="rounded-xl bg-slate-950/70 p-3">
                 <div className="text-xs font-sans font-bold text-slate-300">Entry Zone</div>
                 <div className="text-white font-bold mt-0.5">
-                  ${verdict.bullishScenario.entryZone.from.toFixed(2)} – ${verdict.bullishScenario.entryZone.to.toFixed(2)}
+                  {fmtPx(verdict.bullishScenario.entryZone.from)} – {fmtPx(verdict.bullishScenario.entryZone.to)}
                 </div>
               </div>
               <div className="rounded-xl bg-slate-950/70 p-3">
                 <div className="text-xs font-sans font-bold text-slate-300">Stop Loss</div>
-                <div className="text-amber-300 font-bold mt-0.5">${verdict.bullishScenario.invalidation.toFixed(2)}</div>
+                <div className="text-amber-300 font-bold mt-0.5">{fmtPx(verdict.bullishScenario.invalidation)}</div>
               </div>
             </div>
             <div className="rounded-xl bg-slate-950/70 p-3 text-sm sm:text-base font-mono">
               <div className="text-xs font-sans font-bold text-slate-300">Targets</div>
               <div className="text-emerald-200 font-bold mt-0.5">
-                TP1 ${verdict.bullishScenario.targets.tp1.toFixed(2)} &nbsp;|&nbsp; TP2 ${verdict.bullishScenario.targets.tp2.toFixed(2)}
+                TP1 {fmtPx(verdict.bullishScenario.targets.tp1)} &nbsp;|&nbsp; TP2 {fmtPx(verdict.bullishScenario.targets.tp2)}
               </div>
             </div>
             <ul className="space-y-1.5 text-sm sm:text-base text-slate-100">
@@ -1091,18 +1149,18 @@ export const GoldMarketAnalyst: React.FC<GoldMarketAnalystProps> = ({
               <div className="rounded-xl bg-slate-950/70 p-3">
                 <div className="text-xs font-sans font-bold text-slate-300">Entry Zone</div>
                 <div className="text-white font-bold mt-0.5">
-                  ${verdict.bearishScenario.entryZone.from.toFixed(2)} – ${verdict.bearishScenario.entryZone.to.toFixed(2)}
+                  {fmtPx(verdict.bearishScenario.entryZone.from)} – {fmtPx(verdict.bearishScenario.entryZone.to)}
                 </div>
               </div>
               <div className="rounded-xl bg-slate-950/70 p-3">
                 <div className="text-xs font-sans font-bold text-slate-300">Stop Loss</div>
-                <div className="text-amber-300 font-bold mt-0.5">${verdict.bearishScenario.invalidation.toFixed(2)}</div>
+                <div className="text-amber-300 font-bold mt-0.5">{fmtPx(verdict.bearishScenario.invalidation)}</div>
               </div>
             </div>
             <div className="rounded-xl bg-slate-950/70 p-3 text-sm sm:text-base font-mono">
               <div className="text-xs font-sans font-bold text-slate-300">Targets</div>
               <div className="text-rose-200 font-bold mt-0.5">
-                TP1 ${verdict.bearishScenario.targets.tp1.toFixed(2)} &nbsp;|&nbsp; TP2 ${verdict.bearishScenario.targets.tp2.toFixed(2)}
+                TP1 {fmtPx(verdict.bearishScenario.targets.tp1)} &nbsp;|&nbsp; TP2 {fmtPx(verdict.bearishScenario.targets.tp2)}
               </div>
             </div>
             <ul className="space-y-1.5 text-sm sm:text-base text-slate-100">
