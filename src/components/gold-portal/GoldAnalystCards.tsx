@@ -84,13 +84,13 @@ function biasBg(bias: string): string {
 function SourceBadge({ provenance, symbol, isTape }: { provenance: OrderFlowProvenance; symbol?: string; isTape?: boolean }) {
   if (provenance === "REAL_TAPE" && isTape !== false) {
     return (
-      <span className="px-1.5 py-0.5 rounded border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 text-[9px] font-mono whitespace-nowrap">
+      <span className="px-1.5 py-0.5 rounded border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 text-xs font-mono whitespace-nowrap">
         REAL TAPE • BINANCE {symbol || "XAUUSDT"}
       </span>
     );
   }
   return (
-    <span className="px-1.5 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 text-amber-300 text-[9px] font-mono whitespace-nowrap">
+    <span className="px-1.5 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 text-amber-300 text-xs font-mono whitespace-nowrap">
       OHLC PROXY (ESTIMATED)
     </span>
   );
@@ -98,7 +98,7 @@ function SourceBadge({ provenance, symbol, isTape }: { provenance: OrderFlowProv
 
 function NoTape({ label }: { label: string }) {
   return (
-    <div className="text-[11px] text-amber-300/90 bg-amber-500/10 border border-amber-500/25 rounded-lg px-3 py-2">
+    <div className="text-sm text-amber-300/90 bg-amber-500/10 border border-amber-500/25 rounded-lg px-3 py-2">
       {label} — no real Binance tape/depth is available. This card is NOT filled with fabricated values from candles.
     </div>
   );
@@ -124,13 +124,13 @@ function Card({
     <section className="rounded-xl border border-slate-800/90 bg-[#0a101c] overflow-hidden">
       <header className="flex items-center justify-between gap-2 px-3 py-2 bg-slate-900/70 border-b border-slate-800/80">
         <div className="flex items-center gap-2 min-w-0">
-          <h3 className="text-[11px] font-semibold tracking-wide text-slate-200 uppercase truncate">{title}</h3>
+          <h3 className="text-sm font-semibold tracking-wide text-slate-200 uppercase truncate">{title}</h3>
           {badge}
         </div>
         <button
           type="button"
           onClick={() => onToggleCollapse(id)}
-          className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 shrink-0"
+          className="text-xs font-mono px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 shrink-0"
         >
           {collapsed ? "Expand" : "Collapse"}
         </button>
@@ -142,7 +142,7 @@ function Card({
 
 function Row({ label, value, accent }: { label: string; value: React.ReactNode; accent?: string }) {
   return (
-    <div className="flex items-center justify-between gap-2 text-[11px]">
+    <div className="flex items-center justify-between gap-2 text-sm">
       <span className="text-slate-400">{label}</span>
       <span className={`font-mono ${accent || "text-slate-200"}`}>{value}</span>
     </div>
@@ -157,7 +157,7 @@ function SubScoreBars({ subs }: { subs: AnalystSubScore[] }) {
         const color = s.score >= 54 ? "bg-emerald-400" : s.score <= 46 ? "bg-rose-400" : "bg-slate-500";
         return (
           <div key={s.key}>
-            <div className="flex items-center justify-between text-[10px] font-mono">
+            <div className="flex items-center justify-between text-xs font-mono">
               <span className="text-slate-300">
                 {s.label}
                 {s.effectiveWeight < s.weight ? (
@@ -177,7 +177,7 @@ function SubScoreBars({ subs }: { subs: AnalystSubScore[] }) {
               />
             </div>
             {s.reasons.length > 0 && (
-              <div className="text-[10px] text-slate-500 leading-snug mt-0.5">{s.reasons[0]}</div>
+              <div className="text-xs text-slate-300 leading-snug mt-0.5">{s.reasons[0]}</div>
             )}
           </div>
         );
@@ -190,26 +190,26 @@ function ScenarioColumn({ plan, accent }: { plan: ScenarioPlan; accent: "bull" |
   const isBull = accent === "bull";
   return (
     <div className={`rounded-lg border p-2.5 space-y-2 ${isBull ? "border-emerald-500/25 bg-emerald-500/[0.04]" : "border-rose-500/25 bg-rose-500/[0.04]"}`}>
-      <div className={`text-[11px] font-semibold ${isBull ? "text-emerald-300" : "text-rose-300"}`}>{plan.title}</div>
-      <div className="grid grid-cols-2 gap-1.5 text-[10px] font-mono">
+      <div className={`text-sm font-semibold ${isBull ? "text-emerald-300" : "text-rose-300"}`}>{plan.title}</div>
+      <div className="grid grid-cols-2 gap-1.5 text-xs font-mono">
         <div className="bg-slate-900/70 rounded px-2 py-1">
-          <div className="text-slate-500">Entry zone</div>
+          <div className="text-slate-300">Entry zone</div>
           <div className="text-slate-200">
             {fmt(plan.entryZone.from)} – {fmt(plan.entryZone.to)}
           </div>
         </div>
         <div className="bg-slate-900/70 rounded px-2 py-1">
-          <div className="text-slate-500">Invalidation</div>
+          <div className="text-slate-300">Invalidation</div>
           <div className="text-amber-300">{fmt(plan.invalidation)}</div>
         </div>
         <div className="bg-slate-900/70 rounded px-2 py-1">
-          <div className="text-slate-500">TP1 / TP2 / TP3</div>
+          <div className="text-slate-300">TP1 / TP2 / TP3</div>
           <div className="text-slate-200">
             {fmt(plan.targets.tp1)} / {fmt(plan.targets.tp2)} / {fmt(plan.targets.tp3)}
           </div>
         </div>
         <div className="bg-slate-900/70 rounded px-2 py-1">
-          <div className="text-slate-500">R:R to TP1</div>
+          <div className="text-slate-300">R:R to TP1</div>
           <div className="text-slate-200">
             {(() => {
               const entry = (plan.entryZone.from + plan.entryZone.to) / 2;
@@ -221,10 +221,10 @@ function ScenarioColumn({ plan, accent }: { plan: ScenarioPlan; accent: "bull" |
         </div>
       </div>
       <div>
-        <div className="text-[10px] uppercase tracking-wide text-slate-500 mb-1">Trigger conditions</div>
+        <div className="text-xs uppercase tracking-wide text-slate-300 mb-1">Trigger conditions</div>
         <ul className="space-y-1">
           {plan.triggerConditions.map((c, i) => (
-            <li key={i} className="text-[10.5px] text-slate-300 leading-snug flex gap-1.5">
+            <li key={i} className="text-sm text-slate-300 leading-snug flex gap-1.5">
               <span className="text-slate-600">▸</span>
               <span>{c}</span>
             </li>
@@ -232,12 +232,12 @@ function ScenarioColumn({ plan, accent }: { plan: ScenarioPlan; accent: "bull" |
         </ul>
       </div>
       <div>
-        <div className="text-[10px] uppercase tracking-wide text-slate-500 mb-1">Confirmation checklist</div>
+        <div className="text-xs uppercase tracking-wide text-slate-300 mb-1">Confirmation checklist</div>
         <div className="space-y-0.5">
           {plan.confirmationChecklist.map((c, i) => (
-            <div key={i} className="flex items-start gap-1.5 text-[10.5px]">
+            <div key={i} className="flex items-start gap-1.5 text-sm">
               <span className={c.passed ? "text-emerald-400" : "text-rose-400"}>{c.passed ? "✓" : "✕"}</span>
-              <span className={c.passed ? "text-slate-300" : "text-slate-500"}>{c.label}</span>
+              <span className={c.passed ? "text-slate-300" : "text-slate-300"}>{c.label}</span>
             </div>
           ))}
         </div>
@@ -268,7 +268,7 @@ function Sparkline({ values, height = 44 }: { values: number[]; height?: number 
 function profileBlock(p: ExtendedVolumeProfile | null, title: string) {
   if (!p) {
     return (
-      <div className="rounded-lg border border-slate-800 bg-slate-900/50 px-2.5 py-2 text-[10.5px] text-slate-500">
+      <div className="rounded-lg border border-slate-800 bg-slate-900/50 px-2.5 py-2 text-sm text-slate-300">
         {title}: not enough candles.
       </div>
     );
@@ -276,21 +276,21 @@ function profileBlock(p: ExtendedVolumeProfile | null, title: string) {
   return (
     <div className="rounded-lg border border-slate-800 bg-slate-900/50 px-2.5 py-2 space-y-1">
       <div className="flex items-center justify-between">
-        <span className="text-[10.5px] font-semibold text-slate-200">{p.label}</span>
-        <span className={`text-[9px] font-mono px-1.5 py-0.5 rounded ${p.balanceState === "BALANCED" ? "bg-slate-800 text-slate-300" : "bg-sky-500/15 text-sky-300"}`}>
+        <span className="text-sm font-semibold text-slate-200">{p.label}</span>
+        <span className={`text-xs font-mono px-1.5 py-0.5 rounded ${p.balanceState === "BALANCED" ? "bg-slate-800 text-slate-300" : "bg-sky-500/15 text-sky-300"}`}>
           {p.balanceState}
         </span>
       </div>
-      <div className="grid grid-cols-3 gap-1.5 text-[10px] font-mono">
-        <div><span className="text-slate-500">VAL </span><span className="text-slate-200">{fmt(p.val)}</span></div>
-        <div><span className="text-slate-500">POC </span><span className="text-amber-300">{fmt(p.poc)}</span></div>
-        <div><span className="text-slate-500">VAH </span><span className="text-slate-200">{fmt(p.vah)}</span></div>
+      <div className="grid grid-cols-3 gap-1.5 text-xs font-mono">
+        <div><span className="text-slate-300">VAL </span><span className="text-slate-200">{fmt(p.val)}</span></div>
+        <div><span className="text-slate-300">POC </span><span className="text-amber-300">{fmt(p.poc)}</span></div>
+        <div><span className="text-slate-300">VAH </span><span className="text-slate-200">{fmt(p.vah)}</span></div>
       </div>
-      <div className="text-[10px] text-slate-400">
+      <div className="text-xs text-slate-400">
         Migration: <span className="font-mono text-slate-200">{p.valueMigration.replace(/_/g, " ")}</span> · HVN {p.hvn.length} / LVN {p.lvn.length}
       </div>
       {p.hvn.length > 0 && (
-        <div className="text-[9.5px] font-mono text-slate-500 truncate">
+        <div className="text-xs font-mono text-slate-300 truncate">
           HVN: {p.hvn.slice(0, 4).map((h) => `$${h.price.toFixed(2)}`).join(" · ")}
         </div>
       )}
@@ -352,7 +352,7 @@ export const GoldAnalystCards: React.FC<GoldAnalystCardsProps> = (props) => {
     .slice(0, 8);
 
   return (
-    <div className="grid grid-cols-1 xl:grid-cols-2 2xl:grid-cols-3 gap-3">
+    <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
       {/* 1. Verdict */}
       {card("verdict") && (
         <Card
@@ -365,14 +365,14 @@ export const GoldAnalystCards: React.FC<GoldAnalystCardsProps> = (props) => {
           <div className="flex items-start justify-between gap-3">
             <div>
               <div className={`text-xl font-bold ${biasColor(verdict.bias)}`}>{verdict.biasLabel}</div>
-              <div className="text-[10.5px] font-mono text-slate-400">
+              <div className="text-sm font-mono text-slate-400">
                 Bias score {verdict.biasScore}/100 · Condition: <span className="text-slate-200">{verdict.conditionLabel}</span>
               </div>
             </div>
             <div className="text-right shrink-0">
-              <div className="text-[9px] uppercase tracking-wider text-slate-500">Confidence</div>
+              <div className="text-xs uppercase tracking-wider text-slate-300">Confidence</div>
               <div className="text-2xl font-mono font-bold text-amber-300">{verdict.confidence}%</div>
-              <div className="text-[9px] font-mono text-slate-400">Quality: {verdict.dataQuality}</div>
+              <div className="text-xs font-mono text-slate-400">Quality: {verdict.dataQuality}</div>
             </div>
           </div>
 
@@ -402,13 +402,13 @@ export const GoldAnalystCards: React.FC<GoldAnalystCardsProps> = (props) => {
               );
             })}
           </div>
-          <div className="flex justify-between text-[8.5px] font-mono text-slate-500">
+          <div className="flex justify-between text-xs font-mono text-slate-300">
             <span>Extreme Bearish</span>
             <span>Neutral / Chop</span>
             <span>Extreme Bullish</span>
           </div>
 
-          <div className="rounded-lg bg-slate-900/70 border border-slate-800 px-3 py-2 text-[11px] leading-relaxed text-slate-200">
+          <div className="rounded-lg bg-slate-900/70 border border-slate-800 px-3 py-2 text-sm leading-relaxed text-slate-200">
             {verdict.briefing}
           </div>
 
@@ -419,24 +419,24 @@ export const GoldAnalystCards: React.FC<GoldAnalystCardsProps> = (props) => {
               { label: "Macro (200–500 + HTF)", v: verdict.horizon.macro },
             ].map((h) => (
               <div key={h.label} className="rounded-lg bg-slate-900/60 border border-slate-800 px-2 py-1.5">
-                <div className="text-[9px] text-slate-500">{h.label}</div>
+                <div className="text-xs text-slate-300">{h.label}</div>
                 <div className={`text-sm font-mono font-bold ${h.v >= 54 ? "text-emerald-300" : h.v <= 46 ? "text-rose-300" : "text-slate-200"}`}>{Math.round(h.v)}</div>
               </div>
             ))}
           </div>
-          <div className="text-[10px] text-slate-400">
+          <div className="text-xs text-slate-400">
             Horizon alignment: <span className="font-mono text-slate-200">{verdict.horizon.alignment}</span> — {verdict.horizon.note}
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[10px] font-mono">
-            <div className="rounded bg-slate-900/60 px-2 py-1"><div className="text-slate-500">BSL</div><div className="text-rose-300">{fmt(verdict.keyLevels.nearestBsL)}</div></div>
-            <div className="rounded bg-slate-900/60 px-2 py-1"><div className="text-slate-500">SSL</div><div className="text-emerald-300">{fmt(verdict.keyLevels.nearestSsL)}</div></div>
-            <div className="rounded bg-slate-900/60 px-2 py-1"><div className="text-slate-500">POC</div><div className="text-amber-300">{fmt(verdict.keyLevels.poc)}</div></div>
-            <div className="rounded bg-slate-900/60 px-2 py-1"><div className="text-slate-500">VAH / VAL</div><div className="text-slate-200">{fmt(verdict.keyLevels.vah)} / {fmt(verdict.keyLevels.val)}</div></div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-xs font-mono">
+            <div className="rounded bg-slate-900/60 px-2 py-1"><div className="text-slate-300">BSL</div><div className="text-rose-300">{fmt(verdict.keyLevels.nearestBsL)}</div></div>
+            <div className="rounded bg-slate-900/60 px-2 py-1"><div className="text-slate-300">SSL</div><div className="text-emerald-300">{fmt(verdict.keyLevels.nearestSsL)}</div></div>
+            <div className="rounded bg-slate-900/60 px-2 py-1"><div className="text-slate-300">POC</div><div className="text-amber-300">{fmt(verdict.keyLevels.poc)}</div></div>
+            <div className="rounded bg-slate-900/60 px-2 py-1"><div className="text-slate-300">VAH / VAL</div><div className="text-slate-200">{fmt(verdict.keyLevels.vah)} / {fmt(verdict.keyLevels.val)}</div></div>
           </div>
 
           <div>
-            <div className="text-[10px] uppercase tracking-wide text-slate-500 mb-1.5">Weighted sub-scores (0–100, 50 = neutral)</div>
+            <div className="text-xs uppercase tracking-wide text-slate-300 mb-1.5">Weighted sub-scores (0–100, 50 = neutral)</div>
             <SubScoreBars subs={verdict.subScores} />
           </div>
         </Card>
@@ -467,13 +467,13 @@ export const GoldAnalystCards: React.FC<GoldAnalystCardsProps> = (props) => {
                 <Row label="Change" value={signPct(wave.changePct)} accent={wave.changePct >= 0 ? "text-emerald-300" : "text-rose-300"} />
               </div>
               {wave.exhaustionTriggers.length > 0 && (
-                <div className="rounded border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[10.5px] text-amber-200">
+                <div className="rounded border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-sm text-amber-200">
                   Exhaustion triggers: {wave.exhaustionTriggers.join(" · ")}
                 </div>
               )}
               <ul className="space-y-1">
                 {wave.reasons.map((r, i) => (
-                  <li key={i} className="text-[10.5px] text-slate-300 leading-snug">• {r}</li>
+                  <li key={i} className="text-sm text-slate-300 leading-snug">• {r}</li>
                 ))}
               </ul>
             </>
@@ -482,12 +482,12 @@ export const GoldAnalystCards: React.FC<GoldAnalystCardsProps> = (props) => {
               <NoTape label="Tape wave unavailable" />
               {candleWave && (
                 <div className="space-y-1">
-                  <div className="text-[10px] uppercase tracking-wide text-amber-400/80">OHLC candle wave fallback (estimated)</div>
+                  <div className="text-xs uppercase tracking-wide text-amber-400/80">OHLC candle wave fallback (estimated)</div>
                   <Row label="Wave" value={`${candleWave.kind} · ${candleWave.phaseLabel}`} />
                   <Row label="Strength" value={`${candleWave.strengthScore}/100 (${candleWave.strengthLabel})`} />
                   <Row label="Health" value={candleWave.waveHealth} />
                   <Row label="Continuation" value={`${candleWave.continuationPct}%`} />
-                  <div className="text-[10.5px] text-slate-300">{candleWave.reasons.slice(0, 3).join(" · ")}</div>
+                  <div className="text-sm text-slate-300">{candleWave.reasons.slice(0, 3).join(" · ")}</div>
                 </div>
               )}
             </>
@@ -517,20 +517,20 @@ export const GoldAnalystCards: React.FC<GoldAnalystCardsProps> = (props) => {
                 <Row label="Absorption" value={delta.absorption.side === "NONE" ? "None" : delta.absorption.side.replace(/_/g, " ")} accent={delta.absorption.side === "BUYERS_ABSORBING_SELLS" ? "text-emerald-300" : delta.absorption.side === "SELLERS_ABSORBING_BUYS" ? "text-rose-300" : "text-slate-300"} />
               </div>
               <div>
-                <div className="text-[10px] uppercase tracking-wide text-slate-500 mb-0.5">Rolling CVD</div>
+                <div className="text-xs uppercase tracking-wide text-slate-300 mb-0.5">Rolling CVD</div>
                 <Sparkline values={delta.bars.slice(-40).map((b) => b.cvd)} />
               </div>
-              <div className={`rounded-lg border px-2.5 py-1.5 text-[10.5px] ${delta.divergence.detected ? "border-amber-500/35 bg-amber-500/10 text-amber-200" : "border-slate-800 bg-slate-900/50 text-slate-400"}`}>
+              <div className={`rounded-lg border px-2.5 py-1.5 text-sm ${delta.divergence.detected ? "border-amber-500/35 bg-amber-500/10 text-amber-200" : "border-slate-800 bg-slate-900/50 text-slate-400"}`}>
                 <span className="font-semibold">CVD divergence: </span>
                 {delta.divergence.detected ? `${delta.divergence.kind} · ${delta.divergence.strength} — ` : ""}
                 {delta.divergence.note}
               </div>
               {delta.absorption.side !== "NONE" && (
-                <div className="text-[10.5px] text-slate-300">{delta.absorption.note} (strength {delta.absorption.strength}/100)</div>
+                <div className="text-sm text-slate-300">{delta.absorption.note} (strength {delta.absorption.strength}/100)</div>
               )}
               <ul className="space-y-0.5">
                 {delta.reasons.slice(0, 4).map((r, i) => (
-                  <li key={i} className="text-[10px] text-slate-400 leading-snug">• {r}</li>
+                  <li key={i} className="text-xs text-slate-400 leading-snug">• {r}</li>
                 ))}
               </ul>
             </>
@@ -551,13 +551,13 @@ export const GoldAnalystCards: React.FC<GoldAnalystCardsProps> = (props) => {
         >
           {footprint && footprint.available && footprint.latest ? (
             <>
-              <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
+              <div className="flex items-center justify-between text-xs font-mono text-slate-400">
                 <span>Tick ${footprint.tickUsd} · ratio ≥ 3x · stacked ≥ 3</span>
                 <span>Latest bar: {new Date(footprint.latest.barStart).toISOString().slice(11, 19)} UTC</span>
               </div>
               <div className="max-h-56 overflow-y-auto rounded-lg border border-slate-800">
-                <table className="w-full text-[10px] font-mono">
-                  <thead className="sticky top-0 bg-slate-900 text-slate-500">
+                <table className="w-full text-xs font-mono">
+                  <thead className="sticky top-0 bg-slate-900 text-slate-300">
                     <tr>
                       <th className="text-left px-1.5 py-1">Price</th>
                       <th className="text-right px-1.5 py-1 text-emerald-300">Bid x Ask</th>
@@ -590,7 +590,7 @@ export const GoldAnalystCards: React.FC<GoldAnalystCardsProps> = (props) => {
               </div>
               <ul className="space-y-0.5">
                 {footprint.narrative.map((n, i) => (
-                  <li key={i} className="text-[10.5px] text-slate-300 leading-snug">• {n}</li>
+                  <li key={i} className="text-sm text-slate-300 leading-snug">• {n}</li>
                 ))}
               </ul>
             </>
@@ -619,18 +619,18 @@ export const GoldAnalystCards: React.FC<GoldAnalystCardsProps> = (props) => {
               </div>
 
               <div>
-                <div className="text-[10px] uppercase tracking-wide text-slate-500 mb-1">Step-back feed — executed vs cancelled</div>
+                <div className="text-xs uppercase tracking-wide text-slate-300 mb-1">Step-back feed — executed vs cancelled</div>
                 {depth.stepBackFeed.length === 0 ? (
-                  <div className="text-[10.5px] text-slate-500">No significant depth change since the previous snapshot.</div>
+                  <div className="text-sm text-slate-300">No significant depth change since the previous snapshot.</div>
                 ) : (
                   <div className="max-h-40 overflow-y-auto space-y-0.5">
                     {depth.stepBackFeed.slice(0, 12).map((s, i) => (
-                      <div key={`${s.side}_${s.price}_${i}`} className="flex items-center justify-between gap-2 text-[10px] font-mono bg-slate-900/60 rounded px-2 py-1">
+                      <div key={`${s.side}_${s.price}_${i}`} className="flex items-center justify-between gap-2 text-xs font-mono bg-slate-900/60 rounded px-2 py-1">
                         <span className={s.side === "BID" ? "text-emerald-300" : "text-rose-300"}>{s.side} {s.price.toFixed(2)}</span>
                         <span className="text-slate-400">
-                          Δrest {s.restingReduction.toFixed(2)} · exec {s.executedQty.toFixed(2)} · <span className={s.cancelledQty > 0 ? "text-amber-300" : "text-slate-500"}>cancelled {s.cancelledQty.toFixed(2)}</span>
+                          Δrest {s.restingReduction.toFixed(2)} · exec {s.executedQty.toFixed(2)} · <span className={s.cancelledQty > 0 ? "text-amber-300" : "text-slate-300"}>cancelled {s.cancelledQty.toFixed(2)}</span>
                         </span>
-                        <span className={`px-1 rounded text-[9px] ${s.classification === "PULLED_CANCELLED" ? "bg-amber-500/15 text-amber-300" : s.classification === "STACKED" ? "bg-emerald-500/15 text-emerald-300" : "bg-slate-800 text-slate-400"}`}>
+                        <span className={`px-1 rounded text-xs ${s.classification === "PULLED_CANCELLED" ? "bg-amber-500/15 text-amber-300" : s.classification === "STACKED" ? "bg-emerald-500/15 text-emerald-300" : "bg-slate-800 text-slate-400"}`}>
                           {s.classification.replace(/_/g, " ")}
                         </span>
                       </div>
@@ -640,15 +640,15 @@ export const GoldAnalystCards: React.FC<GoldAnalystCardsProps> = (props) => {
               </div>
 
               <div>
-                <div className="text-[10px] uppercase tracking-wide text-slate-500 mb-1">Spoof-like pull alerts</div>
+                <div className="text-xs uppercase tracking-wide text-slate-300 mb-1">Spoof-like pull alerts</div>
                 {depth.spoofAlerts.length === 0 ? (
-                  <div className="text-[10.5px] text-slate-500">No spoof-like wall pull detected.</div>
+                  <div className="text-sm text-slate-300">No spoof-like wall pull detected.</div>
                 ) : (
                   <div className="space-y-1">
                     {depth.spoofAlerts.slice(0, 4).map((a, i) => (
-                      <div key={i} className="rounded border border-rose-500/35 bg-rose-500/10 px-2.5 py-1.5 text-[10.5px] text-rose-200">
+                      <div key={i} className="rounded border border-rose-500/35 bg-rose-500/10 px-2.5 py-1.5 text-sm text-rose-200">
                         <span className="font-mono font-bold">{a.label}</span> · {a.side} ${a.price.toFixed(2)} · {a.cancelRatioPct}% cancelled ({a.cancelledQty.toFixed(2)}) vs {a.executedQty.toFixed(2)} filled
-                        <div className="text-[10px] text-rose-200/80 mt-0.5">{a.note}</div>
+                        <div className="text-xs text-rose-200/80 mt-0.5">{a.note}</div>
                       </div>
                     ))}
                   </div>
@@ -685,7 +685,7 @@ export const GoldAnalystCards: React.FC<GoldAnalystCardsProps> = (props) => {
                   { label: "Top 25", v: depth.imbalanceTop25Pct },
                   { label: "Top 50", v: depth.imbalanceTop50Pct },
                 ].map((x) => (
-                  <div key={x.label} className="flex items-center gap-2 text-[10px] font-mono">
+                  <div key={x.label} className="flex items-center gap-2 text-xs font-mono">
                     <span className="w-12 text-slate-400">{x.label}</span>
                     <div className="relative flex-1 h-2 rounded bg-slate-800">
                       <div className="absolute left-1/2 top-0 bottom-0 w-px bg-slate-600" />
@@ -699,23 +699,23 @@ export const GoldAnalystCards: React.FC<GoldAnalystCardsProps> = (props) => {
                 ))}
               </div>
               <div>
-                <div className="text-[10px] uppercase tracking-wide text-slate-500 mb-1">Large resting walls</div>
+                <div className="text-xs uppercase tracking-wide text-slate-300 mb-1">Large resting walls</div>
                 {depth.walls.length === 0 ? (
-                  <div className="text-[10.5px] text-slate-500">No percentile wall near mid.</div>
+                  <div className="text-sm text-slate-300">No percentile wall near mid.</div>
                 ) : (
                   <div className="max-h-36 overflow-y-auto space-y-0.5">
                     {depth.walls.slice(0, 10).map((w, i) => (
-                      <div key={i} className="flex items-center justify-between text-[10px] font-mono bg-slate-900/60 rounded px-2 py-1">
+                      <div key={i} className="flex items-center justify-between text-xs font-mono bg-slate-900/60 rounded px-2 py-1">
                         <span className={w.side === "BID" ? "text-emerald-300" : "text-rose-300"}>{w.side} ${w.price.toFixed(2)}</span>
                         <span className="text-slate-300">qty {w.qty.toFixed(2)}</span>
-                        <span className="text-slate-500">${w.distanceUsd.toFixed(2)} away</span>
-                        <span className={`${w.changeKind === "STACKING" ? "text-emerald-300" : w.changeKind === "PULLING" ? "text-rose-300" : "text-slate-500"}`}>{w.changeKind}</span>
+                        <span className="text-slate-300">${w.distanceUsd.toFixed(2)} away</span>
+                        <span className={`${w.changeKind === "STACKING" ? "text-emerald-300" : w.changeKind === "PULLING" ? "text-rose-300" : "text-slate-300"}`}>{w.changeKind}</span>
                       </div>
                     ))}
                   </div>
                 )}
               </div>
-              <div className="text-[10px] text-slate-400">{depth.note}</div>
+              <div className="text-xs text-slate-400">{depth.note}</div>
             </>
           ) : (
             <NoTape label="DOM / Depth card" />
@@ -728,7 +728,7 @@ export const GoldAnalystCards: React.FC<GoldAnalystCardsProps> = (props) => {
         <Card id="liquidity" title={ANALYST_CARD_DEFS[6].title} prefs={prefs} onToggleCollapse={onToggleCollapse}>
           {liquidity && liquidity.available ? (
             <>
-              <div className="grid grid-cols-3 gap-1.5 text-[10px] font-mono">
+              <div className="grid grid-cols-3 gap-1.5 text-xs font-mono">
                 {[
                   { l: "PDH", v: liquidity.pdh, c: "text-rose-300" },
                   { l: "PDL", v: liquidity.pdl, c: "text-emerald-300" },
@@ -738,13 +738,13 @@ export const GoldAnalystCards: React.FC<GoldAnalystCardsProps> = (props) => {
                   { l: "EQL", v: liquidity.eql[0] ?? null, c: "text-emerald-300" },
                 ].map((x) => (
                   <div key={x.l} className="rounded bg-slate-900/60 px-2 py-1">
-                    <div className="text-slate-500">{x.l}</div>
+                    <div className="text-slate-300">{x.l}</div>
                     <div className={x.c}>{fmt(x.v)}</div>
                   </div>
                 ))}
               </div>
               {liquidity.sessions.length > 0 && (
-                <div className="text-[10px] font-mono text-slate-300">
+                <div className="text-xs font-mono text-slate-300">
                   Prev sessions:{" "}
                   {liquidity.sessions
                     .filter((s) => s.high !== null)
@@ -758,19 +758,19 @@ export const GoldAnalystCards: React.FC<GoldAnalystCardsProps> = (props) => {
                   .sort((a, b) => Math.abs(a.price - liquidity.lastPrice) - Math.abs(b.price - liquidity.lastPrice))
                   .slice(0, 14)
                   .map((p) => (
-                    <div key={p.id} className="flex items-center justify-between text-[10px] font-mono bg-slate-900/60 rounded px-2 py-1">
+                    <div key={p.id} className="flex items-center justify-between text-xs font-mono bg-slate-900/60 rounded px-2 py-1">
                       <span className={p.side === "BSL" ? "text-rose-300" : "text-emerald-300"}>{p.side} {p.source}</span>
                       <span className="text-slate-200">{p.price.toFixed(2)}</span>
-                      <span className="text-slate-500">{p.liquidity}</span>
+                      <span className="text-slate-300">{p.liquidity}</span>
                       <span
-                        className={`px-1.5 rounded text-[9px] ${
+                        className={`px-1.5 rounded text-xs ${
                           p.status === "UNTOUCHED"
                             ? "bg-slate-800 text-slate-300"
                             : p.status === "RECLAIMED"
                               ? "bg-emerald-500/15 text-emerald-300"
                               : p.status === "SWEPT"
                                 ? "bg-amber-500/15 text-amber-300"
-                                : "bg-slate-800 text-slate-500"
+                                : "bg-slate-800 text-slate-300"
                         }`}
                       >
                         {p.status}
@@ -780,10 +780,10 @@ export const GoldAnalystCards: React.FC<GoldAnalystCardsProps> = (props) => {
               </div>
               {liquidity.sweeps.length > 0 && (
                 <div>
-                  <div className="text-[10px] uppercase tracking-wide text-slate-500 mb-1">Recent sweeps</div>
+                  <div className="text-xs uppercase tracking-wide text-slate-300 mb-1">Recent sweeps</div>
                   <div className="space-y-0.5 max-h-24 overflow-y-auto">
                     {liquidity.sweeps.slice(-6).reverse().map((s) => (
-                      <div key={s.id} className="text-[10px] text-slate-300 leading-snug">
+                      <div key={s.id} className="text-xs text-slate-300 leading-snug">
                         • {s.side} sweep ${s.price.toFixed(2)} ({s.source}) — {s.reclaimed ? "reclaimed" : "consumed"} @ {new Date(s.time * 1000).toISOString().slice(11, 16)} UTC
                       </div>
                     ))}
@@ -791,7 +791,7 @@ export const GoldAnalystCards: React.FC<GoldAnalystCardsProps> = (props) => {
                 </div>
               )}
               {(liquidity.sfps.length > 0 || liquidity.voids.filter((v) => !v.filled).length > 0) && (
-                <div className="text-[10px] text-slate-400">
+                <div className="text-xs text-slate-400">
                   {liquidity.sfps.length} SFP(s) · {liquidity.voids.filter((v) => !v.filled).length} unfilled liquidity void(s).
                 </div>
               )}
@@ -812,7 +812,7 @@ export const GoldAnalystCards: React.FC<GoldAnalystCardsProps> = (props) => {
             {fixedRangeProfile ? (
               profileBlock(fixedRangeProfile, "Fixed Range")
             ) : (
-              <div className="rounded-lg border border-dashed border-slate-700 bg-slate-900/40 px-2.5 py-2 text-[10.5px] text-slate-500">
+              <div className="rounded-lg border border-dashed border-slate-700 bg-slate-900/40 px-2.5 py-2 text-sm text-slate-300">
                 Fixed Range: Shift + drag on the chart (or Shift + click for the last 80 bars) to select a range.
               </div>
             )}
@@ -826,24 +826,24 @@ export const GoldAnalystCards: React.FC<GoldAnalystCardsProps> = (props) => {
           {mtf && mtf.available ? (
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
-                <span className="text-[10px] uppercase tracking-wide text-slate-500">MTF Matrix (1m → 1d)</span>
-                <span className={`text-[9.5px] font-mono px-1.5 py-0.5 rounded ${mtf.alignment.includes("ALIGNED") ? "bg-emerald-500/15 text-emerald-300" : mtf.alignment === "CONFLICT" ? "bg-rose-500/15 text-rose-300" : "bg-slate-800 text-slate-300"}`}>
+                <span className="text-xs uppercase tracking-wide text-slate-300">MTF Matrix (1m → 1d)</span>
+                <span className={`text-xs font-mono px-1.5 py-0.5 rounded ${mtf.alignment.includes("ALIGNED") ? "bg-emerald-500/15 text-emerald-300" : mtf.alignment === "CONFLICT" ? "bg-rose-500/15 text-rose-300" : "bg-slate-800 text-slate-300"}`}>
                   {mtf.alignment.replace(/_/g, " ")}
                 </span>
               </div>
               <div className="grid grid-cols-7 gap-1">
                 {mtf.rows.map((r) => (
                   <div key={r.timeframe} className={`rounded border px-1 py-1 text-center ${biasBg(r.bias)}`} title={`${r.role} · score ${r.score}`}>
-                    <div className="text-[9px] font-mono opacity-70">{r.timeframe}</div>
-                    <div className="text-[9.5px] font-bold">{r.bias.replace("LEAN_", "").slice(0, 4)}</div>
+                    <div className="text-xs font-mono opacity-70">{r.timeframe}</div>
+                    <div className="text-xs font-bold">{r.bias.replace("LEAN_", "").slice(0, 4)}</div>
                   </div>
                 ))}
               </div>
-              <div className="text-[10px] text-slate-400">
+              <div className="text-xs text-slate-400">
                 HTF <span className="text-slate-200">{mtf.htfBias}</span> · Intermediate <span className="text-slate-200">{mtf.intermediateBias}</span> · LTF trigger <span className="text-slate-200">{mtf.ltfTrigger}</span>
               </div>
               {mtf.conflicts.length > 0 && (
-                <div className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[10px] text-amber-200 space-y-0.5">
+                <div className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-xs text-amber-200 space-y-0.5">
                   {mtf.conflicts.map((c, i) => (
                     <div key={i}>• {c}</div>
                   ))}
@@ -851,7 +851,7 @@ export const GoldAnalystCards: React.FC<GoldAnalystCardsProps> = (props) => {
               )}
             </div>
           ) : (
-            <div className="text-[10.5px] text-slate-500">MTF matrix not ready yet.</div>
+            <div className="text-sm text-slate-300">MTF matrix not ready yet.</div>
           )}
 
           {smc && smc.available ? (
@@ -864,7 +864,7 @@ export const GoldAnalystCards: React.FC<GoldAnalystCardsProps> = (props) => {
               </div>
               <div className="max-h-28 overflow-y-auto space-y-0.5">
                 {smc.events.slice(-5).reverse().map((ev) => (
-                  <div key={ev.id} className="text-[10px] leading-snug">
+                  <div key={ev.id} className="text-xs leading-snug">
                     <span className={ev.direction === "BULLISH" ? "text-emerald-300" : "text-rose-300"}>{ev.kind} {ev.direction}</span>{" "}
                     <span className="text-slate-400">— {ev.note}</span>
                   </div>
@@ -876,24 +876,24 @@ export const GoldAnalystCards: React.FC<GoldAnalystCardsProps> = (props) => {
                   .slice(-10)
                   .reverse()
                   .map((z) => (
-                    <div key={z.id} className="flex items-center justify-between gap-2 text-[10px] font-mono bg-slate-900/60 rounded px-2 py-1">
+                    <div key={z.id} className="flex items-center justify-between gap-2 text-xs font-mono bg-slate-900/60 rounded px-2 py-1">
                       <span className={z.direction === "BULLISH" ? "text-emerald-300" : "text-rose-300"}>{z.kind} {z.direction === "BULLISH" ? "Bull" : "Bear"}</span>
                       <span className="text-slate-300">{z.bottom.toFixed(2)}–{z.top.toFixed(2)}</span>
-                      <span className="text-slate-500">{z.mitigationPct}% mit.</span>
-                      <span className={`px-1.5 rounded text-[9px] ${z.status === "FRESH" ? "bg-emerald-500/15 text-emerald-300" : z.status === "PARTIALLY_MITIGATED" ? "bg-amber-500/15 text-amber-300" : "bg-slate-800 text-slate-400"}`}>
+                      <span className="text-slate-300">{z.mitigationPct}% mit.</span>
+                      <span className={`px-1.5 rounded text-xs ${z.status === "FRESH" ? "bg-emerald-500/15 text-emerald-300" : z.status === "PARTIALLY_MITIGATED" ? "bg-amber-500/15 text-amber-300" : "bg-slate-800 text-slate-400"}`}>
                         {z.status.replace(/_/g, " ")}
                       </span>
                     </div>
                   ))}
               </div>
               {smc.inducementLevels.length > 0 && (
-                <div className="text-[10px] text-slate-400">
+                <div className="text-xs text-slate-400">
                   Inducement: {smc.inducementLevels.slice(-4).map((i) => `$${i.price.toFixed(2)} (${i.side})`).join(" · ")}
                 </div>
               )}
             </>
           ) : (
-            <div className="text-[10.5px] text-slate-500">SMC structure not ready yet.</div>
+            <div className="text-sm text-slate-300">SMC structure not ready yet.</div>
           )}
         </Card>
       )}
@@ -913,28 +913,28 @@ export const GoldAnalystCards: React.FC<GoldAnalystCardsProps> = (props) => {
               accent={basisUsd !== null && Math.abs(basisUsd) > 1 ? "text-amber-300" : "text-slate-200"}
             />
           </div>
-          {macroNote && <div className="text-[10.5px] text-slate-300">{macroNote}</div>}
+          {macroNote && <div className="text-sm text-slate-300">{macroNote}</div>}
           {macro?.notes && macro.notes.length > 0 && (
             <ul className="space-y-0.5">
               {macro.notes.slice(0, 4).map((n, i) => (
-                <li key={i} className="text-[10px] text-slate-400 leading-snug">• {n}</li>
+                <li key={i} className="text-xs text-slate-400 leading-snug">• {n}</li>
               ))}
             </ul>
           )}
           <div>
-            <div className="text-[10px] uppercase tracking-wide text-slate-500 mb-1">High-impact calendar countdown</div>
+            <div className="text-xs uppercase tracking-wide text-slate-300 mb-1">High-impact calendar countdown</div>
             {macroEventsList.length === 0 ? (
-              <div className="text-[10.5px] text-slate-500">No upcoming events from the calendar feed.</div>
+              <div className="text-sm text-slate-300">No upcoming events from the calendar feed.</div>
             ) : (
               <div className="space-y-0.5 max-h-36 overflow-y-auto">
                 {macroEventsList.map((e, i) => {
                   const mins = e.minutesUntil;
                   const high = /high/i.test(String(e.impact || ""));
                   return (
-                    <div key={`${e.title}_${i}`} className="flex items-center justify-between gap-2 text-[10px] bg-slate-900/60 rounded px-2 py-1">
+                    <div key={`${e.title}_${i}`} className="flex items-center justify-between gap-2 text-xs bg-slate-900/60 rounded px-2 py-1">
                       <span className="truncate">
                         <span className={`font-mono mr-1 ${high ? "text-rose-300" : "text-slate-400"}`}>{String(e.impact || "").toUpperCase()}</span>
-                        {e.title} <span className="text-slate-500">({e.country || "USD"})</span>
+                        {e.title} <span className="text-slate-300">({e.country || "USD"})</span>
                       </span>
                       <span className={`font-mono shrink-0 ${Math.abs(mins) <= 20 ? "text-amber-300" : "text-slate-400"}`}>
                         {mins >= 0 ? `in ${mins}m` : `${Math.abs(mins)}m ago`}
@@ -956,9 +956,9 @@ export const GoldAnalystCards: React.FC<GoldAnalystCardsProps> = (props) => {
             <ScenarioColumn plan={verdict.bearishScenario} accent="bear" />
           </div>
           <div>
-            <div className="text-[10px] uppercase tracking-wide text-slate-500 mb-1">Why NOT to Trade — guard list</div>
+            <div className="text-xs uppercase tracking-wide text-slate-300 mb-1">Why NOT to Trade — guard list</div>
             {verdict.whyNotToTrade.length === 0 ? (
-              <div className="rounded border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1.5 text-[10.5px] text-emerald-200">
+              <div className="rounded border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1.5 text-sm text-emerald-200">
                 No hard guard flags right now. Still use the scenario checklist before any entry.
               </div>
             ) : (
@@ -966,7 +966,7 @@ export const GoldAnalystCards: React.FC<GoldAnalystCardsProps> = (props) => {
                 {verdict.whyNotToTrade.map((g) => (
                   <div
                     key={g.code + g.title}
-                    className={`rounded border px-2.5 py-1.5 text-[10.5px] ${
+                    className={`rounded border px-2.5 py-1.5 text-sm ${
                       g.severity === "HIGH"
                         ? "border-rose-500/40 bg-rose-500/10 text-rose-200"
                         : g.severity === "MEDIUM"
@@ -983,21 +983,21 @@ export const GoldAnalystCards: React.FC<GoldAnalystCardsProps> = (props) => {
           </div>
           {largeTrades && largeTrades.available && (
             <div>
-              <div className="text-[10px] uppercase tracking-wide text-slate-500 mb-1">
+              <div className="text-xs uppercase tracking-wide text-slate-300 mb-1">
                 Large prints (≥ p98 ${largeTrades.p98Notional.toFixed(0)} / whale ≥ p99.5 ${largeTrades.p99_5Notional.toFixed(0)})
               </div>
               <div className="flex flex-wrap gap-1">
                 {largeTrades.events.slice(0, 8).map((t, i) => (
-                  <span key={i} className={`text-[9.5px] font-mono px-1.5 py-0.5 rounded border ${t.side === "BUY" ? "border-emerald-500/35 text-emerald-300" : "border-rose-500/35 text-rose-300"}`}>
+                  <span key={i} className={`text-xs font-mono px-1.5 py-0.5 rounded border ${t.side === "BUY" ? "border-emerald-500/35 text-emerald-300" : "border-rose-500/35 text-rose-300"}`}>
                     {t.level} {t.side} {t.qty.toFixed(2)} @ ${t.price.toFixed(2)}
                   </span>
                 ))}
-                {largeTrades.events.length === 0 && <span className="text-[10px] text-slate-500">No large prints in the tape window.</span>}
+                {largeTrades.events.length === 0 && <span className="text-xs text-slate-300">No large prints in the tape window.</span>}
               </div>
             </div>
           )}
           {icebergs && icebergs.length > 0 && (
-            <div className="text-[10px] text-slate-300">
+            <div className="text-xs text-slate-300">
               Potential icebergs: {icebergs.slice(0, 4).map((e) => `${e.side} $${e.price.toFixed(2)} (${e.ratio}x)`).join(" · ")}
             </div>
           )}

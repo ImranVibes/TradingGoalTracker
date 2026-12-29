@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { RefreshCw, Radio, Layers, Eye, EyeOff, ChevronsDownUp, ChevronsUpDown } from "lucide-react";
+import { RefreshCw, Radio, Layers, Eye, EyeOff, ChevronsDownUp, ChevronsUpDown, TrendingUp, TrendingDown, Minus, AlertTriangle, ShieldCheck } from "lucide-react";
 import type { GoldCandle } from "@/lib/ctrader";
 import { computeAtrSeries } from "@/lib/goldIndicators";
 import { runGoldSuperAnalysis } from "@/lib/goldProAnalysis";
@@ -51,6 +51,7 @@ import {
 const ANALYST_TFS = ["1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d"] as const;
 const CARD_PREFS_KEY = "gold_analyst_card_prefs_v1";
 const LAYER_PREFS_KEY = "gold_analyst_layers_v1";
+const VIEW_MODE_KEY = "gold_analyst_view_mode_v1";
 
 const DEFAULT_LAYERS: AnalysisChartLayers = {
   levels: true,
@@ -150,6 +151,21 @@ export const GoldMarketAnalyst: React.FC<GoldMarketAnalystProps> = ({
   const [fixedRange, setFixedRange] = useState<{ from: number; to: number } | null>(null);
   const [tapeEnabled, setTapeEnabled] = useState(true);
   const [showCardFilter, setShowCardFilter] = useState(false);
+  const [viewMode, setViewMode] = useState<"easy" | "full">(() => {
+    if (typeof window === "undefined") return "easy";
+    try {
+      const raw = localStorage.getItem(VIEW_MODE_KEY);
+      return raw === "full" ? "full" : "easy";
+    } catch {
+      return "easy";
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(VIEW_MODE_KEY, viewMode);
+    } catch {}
+  }, [viewMode]);
 
   const [layers, setLayers] = useState<AnalysisChartLayers>(() => {
     if (typeof window === "undefined") return DEFAULT_LAYERS;
@@ -629,12 +645,182 @@ export const GoldMarketAnalyst: React.FC<GoldMarketAnalystProps> = ({
     setPrefs((prev) => ({ ...prev, collapsed: next }));
   };
 
+  const simpleVerdict = useMemo(() => {
+    const b = verdict.bias;
+    if (b === "EXTREME_BULLISH" || b === "STRONG_BULLISH") {
+      return { action: "STRONG BUY", tone: "bull" as const, explain: "Most signals agree gold is pushing UP strongly." };
+    }
+    if (b === "BULLISH") {
+      return { action: "BUY BIAS", tone: "bull" as const, explain: "More signals point UP than down." };
+    }
+    if (b === "SLIGHTLY_BULLISH") {
+      return { action: "SLIGHTLY UP", tone: "bull" as const, explain: "A small lean UP — wait for a clear push before acting." };
+    }
+    if (b === "EXTREME_BEARISH" || b === "STRONG_BEARISH") {
+      return { action: "STRONG SELL", tone: "bear" as const, explain: "Most signals agree gold is pushing DOWN strongly." };
+    }
+    if (b === "BEARISH") {
+      return { action: "SELL BIAS", tone: "bear" as const, explain: "More signals point DOWN than up." };
+    }
+    if (b === "SLIGHTLY_BEARISH") {
+      return { action: "SLIGHTLY DOWN", tone: "bear" as const, explain: "A small lean DOWN — wait for a clear drop before acting." };
+    }
+    return { action: "WAIT / CHOP", tone: "neutral" as const, explain: "Mixed or sideways market — best to wait." };
+  }, [verdict.bias]);
+
+  const highWarnings = useMemo(
+    () => verdict.whyNotToTrade.filter((w) => w.severity === "HIGH" || w.severity === "MEDIUM"),
+    [verdict.whyNotToTrade]
+  );
+
   return (
-    <div className="flex-1 p-3 sm:p-4 space-y-3">
-      {/* Analyst Control Strip */}
-      <div className="gp-panel p-3 flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 bg-slate-900/90 border border-slate-800 rounded-lg p-0.5">
+    <div className="flex-1 p-3 sm:p-5 space-y-4">
+      {/* GIANT AT-A-GLANCE HERO BANNER (High Contrast, Built for Quick Reading) */}
+      <div
+        className={`rounded-2xl border-2 p-4 sm:p-5 shadow-xl space-y-4 ${
+          simpleVerdict.tone === "bull"
+            ? "border-emerald-400/60 bg-gradient-to-br from-emerald-950/60 via-[#0a1420] to-[#0a101c]"
+            : simpleVerdict.tone === "bear"
+              ? "border-rose-400/60 bg-gradient-to-br from-rose-950/60 via-[#0a101c] to-[#0a101c]"
+              : "border-amber-400/50 bg-gradient-to-br from-amber-950/40 via-[#0a101c] to-[#0a101c]"
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <div
+              className={`w-14 h-14 sm:w-16 sm:h-16 rounded-2xl flex items-center justify-center shrink-0 border-2 ${
+                simpleVerdict.tone === "bull"
+                  ? "bg-emerald-500/20 border-emerald-400 text-emerald-300"
+                  : simpleVerdict.tone === "bear"
+                    ? "bg-rose-500/20 border-rose-400 text-rose-300"
+                    : "bg-amber-500/20 border-amber-400 text-amber-300"
+              }`}
+            >
+              {simpleVerdict.tone === "bull" ? (
+                <TrendingUp className="w-8 h-8 sm:w-9 sm:h-9" />
+              ) : simpleVerdict.tone === "bear" ? (
+                <TrendingDown className="w-8 h-8 sm:w-9 sm:h-9" />
+              ) : (
+                <Minus className="w-8 h-8 sm:w-9 sm:h-9" />
+              )}
+            </div>
+            <div>
+              <div className="text-xs sm:text-sm font-bold uppercase tracking-wider text-slate-300">
+                Right Now ({timeframe === "1d" ? "1D" : timeframe})
+              </div>
+              <div
+                className={`text-3xl sm:text-4xl font-black tracking-tight leading-none mt-1 ${
+                  simpleVerdict.tone === "bull"
+                    ? "text-emerald-300"
+                    : simpleVerdict.tone === "bear"
+                      ? "text-rose-300"
+                      : "text-amber-300"
+                }`}
+              >
+                {simpleVerdict.action}
+              </div>
+              <div className="text-base sm:text-lg text-slate-100 mt-1.5 font-medium">
+                {simpleVerdict.explain}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="rounded-xl border border-slate-700 bg-slate-950/70 px-4 py-2.5 text-center min-w-[120px]">
+              <div className="text-xs font-bold uppercase text-slate-300">Confidence</div>
+              <div className="text-3xl font-mono font-black text-amber-300 leading-tight">{verdict.confidence}%</div>
+              <div className="h-2.5 w-24 rounded-full bg-slate-800 overflow-hidden mt-1 mx-auto">
+                <div
+                  className={`h-full rounded-full ${
+                    verdict.confidence >= 65 ? "bg-emerald-400" : verdict.confidence >= 45 ? "bg-amber-400" : "bg-rose-400"
+                  }`}
+                  style={{ width: `${Math.max(5, Math.min(100, verdict.confidence))}%` }}
+                />
+              </div>
+            </div>
+
+            {/* Big Easy vs Full Toggle */}
+            <div className="flex items-center gap-1 bg-slate-950 border-2 border-slate-700 rounded-xl p-1">
+              <button
+                type="button"
+                onClick={() => setViewMode("easy")}
+                className={`px-3.5 py-2 rounded-lg text-sm font-bold transition ${
+                  viewMode === "easy" ? "bg-amber-400 text-slate-950 shadow" : "text-slate-300 hover:text-white"
+                }`}
+              >
+                Easy View
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode("full")}
+                className={`px-3.5 py-2 rounded-lg text-sm font-bold transition ${
+                  viewMode === "full" ? "bg-amber-400 text-slate-950 shadow" : "text-slate-300 hover:text-white"
+                }`}
+              >
+                Full Details (11)
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* 4 Big High-Contrast Number Tiles */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="rounded-xl border border-slate-700 bg-slate-950/70 px-4 py-3">
+            <div className="text-xs font-bold uppercase text-slate-300">Gold Price</div>
+            <div className="text-2xl font-mono font-black text-white mt-0.5">
+              {lastPrice > 0 ? `$${lastPrice.toFixed(2)}` : "--"}
+            </div>
+          </div>
+          <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/30 px-4 py-3">
+            <div className="text-xs font-bold uppercase text-emerald-300">Buy Target (TP1)</div>
+            <div className="text-2xl font-mono font-black text-emerald-200 mt-0.5">
+              ${verdict.bullishScenario.targets.tp1.toFixed(2)}
+            </div>
+            <div className="text-xs font-mono text-emerald-300/90 mt-0.5">
+              Stop below: ${verdict.bullishScenario.invalidation.toFixed(2)}
+            </div>
+          </div>
+          <div className="rounded-xl border border-rose-500/40 bg-rose-950/30 px-4 py-3">
+            <div className="text-xs font-bold uppercase text-rose-300">Sell Target (TP1)</div>
+            <div className="text-2xl font-mono font-black text-rose-200 mt-0.5">
+              ${verdict.bearishScenario.targets.tp1.toFixed(2)}
+            </div>
+            <div className="text-xs font-mono text-rose-300/90 mt-0.5">
+              Stop above: ${verdict.bearishScenario.invalidation.toFixed(2)}
+            </div>
+          </div>
+          <div className="rounded-xl border border-amber-500/40 bg-amber-950/25 px-4 py-3">
+            <div className="text-xs font-bold uppercase text-amber-300">Market State</div>
+            <div className="text-lg sm:text-xl font-bold text-amber-100 mt-0.5 leading-snug">
+              {verdict.conditionLabel}
+            </div>
+            <div className="text-xs font-mono text-slate-300 mt-0.5">
+              Score: {verdict.biasScore}/100
+            </div>
+          </div>
+        </div>
+
+        {/* Warning Strip (High Contrast) */}
+        {highWarnings.length > 0 ? (
+          <div className="flex items-start gap-3 rounded-xl border-2 border-amber-400/50 bg-amber-500/15 px-4 py-3 text-sm sm:text-base text-amber-100">
+            <AlertTriangle className="w-6 h-6 text-amber-300 shrink-0 mt-0.5" />
+            <div>
+              <span className="font-black text-amber-300 mr-2">BE CAREFUL:</span>
+              {highWarnings.slice(0, 2).map((w) => w.title).join("  •  ")}
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-center gap-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-sm sm:text-base text-emerald-100">
+            <ShieldCheck className="w-5 h-5 text-emerald-300 shrink-0" />
+            <span>No major red-flag warnings active right now.</span>
+          </div>
+        )}
+      </div>
+
+      {/* Analyst Control Strip (Larger Readable Text) */}
+      <div className="gp-panel p-3.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-1 bg-slate-900 border border-slate-700 rounded-xl p-1">
             {ANALYST_TFS.map((tf) => (
               <button
                 key={tf}
@@ -643,10 +829,10 @@ export const GoldMarketAnalyst: React.FC<GoldMarketAnalystProps> = ({
                   setFixedRange(null);
                   setTimeframe(tf);
                 }}
-                className={`px-2 py-1 rounded text-[11px] font-mono font-semibold transition ${
+                className={`px-3 py-1.5 rounded-lg text-sm font-mono font-bold transition ${
                   timeframe === tf
-                    ? "bg-amber-500 text-slate-950"
-                    : "text-slate-400 hover:text-white"
+                    ? "bg-amber-400 text-slate-950"
+                    : "text-slate-200 hover:bg-slate-800 hover:text-white"
                 }`}
               >
                 {tf === "1d" ? "1D" : tf}
@@ -658,36 +844,36 @@ export const GoldMarketAnalyst: React.FC<GoldMarketAnalystProps> = ({
           <button
             type="button"
             onClick={() => setTapeEnabled((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-mono transition ${
+            className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-sm font-mono font-semibold transition ${
               tapeEnabled && feedStatus.wsConnected
-                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                ? "border-emerald-400/50 bg-emerald-500/15 text-emerald-200"
                 : tapeEnabled
-                  ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
-                  : "border-slate-700 bg-slate-900 text-slate-400"
+                  ? "border-amber-400/50 bg-amber-500/15 text-amber-200"
+                  : "border-slate-600 bg-slate-900 text-slate-200"
             }`}
             title="Toggle live Binance USD-M Futures XAUUSDT (fallback PAXGUSDT) aggTrade + depth stream"
           >
-            <Radio className={`w-3.5 h-3.5 ${tapeEnabled && feedStatus.wsConnected ? "animate-pulse" : ""}`} />
+            <Radio className={`w-4 h-4 ${tapeEnabled && feedStatus.wsConnected ? "animate-pulse" : ""}`} />
             <span>
               {!tapeEnabled
-                ? "Tape Paused (OHLC Proxy)"
+                ? "Tape Paused"
                 : feedStatus.wsConnected
-                  ? `${feedStatus.symbol} LIVE (${feedStatus.updates})`
+                  ? `${feedStatus.symbol} LIVE`
                   : feedStatus.state}
             </span>
           </button>
 
           {apiData?.source && (
-            <span className="text-[11px] font-mono text-slate-400">
-              Chart: <strong className="text-sky-300">{apiData.source}</strong>
+            <span className="text-sm font-mono text-slate-300">
+              Feed: <strong className="text-sky-300">{apiData.source}</strong>
             </span>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
           {/* Volume Profile selector */}
-          <div className="flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-lg px-1.5 py-0.5 text-[10.5px] font-mono">
-            <span className="text-slate-500 mr-1">VP:</span>
+          <div className="flex items-center gap-1 bg-slate-900 border border-slate-700 rounded-xl px-2 py-1 text-sm font-mono">
+            <span className="text-slate-300 mr-1 font-bold">VP:</span>
             {(["DAILY", "SESSION", "WEEKLY"] as const).map((p) => (
               <button
                 key={p}
@@ -696,10 +882,10 @@ export const GoldMarketAnalyst: React.FC<GoldMarketAnalystProps> = ({
                   setFixedRange(null);
                   setProfilePeriod(p);
                 }}
-                className={`px-1.5 py-0.5 rounded ${
+                className={`px-2.5 py-1 rounded-lg font-semibold ${
                   !fixedRange && profilePeriod === p
-                    ? "bg-sky-500/20 text-sky-300"
-                    : "text-slate-400 hover:text-white"
+                    ? "bg-sky-500/25 text-sky-200"
+                    : "text-slate-300 hover:text-white"
                 }`}
               >
                 {p === "DAILY" ? "Daily" : p === "SESSION" ? "Session" : "Weekly"}
@@ -709,7 +895,7 @@ export const GoldMarketAnalyst: React.FC<GoldMarketAnalystProps> = ({
               <select
                 value={sessionChoice}
                 onChange={(e) => setSessionChoice(e.target.value as any)}
-                className="bg-slate-950 border border-slate-700 rounded px-1 py-0.5 text-[10px] text-slate-200 focus:outline-none"
+                className="bg-slate-950 border border-slate-600 rounded-lg px-2 py-1 text-sm text-slate-100 focus:outline-none"
               >
                 <option value="AUTO">Latest</option>
                 <option value="ASIA">Asia</option>
@@ -721,7 +907,7 @@ export const GoldMarketAnalyst: React.FC<GoldMarketAnalystProps> = ({
               <button
                 type="button"
                 onClick={() => setFixedRange(null)}
-                className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 hover:bg-amber-500/30"
+                className="px-2 py-1 rounded-lg bg-amber-500/20 text-amber-200 hover:bg-amber-500/30"
                 title="Clear Shift+Drag fixed range profile"
               >
                 Clear Fixed
@@ -729,88 +915,92 @@ export const GoldMarketAnalyst: React.FC<GoldMarketAnalystProps> = ({
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => setAllCollapsed(false)}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[11px] text-slate-300"
-            title="Expand all 11 analyst cards"
-          >
-            <ChevronsUpDown className="w-3.5 h-3.5" />
-            <span>Expand</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setAllCollapsed(true)}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[11px] text-slate-300"
-            title="Collapse all 11 analyst cards"
-          >
-            <ChevronsDownUp className="w-3.5 h-3.5" />
-            <span>Collapse</span>
-          </button>
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setShowCardFilter((v) => !v)}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[11px] text-slate-300"
-            >
-              <Layers className="w-3.5 h-3.5 text-amber-300" />
-              <span>Cards ({ANALYST_CARD_DEFS.filter((c) => !prefs.hidden[c.id]).length}/11)</span>
-            </button>
-            {showCardFilter && (
-              <div className="absolute right-0 mt-1.5 w-64 rounded-xl border border-slate-700 bg-[#0b1220] p-2 shadow-2xl z-50 space-y-1">
-                {ANALYST_CARD_DEFS.map((c) => {
-                  const hidden = Boolean(prefs.hidden[c.id]);
-                  return (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => toggleHidden(c.id)}
-                      className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded text-[11px] hover:bg-slate-800/80 text-left"
-                    >
-                      <span className={hidden ? "text-slate-500 line-through" : "text-slate-200"}>
-                        {c.title}
-                      </span>
-                      {hidden ? <EyeOff className="w-3.5 h-3.5 text-slate-500" /> : <Eye className="w-3.5 h-3.5 text-emerald-400" />}
-                    </button>
-                  );
-                })}
+          {viewMode === "full" && (
+            <>
+              <button
+                type="button"
+                onClick={() => setAllCollapsed(false)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-sm text-slate-100"
+                title="Expand all 11 analyst cards"
+              >
+                <ChevronsUpDown className="w-4 h-4" />
+                <span>Expand</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setAllCollapsed(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-sm text-slate-100"
+                title="Collapse all 11 analyst cards"
+              >
+                <ChevronsDownUp className="w-4 h-4" />
+                <span>Collapse</span>
+              </button>
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setShowCardFilter((v) => !v)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-sm text-slate-100"
+                >
+                  <Layers className="w-4 h-4 text-amber-300" />
+                  <span>Cards ({ANALYST_CARD_DEFS.filter((c) => !prefs.hidden[c.id]).length}/11)</span>
+                </button>
+                {showCardFilter && (
+                  <div className="absolute right-0 mt-1.5 w-72 rounded-xl border border-slate-600 bg-[#0b1220] p-2.5 shadow-2xl z-50 space-y-1">
+                    {ANALYST_CARD_DEFS.map((c) => {
+                      const hidden = Boolean(prefs.hidden[c.id]);
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => toggleHidden(c.id)}
+                          className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-sm hover:bg-slate-800 text-left"
+                        >
+                          <span className={hidden ? "text-slate-500 line-through" : "text-slate-100"}>
+                            {c.title}
+                          </span>
+                          {hidden ? <EyeOff className="w-4 h-4 text-slate-500" /> : <Eye className="w-4 h-4 text-emerald-400" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-            )}
-          </div>
+            </>
+          )}
           <button
             type="button"
             onClick={() => void fetchAnalystData(timeframe)}
             disabled={loading}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[11px] text-amber-300"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-amber-500/40 text-sm font-semibold text-amber-200"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+            <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
             <span>Refresh</span>
           </button>
         </div>
       </div>
 
       {/* Chart Overlay Layer Bar */}
-      <div className="flex flex-wrap items-center gap-1.5 px-1">
-        <span className="text-[10px] font-mono uppercase tracking-wide text-slate-500 mr-1">Chart Layers:</span>
+      <div className="flex flex-wrap items-center gap-2 px-1">
+        <span className="text-xs font-mono font-bold uppercase tracking-wide text-slate-300 mr-1">Show on Chart:</span>
         {(
           [
-            ["levels", "Levels (PDH/PDL/BSL/SSL)"],
-            ["smc", "SMC (OB/FVG/BOS/CHoCH)"],
-            ["liquidity", "Liquidity Sweeps & SFP"],
-            ["volumeProfile", "Volume Profile (POC/VA)"],
-            ["heatmap", "Order Book Heatmap"],
-            ["footprint", "Footprint Imbalances"],
-            ["scenarios", "Scenario Zones"],
+            ["levels", "Key Lines"],
+            ["smc", "SMC Zones"],
+            ["liquidity", "Sweeps"],
+            ["volumeProfile", "Volume Profile"],
+            ["heatmap", "Book Heatmap"],
+            ["footprint", "Footprint"],
+            ["scenarios", "Buy/Sell Zones"],
           ] as Array<[keyof AnalysisChartLayers, string]>
         ).map(([key, label]) => (
           <button
             key={key}
             type="button"
             onClick={() => toggleLayer(key)}
-            className={`px-2 py-0.5 rounded-md border text-[10.5px] font-mono transition ${
+            className={`px-3 py-1 rounded-lg border text-sm font-semibold transition ${
               layers[key]
-                ? "border-amber-500/40 bg-amber-500/15 text-amber-200"
-                : "border-slate-800 bg-slate-900/70 text-slate-500 hover:text-slate-300"
+                ? "border-amber-400/60 bg-amber-500/20 text-amber-100"
+                : "border-slate-700 bg-slate-900/80 text-slate-400 hover:text-slate-100"
             }`}
           >
             {label}
@@ -819,7 +1009,7 @@ export const GoldMarketAnalyst: React.FC<GoldMarketAnalystProps> = ({
       </div>
 
       {error && (
-        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+        <div className="rounded-xl border border-rose-500/50 bg-rose-500/15 px-4 py-3 text-base text-rose-100 font-medium">
           {error}
         </div>
       )}
@@ -829,7 +1019,7 @@ export const GoldMarketAnalyst: React.FC<GoldMarketAnalystProps> = ({
         <GoldAnalysisChart
           candles={candles}
           timeframe={timeframe}
-          height={500}
+          height={540}
           layers={layers}
           levels={chartOverlays.levels}
           zones={chartOverlays.zones}
@@ -841,7 +1031,92 @@ export const GoldMarketAnalyst: React.FC<GoldMarketAnalystProps> = ({
         />
       </div>
 
-      {/* 11 Institutional Analyst Cards */}
+      {/* EASY VIEW (Big, Plain-English Cards) vs FULL DETAILS (All 11 Institutional Cards) */}
+      {viewMode === "easy" ? (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div className="rounded-2xl border border-slate-700 bg-[#0b1322] p-5 space-y-3">
+            <h3 className="text-lg font-black text-white">1. What Is Happening?</h3>
+            <p className="text-base text-slate-100 leading-relaxed">{verdict.briefing}</p>
+            <div className="pt-2 border-t border-slate-800 space-y-1.5 text-sm sm:text-base">
+              <div className="flex justify-between">
+                <span className="text-slate-300">Short-term trend:</span>
+                <span className={`font-bold ${verdict.horizon.micro >= 54 ? "text-emerald-300" : verdict.horizon.micro <= 46 ? "text-rose-300" : "text-amber-200"}`}>
+                  {verdict.horizon.micro >= 54 ? "UP" : verdict.horizon.micro <= 46 ? "DOWN" : "FLAT"} ({Math.round(verdict.horizon.micro)})
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-300">Mid-term trend:</span>
+                <span className={`font-bold ${verdict.horizon.mid >= 54 ? "text-emerald-300" : verdict.horizon.mid <= 46 ? "text-rose-300" : "text-amber-200"}`}>
+                  {verdict.horizon.mid >= 54 ? "UP" : verdict.horizon.mid <= 46 ? "DOWN" : "FLAT"} ({Math.round(verdict.horizon.mid)})
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-300">Big-picture trend:</span>
+                <span className={`font-bold ${verdict.horizon.macro >= 54 ? "text-emerald-300" : verdict.horizon.macro <= 46 ? "text-rose-300" : "text-amber-200"}`}>
+                  {verdict.horizon.macro >= 54 ? "UP" : verdict.horizon.macro <= 46 ? "DOWN" : "FLAT"} ({Math.round(verdict.horizon.macro)})
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-2xl border-2 border-emerald-500/40 bg-emerald-950/20 p-5 space-y-3">
+            <h3 className="text-lg font-black text-emerald-300">2. If You Look to BUY</h3>
+            <div className="grid grid-cols-2 gap-2.5 text-sm sm:text-base font-mono">
+              <div className="rounded-xl bg-slate-950/70 p-3">
+                <div className="text-xs font-sans font-bold text-slate-300">Entry Zone</div>
+                <div className="text-white font-bold mt-0.5">
+                  ${verdict.bullishScenario.entryZone.from.toFixed(2)} – ${verdict.bullishScenario.entryZone.to.toFixed(2)}
+                </div>
+              </div>
+              <div className="rounded-xl bg-slate-950/70 p-3">
+                <div className="text-xs font-sans font-bold text-slate-300">Stop Loss</div>
+                <div className="text-amber-300 font-bold mt-0.5">${verdict.bullishScenario.invalidation.toFixed(2)}</div>
+              </div>
+            </div>
+            <div className="rounded-xl bg-slate-950/70 p-3 text-sm sm:text-base font-mono">
+              <div className="text-xs font-sans font-bold text-slate-300">Targets</div>
+              <div className="text-emerald-200 font-bold mt-0.5">
+                TP1 ${verdict.bullishScenario.targets.tp1.toFixed(2)} &nbsp;|&nbsp; TP2 ${verdict.bullishScenario.targets.tp2.toFixed(2)}
+              </div>
+            </div>
+            <ul className="space-y-1.5 text-sm sm:text-base text-slate-100">
+              {verdict.bullishScenario.triggerConditions.slice(0, 2).map((c, i) => (
+                <li key={i} className="leading-snug">• {c}</li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="rounded-2xl border-2 border-rose-500/40 bg-rose-950/20 p-5 space-y-3">
+            <h3 className="text-lg font-black text-rose-300">3. If You Look to SELL</h3>
+            <div className="grid grid-cols-2 gap-2.5 text-sm sm:text-base font-mono">
+              <div className="rounded-xl bg-slate-950/70 p-3">
+                <div className="text-xs font-sans font-bold text-slate-300">Entry Zone</div>
+                <div className="text-white font-bold mt-0.5">
+                  ${verdict.bearishScenario.entryZone.from.toFixed(2)} – ${verdict.bearishScenario.entryZone.to.toFixed(2)}
+                </div>
+              </div>
+              <div className="rounded-xl bg-slate-950/70 p-3">
+                <div className="text-xs font-sans font-bold text-slate-300">Stop Loss</div>
+                <div className="text-amber-300 font-bold mt-0.5">${verdict.bearishScenario.invalidation.toFixed(2)}</div>
+              </div>
+            </div>
+            <div className="rounded-xl bg-slate-950/70 p-3 text-sm sm:text-base font-mono">
+              <div className="text-xs font-sans font-bold text-slate-300">Targets</div>
+              <div className="text-rose-200 font-bold mt-0.5">
+                TP1 ${verdict.bearishScenario.targets.tp1.toFixed(2)} &nbsp;|&nbsp; TP2 ${verdict.bearishScenario.targets.tp2.toFixed(2)}
+              </div>
+            </div>
+            <ul className="space-y-1.5 text-sm sm:text-base text-slate-100">
+              {verdict.bearishScenario.triggerConditions.slice(0, 2).map((c, i) => (
+                <li key={i} className="leading-snug">• {c}</li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      ) : null}
+
+      {/* 11 Institutional Analyst Cards (Shown in Full Details mode) */}
+      {viewMode === "full" && (
       <GoldAnalystCards
         verdict={verdict}
         delta={tapeBundle.delta}
@@ -866,6 +1141,7 @@ export const GoldMarketAnalyst: React.FC<GoldMarketAnalystProps> = ({
         prefs={prefs}
         onToggleCollapse={toggleCollapse}
       />
+      )}
     </div>
   );
 };
