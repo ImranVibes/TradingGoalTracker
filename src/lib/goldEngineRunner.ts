@@ -91,6 +91,7 @@ import {
 } from "@/lib/goldRiskGuards";
 import { checkPostCloseReentry } from "@/lib/goldReentryGuard";
 import { getGoldDailySeasonalityReport } from "@/lib/goldSeasonality";
+import { computeElite13ClosedTrailSl, isEliteAlgo13IntradayStrategy } from "@/lib/goldStructureTp";
 import {
   computeBalanceRecoveryMode,
   computeProgressiveTrailDistance,
@@ -1005,24 +1006,45 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
             tpOrdersCount: Math.max(tracker?.tpOrdersCount ?? 0, binanceSnap.tpOrdersCount),
           };
 
+          const bJournal = (state.liveTradeJournal || []).find(
+            (j) => j.side === pos.side && Math.abs(j.entryPrice - pos.entryPrice) <= 3.5 && now - j.entryTime < 24 * 3600_000
+          );
+          const bOrigRisk = bJournal?.origSl ? Math.abs(pos.entryPrice - bJournal.origSl) : origRiskDist;
           const progTrail = config.progressiveTrailingEnabled !== false;
-          if (config.autoTrailingStop && favMove >= origRiskDist * (progTrail ? 1.0 : 1.5)) {
-            const rNow = favMove / origRiskDist;
+          let targetSl: number | null = null;
+          let trailMsg = "";
+          if (config.autoTrailingStop && favMove >= bOrigRisk * (progTrail ? 1.0 : 1.5)) {
+            const rNow = favMove / bOrigRisk;
             const trailDist = computeProgressiveTrailDistance(rNow, analysis.overview.atr, progTrail);
-            const targetSl = Number((pos.side === "BUY" ? livePrice - trailDist : livePrice + trailDist).toFixed(2));
-            const improves = pos.side === "BUY" ? targetSl > pos.stopLoss + 0.3 : targetSl < pos.stopLoss - 0.3;
-            if (improves) {
-              try {
-                await amendBinanceGoldSLTP(binanceCfg, pos.side, targetSl, pos.takeProfit);
-                state.auditLog.unshift({
-                  id: `btr_${now}`,
-                  timestamp: now,
-                  type: "SLTP_MANAGE",
-                  message: `[Binance] Progressive Trail (${rNow.toFixed(1)}R) moved ${pos.side} SL tighter to $${targetSl}.`,
-                });
-              } catch (err) {
-                logBrokerFailure(`[Binance] Trailing SL amend (${pos.side})`, err, { entryPrice: pos.entryPrice });
-              }
+            const candidate = Number((pos.side === "BUY" ? livePrice - trailDist : livePrice + trailDist).toFixed(2));
+            if (pos.side === "BUY" ? candidate > pos.stopLoss + 0.3 : candidate < pos.stopLoss - 0.3) {
+              targetSl = candidate;
+              trailMsg = `[Binance] Progressive Trail (${rNow.toFixed(1)}R) moved ${pos.side} SL tighter to $${candidate}.`;
+            }
+          } else if (!config.autoTrailingStop && isEliteAlgo13IntradayStrategy(bJournal?.strategy)) {
+            const candidate = computeElite13ClosedTrailSl({
+              side: pos.side,
+              entryPrice: pos.entryPrice,
+              origSlDist: bOrigRisk,
+              currentStopLoss: pos.stopLoss,
+              closedRefPrice: livePrice,
+            });
+            if (candidate !== null) {
+              targetSl = candidate;
+              trailMsg = `[Binance] Elite13 Trail (1.5R) moved ${pos.side} SL tighter to $${candidate}.`;
+            }
+          }
+          if (targetSl !== null) {
+            try {
+              await amendBinanceGoldSLTP(binanceCfg, pos.side, targetSl, pos.takeProfit);
+              state.auditLog.unshift({
+                id: `btr_${now}`,
+                timestamp: now,
+                type: "SLTP_MANAGE",
+                message: trailMsg,
+              });
+            } catch (err) {
+              logBrokerFailure(`[Binance] Trailing SL amend (${pos.side})`, err, { entryPrice: pos.entryPrice });
             }
           }
 
@@ -1130,30 +1152,50 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
               logBrokerFailure(`[${brokerTag}] BE SL amend (#${pos.positionId})`, err, { newSl: beSl });
             }
           }
+          const posStrategy =
+            pos.strategy || jEntry?.strategy || (pos as { comment?: string }).comment || "";
+          let trailCandidateSl: number | null = null;
+          let trailMsg = "";
           if (config.autoTrailingStop && curR >= 1.5) {
             const trailDist = computeProgressiveTrailDistance(
               curR,
               analysis.overview.atr,
               config.progressiveTrailingEnabled !== false
             );
-            const candidateSl = Number((pos.side === "BUY" ? livePrice - trailDist : livePrice + trailDist).toFixed(2));
-            if (pos.side === "BUY" ? candidateSl > curSl + 0.25 : candidateSl < curSl - 0.25) {
-              try {
-                if (isExnessLive && exnessCfg) {
-                  await amendExnessGoldSLTP(exnessCfg, pos.positionId, candidateSl, pos.takeProfit);
-                } else if (mt5Cfg) {
-                  await amendMt5GoldSLTP(mt5Cfg, pos.positionId, candidateSl, pos.takeProfit);
-                }
-                pos.stopLoss = candidateSl;
-                state.auditLog.unshift({
-                  id: `tr_${pos.positionId}_${now}`,
-                  timestamp: now,
-                  type: "SLTP_MANAGE",
-                  message: `[${brokerTag}] Progressive Trail -> $${candidateSl} (#${pos.positionId}, ${curR.toFixed(2)}R)`,
-                });
-              } catch (err) {
-                logBrokerFailure(`[${brokerTag}] Trail SL amend (#${pos.positionId})`, err, { newSl: candidateSl });
+            const cand = Number((pos.side === "BUY" ? livePrice - trailDist : livePrice + trailDist).toFixed(2));
+            if (pos.side === "BUY" ? cand > curSl + 0.25 : cand < curSl - 0.25) {
+              trailCandidateSl = cand;
+              trailMsg = `[${brokerTag}] Progressive Trail -> $${cand} (#${pos.positionId}, ${curR.toFixed(2)}R)`;
+            }
+          } else if (!config.autoTrailingStop && isEliteAlgo13IntradayStrategy(posStrategy)) {
+            const cand = computeElite13ClosedTrailSl({
+              side: pos.side,
+              entryPrice: pos.entryPrice,
+              origSlDist,
+              currentStopLoss: curSl,
+              closedRefPrice: livePrice,
+            });
+            if (cand !== null) {
+              trailCandidateSl = cand;
+              trailMsg = `[${brokerTag}] Elite13 Trail (1.5R) -> $${cand} (#${pos.positionId}, ${curR.toFixed(2)}R)`;
+            }
+          }
+          if (trailCandidateSl !== null) {
+            try {
+              if (isExnessLive && exnessCfg) {
+                await amendExnessGoldSLTP(exnessCfg, pos.positionId, trailCandidateSl, pos.takeProfit);
+              } else if (mt5Cfg) {
+                await amendMt5GoldSLTP(mt5Cfg, pos.positionId, trailCandidateSl, pos.takeProfit);
               }
+              pos.stopLoss = trailCandidateSl;
+              state.auditLog.unshift({
+                id: `tr_${pos.positionId}_${now}`,
+                timestamp: now,
+                type: "SLTP_MANAGE",
+                message: trailMsg,
+              });
+            } catch (err) {
+              logBrokerFailure(`[${brokerTag}] Trail SL amend (#${pos.positionId})`, err, { newSl: trailCandidateSl });
             }
           }
         }
@@ -1307,6 +1349,7 @@ export async function runGoldEngineCycle(timeframeOverride?: string, userId = GO
           topSignal.strategy === "ROUND_NUMBER_SWEEP" ||
           topSignal.strategy === "FISHER_M11_11M" ||
           topSignal.strategy === "ELITE_ALGO_13_INTRADAY" ||
+          topSignal.strategy === "JANUARY_STRATEGY" ||
           topSignal.strategy === "SCALP_ELITE_ALGO_13" ||
           topSignal.strategy === "ONE_MIN_SHOT";
         // MT5 bar timestamps use broker server time (UTC+2/+3); align "now" to the candle clock

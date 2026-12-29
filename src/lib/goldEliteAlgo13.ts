@@ -245,7 +245,7 @@ export function evaluateEliteAlgo13Scalp(
 
 /**
  * Evaluate the closed-bar non-repainting Elite Algo 13 Intraday signal on `candles`.
- * Matches 12m 5-year champion (`Sens=1.9, ATR=27, Short term, TO=ON`): 2.5x ATR SL, 1:2 RR (TP1 1R / TP2 2R).
+ * Matches 12m 5-year champion (`Sens=1.9, ATR=27, Short term, TO=ON`): 2.5x ATR SL, 1:3 RR (managed with 1.5R trailing stop).
  */
 export function evaluateEliteAlgo13Intraday(
   candles: GoldCandle[],
@@ -254,5 +254,5 @@ export function evaluateEliteAlgo13Intraday(
 ): EliteAlgo13SignalResult | null {
   const params = ELITE_ALGO_13_INTRADAY_PARAMS[timeframe];
   if (!params) return null;
-  return evaluateEliteAlgo13Core(candles, timeframe, params, 2.5, 2.0, false, maxSlDist, "Intraday");
+  return evaluateEliteAlgo13Core(candles, timeframe, params, 2.5, 3.0, false, maxSlDist, "Intraday");
 }

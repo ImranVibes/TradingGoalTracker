@@ -7,12 +7,20 @@ import {
 } from "./goldScalping";
 import { evaluateEliteAlgo13Intraday, evaluateEliteAlgo13Scalp } from "./goldEliteAlgo13";
 import { evaluateFisherM11 } from "./goldFisherM11";
+import {
+  applyDoubleTouchBarrierFrontRun,
+  extractDoubleTouchHtfZones,
+  goldTimeframeToSeconds,
+  toGoldEpochSec,
+} from "./goldStructureTp";
 import { evaluateRoundSweepV12 } from "./goldRoundSweep";
+import { evaluateJanuaryStrategy } from "./goldJanuaryStrategy";
 import { evaluateOneMinShot } from "./goldOneMinShot";
 import type { GoldCandle } from "./ctrader";
 import type { GoldStrategyId, GoldTimeframe } from "./goldConstants";
 import {
   getEffectiveStrategiesForTimeframe,
+  JANUARY_STRATEGY_TIMEFRAMES,
   LEGACY_DEFAULT_STRATEGIES,
   RECOMMENDED_SWING_STRATEGIES,
   RETIRED_STRATEGIES,
@@ -249,26 +257,27 @@ export const GOLD_STATE_KEY = "gold_portal_state_v1";
 
 export { ALL_GOLD_STRATEGIES } from "./goldConstants";
 
-// Proven 5-year + Blind OOS + Latest 4-week champion v12 pack:
-// RND9 + RND6 + ELITE12 + FISH11 (MO=1, No 4h Pause, No Trail/BE, News Blocking ON)
+// v16 default: the January Strategy pack. It trades ONLY in January (UTC month 0)
+// on 5m/6m/7m/9m/11m/12m/13m (NR7+RND5, RND6 1:1.5, RND50 7m 1:2, RND9 1:2, Fisher11,
+// Elite12, Donchian13). January lab 2010-2025 (HistData 1m, $200, 0.01 lot, MO=1):
+// +$279 total, 11/16 Januaries green, ~99 trades/Jan, PF 1.08, worst min balance $144.
 export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
   mode: "SEMI_AUTO",
   frequency: "BALANCED",
-  timeframe: "11m",
-  enabledTimeframes: ["6m", "9m", "11m", "12m"],
+  timeframe: "7m",
+  enabledTimeframes: [...JANUARY_STRATEGY_TIMEFRAMES],
   dynamicSizingEnabled: true,
   postNewsCooldownEnabled: true,
   partialTpEnabled: false,
-  enabledStrategies: [
-    "ROUND_NUMBER_SWEEP",
-    "FISHER_M11_11M",
-    "ELITE_ALGO_13_INTRADAY",
-  ],
+  enabledStrategies: ["JANUARY_STRATEGY"],
   strategiesByTimeframe: {
-    "6m": ["ROUND_NUMBER_SWEEP"],
-    "9m": ["ROUND_NUMBER_SWEEP"],
-    "11m": ["FISHER_M11_11M"],
-    "12m": ["ELITE_ALGO_13_INTRADAY"],
+    "5m": ["JANUARY_STRATEGY"],
+    "6m": ["JANUARY_STRATEGY"],
+    "7m": ["JANUARY_STRATEGY"],
+    "9m": ["JANUARY_STRATEGY"],
+    "11m": ["JANUARY_STRATEGY"],
+    "12m": ["JANUARY_STRATEGY"],
+    "13m": ["JANUARY_STRATEGY"],
   },
   riskPerTradePct: 6.0,
   maxLots: 0.01,
@@ -302,7 +311,7 @@ export const DEFAULT_GOLD_CONFIG: GoldPortalConfig = {
   oppositeFlowEarlyExitEnabled: false,
   progressiveTrailingEnabled: false,
   strategySetVersion: STRATEGY_SET_VERSION,
-  tradingStyle: "BOTH",
+  tradingStyle: "INTRADAY",
   autoSessionSwitch: false,
   relaxHtfOnCleanStructure: true,
   intradayMaxSlUsd: 8.0,
@@ -398,6 +407,47 @@ export async function getGoldPortalConfig(userId?: string): Promise<GoldPortalCo
           : [];
       const nextList = Array.from(new Set<GoldStrategyId>([...kept, ...quantPack]));
       if (nextList.length > 0) merged.enabledStrategies = nextList;
+    }
+    if (savedVersion < 16 && (!userId || isGoldAdminId(userId))) {
+      // v16: default to the January Strategy pack (trades only in January, UTC).
+      merged.timeframe = DEFAULT_GOLD_CONFIG.timeframe;
+      merged.enabledStrategies = [...DEFAULT_GOLD_CONFIG.enabledStrategies];
+      merged.enabledTimeframes = [...JANUARY_STRATEGY_TIMEFRAMES];
+      merged.strategiesByTimeframe = {
+        "5m": ["JANUARY_STRATEGY"],
+        "6m": ["JANUARY_STRATEGY"],
+        "7m": ["JANUARY_STRATEGY"],
+        "9m": ["JANUARY_STRATEGY"],
+        "11m": ["JANUARY_STRATEGY"],
+        "12m": ["JANUARY_STRATEGY"],
+        "13m": ["JANUARY_STRATEGY"],
+      };
+      merged.tradingStyle = "INTRADAY";
+      merged.cooldownMinutes = DEFAULT_GOLD_CONFIG.cooldownMinutes;
+      merged.maxOpenPositions = DEFAULT_GOLD_CONFIG.maxOpenPositions;
+      merged.defaultRrRatio = DEFAULT_GOLD_CONFIG.defaultRrRatio;
+      merged.atrSlMultiplier = DEFAULT_GOLD_CONFIG.atrSlMultiplier;
+      merged.maxRiskPerTradeUsd = DEFAULT_GOLD_CONFIG.maxRiskPerTradeUsd;
+      merged.intradayMaxSlUsd = DEFAULT_GOLD_CONFIG.intradayMaxSlUsd;
+      merged.partialTpEnabled = false;
+      merged.partialTp1Pct = 100;
+      merged.partialTp2Pct = 0;
+      merged.autoBreakeven = false;
+      merged.autoTrailingStop = false;
+      merged.dailyProfitTargetEnabled = false;
+      merged.maxDailyLossPct = 100.0;
+      merged.autoEquityLotScalingEnabled = true;
+      merged.autoLotStepUsd = 400;
+      merged.lossStreakPauseEnabled = false;
+      merged.smartWickReentryEnabled = false;
+      merged.rollingAutoThrottleEnabled = false;
+      merged.dayOfWeekBiasEnabled = false;
+      merged.oppositeFlowEarlyExitEnabled = false;
+      merged.progressiveTrailingEnabled = false;
+      merged.skipDeadChop = true;
+      merged.allowAsianSession = true;
+      merged.allowLondonSession = true;
+      merged.allowNySession = true;
     }
     merged.strategySetVersion = STRATEGY_SET_VERSION;
     await setSettingValue(key, merged);
@@ -911,23 +961,23 @@ export function analyzeGoldSignals(params: {
     (h1Dir === "BULLISH" ? 1.0 : h1Dir === "BEARISH" ? -1.0 : 0) +
     macroWeight;
 
-  // Extract HTF Support & Resistance levels (from 4H/1H swings + PDH/PDL)
+  // Extract HTF Support & Resistance levels (combine BOTH 4H and 1H swings + PDH/PDL)
   const htfSupports: number[] = [];
   const htfResistances: number[] = [];
   if (pdl !== null) htfSupports.push(pdl);
   if (pdh !== null) htfResistances.push(pdh);
-  const htfSource =
-    params.h4Candles && params.h4Candles.length >= 12
-      ? params.h4Candles.slice(-36)
-      : params.h1Candles && params.h1Candles.length >= 12
-      ? params.h1Candles.slice(-48)
-      : confirmedCandles.slice(-96);
-  for (let idx = 1; idx < htfSource.length - 1; idx++) {
-    if (htfSource[idx].low <= htfSource[idx - 1].low && htfSource[idx].low <= htfSource[idx + 1].low) {
-      htfSupports.push(htfSource[idx].low);
-    }
-    if (htfSource[idx].high >= htfSource[idx - 1].high && htfSource[idx].high >= htfSource[idx + 1].high) {
-      htfResistances.push(htfSource[idx].high);
+  const htfSources: GoldCandle[][] = [];
+  if (params.h4Candles && params.h4Candles.length >= 12) htfSources.push(params.h4Candles.slice(-48));
+  if (params.h1Candles && params.h1Candles.length >= 12) htfSources.push(params.h1Candles.slice(-72));
+  if (htfSources.length === 0) htfSources.push(confirmedCandles.slice(-96));
+  for (const htfSource of htfSources) {
+    for (let idx = 1; idx < htfSource.length - 1; idx++) {
+      if (htfSource[idx].low <= htfSource[idx - 1].low && htfSource[idx].low <= htfSource[idx + 1].low) {
+        htfSupports.push(htfSource[idx].low);
+      }
+      if (htfSource[idx].high >= htfSource[idx - 1].high && htfSource[idx].high >= htfSource[idx + 1].high) {
+        htfResistances.push(htfSource[idx].high);
+      }
     }
   }
   const nearSupportList = htfSupports.filter((s) => s <= evalPrice + atr * 0.5);
@@ -939,8 +989,9 @@ export function analyzeGoldSignals(params: {
   const atSupportZone = nearSupport !== null && evalPrice - nearSupport <= zoneProx;
   const atResistanceZone = nearResistance !== null && nearResistance - evalPrice <= zoneProx;
 
-  const htfHigh = Math.max(...htfSource.map((c) => c.high));
-  const htfLow = Math.min(...htfSource.map((c) => c.low));
+  const primaryHtfSource = htfSources[0];
+  const htfHigh = Math.max(...primaryHtfSource.map((c) => c.high));
+  const htfLow = Math.min(...primaryHtfSource.map((c) => c.low));
   const htfRangePos = htfHigh > htfLow ? (evalPrice - htfLow) / (htfHigh - htfLow) : 0.5;
 
   let sentimentLabel = "NEUTRAL";
@@ -1174,7 +1225,7 @@ export function analyzeGoldSignals(params: {
     // Setup-Adaptive & Structural Reaching-Zone TP Targeting (NOT fixed 1:2!)
     // Also detect multi-touch S/R clusters on the active chart so TP2 snaps to the nearest opposing S/R magnet
     // instead of blindly targeting $80-$100 through multiple support/resistance floors.
-    const frontRun = Math.min(0.6, atr * 0.2);
+    const frontRun = Math.max(0.6, Math.min(1.5, atr * 0.35));
     const srWindow = candles.slice(-180);
     const srClusterLevels: number[] = [];
     if (srWindow.length >= 25) {
@@ -1336,6 +1387,48 @@ export function analyzeGoldSignals(params: {
       });
     }
   }
+  if (effectiveStrategies.includes("JANUARY_STRATEGY")) {
+    // January-only parity pack: fires only when the closed candle is in January (UTC).
+    const janSig = evaluateJanuaryStrategy(confirmedCandles, config.timeframe, maxSlCap);
+    if (janSig) {
+      const dir = janSig.side === "BUY" ? 1 : -1;
+      const stopLoss = Number((janSig.entryPrice - dir * janSig.slDistance).toFixed(2));
+      const tp1 = Number((janSig.entryPrice + dir * janSig.tp1Distance).toFixed(2));
+      const takeProfit = Number((janSig.entryPrice + dir * janSig.tpDistance).toFixed(2));
+      const sizing = calculateRiskLotSize({
+        equity,
+        riskPct: config.riskPerTradePct,
+        slDistanceUsd: janSig.slDistance,
+        maxLots: config.maxLots,
+      });
+      rawCandidates.push({
+        id: `JANUARY_STRATEGY_${janSig.side}_${cLast.time}`,
+        strategy: "JANUARY_STRATEGY",
+        strategyLabel: `January Strategy (${config.timeframe} - Jan only)`,
+        side: janSig.side,
+        timeframe: config.timeframe,
+        confidence: 88,
+        confirmation: "CONFIRMED",
+        entryPrice: Number(janSig.entryPrice.toFixed(2)),
+        stopLoss,
+        takeProfit,
+        tp1,
+        tp2: takeProfit,
+        tp3: takeProfit,
+        slDistance: janSig.slDistance,
+        tpDistance: janSig.tpDistance,
+        rrRatio: janSig.rrRatio,
+        suggestedLots: sizing.lots,
+        estimatedRiskUsd: sizing.estimatedRiskUsd,
+        marketDirection: janSig.side === "BUY" ? "BULLISH" : "BEARISH",
+        marketCondition: condition,
+        reason: janSig.reason,
+        timestamp: cLast.time * 1000,
+        status: "ACTIVE",
+        style: "INTRADAY",
+      });
+    }
+  }
   if (effectiveStrategies.includes("SCALP_ELITE_ALGO_13")) {
     const eliteSig = evaluateEliteAlgo13Scalp(confirmedCandles, config.timeframe, maxSlCap);
     if (eliteSig) {
@@ -1431,9 +1524,29 @@ export function analyzeGoldSignals(params: {
       const stopLoss = Number(
         (fishSig.side === "BUY" ? fishSig.entryPrice - fishSig.slDistance : fishSig.entryPrice + fishSig.slDistance).toFixed(2)
       );
+      const barriers = extractDoubleTouchHtfZones({
+        side: fishSig.side,
+        entryPrice: fishSig.entryPrice,
+        atr,
+        h1Candles: params.h1Candles,
+        h4Candles: params.h4Candles,
+        evalTimeSec: toGoldEpochSec(cLast.time) + goldTimeframeToSeconds(config.timeframe),
+      });
+      const tpPlan = applyDoubleTouchBarrierFrontRun({
+        side: fishSig.side,
+        entryPrice: fishSig.entryPrice,
+        slDistance: fishSig.slDistance,
+        rawTpDistance: fishSig.tpDistance,
+        barrierDistances: barriers,
+      });
+      const adjTpDist = tpPlan.tpDistance;
+      const adjRr = Number((adjTpDist / Math.max(0.01, fishSig.slDistance)).toFixed(2));
       const takeProfit = Number(
-        (fishSig.side === "BUY" ? fishSig.entryPrice + fishSig.tpDistance : fishSig.entryPrice - fishSig.tpDistance).toFixed(2)
+        (fishSig.side === "BUY" ? fishSig.entryPrice + adjTpDist : fishSig.entryPrice - adjTpDist).toFixed(2)
       );
+      const tpNote = tpPlan.snapped
+        ? ` | Front-ran HTF double swing ($${tpPlan.barrierPrice?.toFixed(2)} - $0.80)`
+        : "";
       const sizing = calculateRiskLotSize({
         equity,
         riskPct: config.riskPerTradePct,
@@ -1455,13 +1568,13 @@ export function analyzeGoldSignals(params: {
         tp2: takeProfit,
         tp3: takeProfit,
         slDistance: fishSig.slDistance,
-        tpDistance: fishSig.tpDistance,
-        rrRatio: fishSig.rrRatio,
+        tpDistance: adjTpDist,
+        rrRatio: adjRr,
         suggestedLots: sizing.lots,
         estimatedRiskUsd: sizing.estimatedRiskUsd,
         marketDirection: fishSig.side === "BUY" ? "BULLISH" : "BEARISH",
         marketCondition: condition,
-        reason: fishSig.reason,
+        reason: `${fishSig.reason}${tpNote}`,
         timestamp: cLast.time * 1000,
         status: "ACTIVE",
         style: "INTRADAY",
@@ -1489,7 +1602,7 @@ export function analyzeGoldSignals(params: {
       rawCandidates.push({
         id: `ELITE_ALGO_13_INTRADAY_${intraSig.side}_${cLast.time}`,
         strategy: "ELITE_ALGO_13_INTRADAY",
-        strategyLabel: "Elite Algo 13 NR (Intraday 2R)",
+        strategyLabel: "Elite Algo 13 NR (Intraday 3R)",
         side: intraSig.side,
         timeframe: config.timeframe,
         confidence: 87,
@@ -1502,7 +1615,7 @@ export function analyzeGoldSignals(params: {
         tp3: tp2,
         slDistance: intraSig.slDistance,
         tpDistance: intraSig.tpDistance,
-        rrRatio: 2.0,
+        rrRatio: Number((intraSig.tpDistance / Math.max(0.01, intraSig.slDistance)).toFixed(2)),
         suggestedLots: sizing.lots,
         estimatedRiskUsd: sizing.estimatedRiskUsd,
         marketDirection: intraSig.side === "BUY" ? "BULLISH" : "BEARISH",
@@ -2588,6 +2701,9 @@ export function analyzeGoldSignals(params: {
   const activeSellCount = finalSignals.filter((s) => s.status === "ACTIVE" && s.side === "SELL").length;
   for (const sig of finalSignals) {
     if (sig.status !== "ACTIVE") continue;
+    // January Strategy is a backtest-parity pack: its rule, MO=1 slot and 3m cooldown are the
+    // only entry filters (same as the January lab), so skip the extra confluence gate.
+    if (sig.strategy === "JANUARY_STRATEGY") continue;
     const sidePassed = sig.side === "BUY" ? buyPassed : sellPassed;
     const sameSideCount = sig.side === "BUY" ? activeBuyCount : activeSellCount;
     const rawSrOk = sig.side === "BUY" ? srGate?.passedBuy : srGate?.passedSell;
@@ -2762,8 +2878,16 @@ export function analyzeGoldSignals(params: {
       name: "Elite Algo 13 NR (Intraday 3R)",
       checkWait: () => ({
         status: "WAITING",
-        detail: `Monitoring ${config.timeframe} Trend-Only ATR Trail (1:3 RR, MaxSL $5)`,
+        detail: `Monitoring ${config.timeframe} Trend-Only ATR Trail (1:3 RR, MaxSL $8)`,
       }),
+    },
+    {
+      id: "JANUARY_STRATEGY",
+      name: "January Strategy (January only)",
+      checkWait: () =>
+        new Date(Date.now()).getUTCMonth() !== 0
+          ? { status: "PAUSED", detail: "Trades only in January (UTC). Waits until Jan 1." }
+          : { status: "WAITING", detail: `Monitoring ${config.timeframe} January pack (5m/6m/7m/9m/11m/12m/13m rules)` },
     },
   ];
 

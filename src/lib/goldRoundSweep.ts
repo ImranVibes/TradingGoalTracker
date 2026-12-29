@@ -52,6 +52,21 @@ export function evaluateRoundSweepV12(
 ): RoundSweepSignalResult | null {
   const params = ROUND_SWEEP_V12_PARAMS[timeframe];
   if (!params) return null;
+  const sig = evaluateRoundSweepWithParams(candles, params, maxSlDist, timeframe);
+  if (!sig) return null;
+  return {
+    ...sig,
+    reason: `Round Number ($${params.stepUsd}) Sweep (${timeframe}: swept $${sig.sweptLevel}, ${params.slAtrMult}xATR / 1:${params.rrRatio}R, SL<=$${maxSlDist})`,
+  };
+}
+
+/** Same closed-bar round-number sweep with explicit parameters (used by the January Strategy). */
+export function evaluateRoundSweepWithParams(
+  candles: GoldCandle[],
+  params: RoundSweepParams,
+  maxSlDist = 8.0,
+  timeframe = ""
+): RoundSweepSignalResult | null {
   const n = candles.length;
   if (n < 25) return null;
 
@@ -96,6 +111,6 @@ export function evaluateRoundSweepV12(
     tpDistance,
     rrRatio: params.rrRatio,
     sweptLevel,
-    reason: `Round Number ($${params.stepUsd}) Sweep (${timeframe}: swept $${sweptLevel}, ${params.slAtrMult}xATR / 1:${params.rrRatio}R, SL<=$${maxSlDist})`,
+    reason: `Round Number ($${params.stepUsd}) Sweep${timeframe ? ` (${timeframe}:` : " ("}swept $${sweptLevel}, ${params.slAtrMult}xATR / 1:${params.rrRatio}R, SL<=$${maxSlDist})`,
   };
 }

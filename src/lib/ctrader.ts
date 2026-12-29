@@ -102,10 +102,59 @@ async function fetchYahooGoldCandles(timeframe: string, limit = 200): Promise<Go
   }
 }
 
+async function fetchBinanceDeep1mKlines(limit: number): Promise<GoldCandle[]> {
+  const want = Math.max(1, Math.min(6000, Math.round(limit)));
+  const byTime = new Map<number, GoldCandle>();
+  let endTimeMs: number | undefined = undefined;
+  for (let page = 0; page < 6 && byTime.size < want; page++) {
+    const pageLimit = Math.min(1500, want - byTime.size + 5);
+    const url =
+      `https://fapi.binance.com/fapi/v1/klines?symbol=XAUUSDT&interval=1m&limit=${pageLimit}` +
+      (endTimeMs ? `&endTime=${endTimeMs}` : "");
+    try {
+      const res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(12_000) });
+      if (!res.ok) break;
+      const data: any[] = await res.json();
+      if (!Array.isArray(data) || data.length === 0) break;
+      let oldest = Infinity;
+      for (const k of data) {
+        const time = Math.floor(Number(k[0]) / 1000);
+        const open = Number(k[1]);
+        const high = Number(k[2]);
+        const low = Number(k[3]);
+        const close = Number(k[4]);
+        if (!Number.isFinite(time) || time <= 0 || !Number.isFinite(close) || close <= 0) continue;
+        if (!byTime.has(time)) {
+          byTime.set(time, { time, open, high, low, close, volume: Number(k[5] || 0) });
+        }
+        if (time < oldest) oldest = time;
+      }
+      if (!Number.isFinite(oldest)) break;
+      const nextEnd = oldest * 1000 - 1;
+      if (endTimeMs !== undefined && nextEnd >= endTimeMs) break;
+      endTimeMs = nextEnd;
+      if (data.length < pageLimit) break;
+    } catch {
+      break;
+    }
+  }
+  return Array.from(byTime.values())
+    .sort((a, b) => a.time - b.time)
+    .slice(-want);
+}
+
 export async function fetchFallbackGoldCandlesDetailed(
   timeframe: string,
   limit = 200
 ): Promise<{ candles: GoldCandle[]; source: "YAHOO_GOLD" | "BINANCE_XAUUSDT" }> {
+  // Deep 1m history (needed by custom resampled timeframes like 13m): Binance supports
+  // paging with endTime, while Yahoo's 1m range covers only one day.
+  if (timeframe === "1m" && limit > 1500) {
+    const deep = await fetchBinanceDeep1mKlines(limit);
+    if (deep.length > 20) {
+      return { candles: deep, source: "BINANCE_XAUUSDT" };
+    }
+  }
   const yfCandles = await fetchYahooGoldCandles(timeframe, limit);
   if (yfCandles.length > 20) {
     return { candles: yfCandles, source: "YAHOO_GOLD" };
@@ -114,7 +163,7 @@ export async function fetchFallbackGoldCandlesDetailed(
   const binanceInterval = ["1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d"].includes(timeframe)
     ? timeframe
     : "5m";
-  const url = `https://fapi.binance.com/fapi/v1/klines?symbol=XAUUSDT&interval=${binanceInterval}&limit=${limit}`;
+  const url = `https://fapi.binance.com/fapi/v1/klines?symbol=XAUUSDT&interval=${binanceInterval}&limit=${Math.min(1500, limit)}`;
 
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {

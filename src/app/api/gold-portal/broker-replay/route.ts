@@ -5,10 +5,18 @@ import { getGoldMt5Config, getMt5GoldCandles, getMt5GoldTrades } from "@/lib/gol
 import { getGoldExnessConfig, getExnessGoldCandles, getExnessGoldTrades } from "@/lib/goldExness";
 import { evaluateRoundSweepV12 } from "@/lib/goldRoundSweep";
 import { evaluateFisherM11 } from "@/lib/goldFisherM11";
+import { evaluateJanuaryStrategy } from "@/lib/goldJanuaryStrategy";
+import { JANUARY_STRATEGY_TIMEFRAMES } from "@/lib/goldConstants";
 import {
   evaluateEliteAlgo13Intraday,
   resampleGoldCandlesFrom1m,
 } from "@/lib/goldEliteAlgo13";
+import { computeAtrSeries } from "@/lib/goldIndicators";
+import {
+  applyDoubleTouchBarrierFrontRun,
+  computeElite13ClosedTrailSl,
+  extractDoubleTouchHtfZones,
+} from "@/lib/goldStructureTp";
 import type { GoldCandle } from "@/lib/ctrader";
 
 export const dynamic = "force-dynamic";
@@ -24,6 +32,7 @@ interface SignalEvent {
   slDist: number;
   tpDist: number;
   rr: number;
+  trail?: boolean;
 }
 
 export async function GET(req: NextRequest) {
@@ -47,17 +56,24 @@ export async function GET(req: NextRequest) {
     let candles1m: GoldCandle[] = [];
     let rawLiveDeals: any[] = [];
 
+    let h1Raw: GoldCandle[] = [];
+    let h4Raw: GoldCandle[] = [];
+
     if (mt5Cfg && mt5Cfg.enabled !== false) {
       brokerSource = "MT5_BROKER";
-      [candles1m, rawLiveDeals] = await Promise.all([
+      [candles1m, rawLiveDeals, h1Raw, h4Raw] = await Promise.all([
         getMt5GoldCandles(mt5Cfg, "1m", count),
         getMt5GoldTrades(mt5Cfg, daysParam + 1).catch(() => []),
+        getMt5GoldCandles(mt5Cfg, "1h", 120).catch(() => [] as GoldCandle[]),
+        getMt5GoldCandles(mt5Cfg, "4h", 120).catch(() => [] as GoldCandle[]),
       ]);
     } else if (exnessCfg && exnessCfg.enabled !== false) {
       brokerSource = "EXNESS_BROKER";
-      [candles1m, rawLiveDeals] = await Promise.all([
+      [candles1m, rawLiveDeals, h1Raw, h4Raw] = await Promise.all([
         getExnessGoldCandles(exnessCfg, "1m", count),
         getExnessGoldTrades(exnessCfg, daysParam + 1).catch(() => []),
+        getExnessGoldCandles(exnessCfg, "1h", 120).catch(() => [] as GoldCandle[]),
+        getExnessGoldCandles(exnessCfg, "4h", 120).catch(() => [] as GoldCandle[]),
       ]);
     }
 
@@ -74,13 +90,17 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    // Normalize 1m candles sorted ascending, epoch seconds
-    const m1 = candles1m
-      .map((c) => ({
-        ...c,
-        time: c.time > 1e12 ? Math.floor(c.time / 1000) : c.time,
-      }))
-      .sort((a, b) => a.time - b.time);
+    // Normalize 1m & HTF candles sorted ascending, epoch seconds
+    const normalizeAsc = (arr: GoldCandle[]) =>
+      arr
+        .map((c) => ({
+          ...c,
+          time: c.time > 1e12 ? Math.floor(c.time / 1000) : c.time,
+        }))
+        .sort((a, b) => a.time - b.time);
+    const m1 = normalizeAsc(candles1m);
+    const h1Candles = h1Raw.length >= 12 ? normalizeAsc(h1Raw) : resampleGoldCandlesFrom1m(m1, 60);
+    const h4Candles = h4Raw.length >= 12 ? normalizeAsc(h4Raw) : resampleGoldCandlesFrom1m(m1, 240);
 
     // Window start: UTC midnight of today (days=1) or N days ago
     const utcNow = new Date();
@@ -126,6 +146,25 @@ export async function GET(req: NextRequest) {
         } else if (kind === "FISH" && enabledStrats.has("FISHER_M11_11M")) {
           const sig = evaluateFisherM11(slice, tf, maxSlCap);
           if (sig) {
+            const atrSeries = computeAtrSeries(slice, 14);
+            const atr = atrSeries[atrSeries.length - 1]?.value ?? sig.slDistance / 2;
+            const barriers = extractDoubleTouchHtfZones({
+              side: sig.side,
+              entryPrice: sig.entryPrice,
+              atr,
+              h1Candles,
+              h4Candles,
+              evalTimeSec: entryTime,
+            });
+            const tpPlan = applyDoubleTouchBarrierFrontRun({
+              side: sig.side,
+              entryPrice: sig.entryPrice,
+              slDistance: sig.slDistance,
+              rawTpDistance: sig.tpDistance,
+              barrierDistances: barriers,
+            });
+            const tpDist = tpPlan.tpDistance;
+            const rr = Number((tpDist / Math.max(0.01, sig.slDistance)).toFixed(2));
             events.push({
               time: entryTime,
               strategy: `FISHER_M11 (${tf})`,
@@ -133,10 +172,10 @@ export async function GET(req: NextRequest) {
               side: sig.side,
               entryPrice: Number(sig.entryPrice.toFixed(2)),
               sl: Number((sig.side === "BUY" ? sig.entryPrice - sig.slDistance : sig.entryPrice + sig.slDistance).toFixed(2)),
-              tp: Number((sig.side === "BUY" ? sig.entryPrice + sig.tpDistance : sig.entryPrice - sig.tpDistance).toFixed(2)),
+              tp: Number((sig.side === "BUY" ? sig.entryPrice + tpDist : sig.entryPrice - tpDist).toFixed(2)),
               slDist: sig.slDistance,
-              tpDist: sig.tpDistance,
-              rr: sig.rrRatio,
+              tpDist,
+              rr,
             });
           }
         } else if (kind === "ELITE" && enabledStrats.has("ELITE_ALGO_13_INTRADAY")) {
@@ -152,7 +191,8 @@ export async function GET(req: NextRequest) {
               tp: Number((sig.side === "BUY" ? sig.entryPrice + sig.tpDistance : sig.entryPrice - sig.tpDistance).toFixed(2)),
               slDist: sig.slDistance,
               tpDist: sig.tpDistance,
-              rr: 2.0,
+              rr: Number((sig.tpDistance / Math.max(0.01, sig.slDistance)).toFixed(2)),
+              trail: true,
             });
           }
         }
@@ -163,6 +203,36 @@ export async function GET(req: NextRequest) {
     checkTf("9m", 9, "RND");
     checkTf("11m", 11, "FISH");
     checkTf("12m", 12, "ELITE");
+
+    // January Strategy: same single strategy id over its 7 timeframes (January bars only).
+    if (enabledStrats.has("JANUARY_STRATEGY")) {
+      for (const tf of JANUARY_STRATEGY_TIMEFRAMES) {
+        if (!enabledTfs.has(tf)) continue;
+        const tfMin = Number(tf.replace("m", ""));
+        if (!Number.isFinite(tfMin) || tfMin <= 0) continue;
+        const resampled = resampleGoldCandlesFrom1m(m1, tfMin);
+        for (let i = 30; i < resampled.length; i++) {
+          const closedBar = resampled[i];
+          const entryTime = closedBar.time + tfMin * 60;
+          if (entryTime < windowStartSec) continue;
+          const slice = resampled.slice(Math.max(0, i - 240), i + 1);
+          const sig = evaluateJanuaryStrategy(slice, tf, maxSlCap);
+          if (!sig) continue;
+          events.push({
+            time: entryTime,
+            strategy: `JANUARY (${tf})`,
+            timeframe: tf,
+            side: sig.side,
+            entryPrice: Number(sig.entryPrice.toFixed(2)),
+            sl: Number((sig.side === "BUY" ? sig.entryPrice - sig.slDistance : sig.entryPrice + sig.slDistance).toFixed(2)),
+            tp: Number((sig.side === "BUY" ? sig.entryPrice + sig.tpDistance : sig.entryPrice - sig.tpDistance).toFixed(2)),
+            slDist: sig.slDistance,
+            tpDist: sig.tpDistance,
+            rr: sig.rrRatio,
+          });
+        }
+      }
+    }
 
     events.sort((a, b) => a.time - b.time);
 
@@ -214,6 +284,15 @@ export async function GET(req: NextRequest) {
           });
           openPositions.splice(j, 1);
           lastCloseSec = k.time;
+        } else if (p.trail) {
+          const trailSl = computeElite13ClosedTrailSl({
+            side: p.side,
+            entryPrice: p.entryPrice,
+            origSlDist: p.slDist,
+            currentStopLoss: p.sl,
+            closedRefPrice: k.close,
+          });
+          if (trailSl !== null) p.sl = trailSl;
         }
       }
 

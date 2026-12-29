@@ -9,7 +9,7 @@
 import type { GoldCandle } from "./ctrader";
 import { fetchFallbackGoldCandlesDetailed } from "./ctrader";
 import { resampleGoldCandlesFrom1m } from "./goldEliteAlgo13";
-import { getExnessGoldCandles, getGoldExnessConfig } from "./goldExness";
+import { getExnessGoldCandles, getExnessGoldCandlesPaged, getGoldExnessConfig } from "./goldExness";
 import { getMt5GoldCandles, getGoldMt5Config } from "./goldMt5";
 
 const CUSTOM_MINUTE_TFS: Record<string, number> = {
@@ -59,7 +59,9 @@ export async function fetchSharedGoldFeed(
 ): Promise<GoldFeedResult> {
   const key = `${timeframe}:${limit}`;
   const hit = sharedFeedCache.get(key);
-  if (hit && Date.now() - hit.at < 8_000) {
+  // Deep 1m history (for custom resampled timeframes) is cached longer to limit broker calls.
+  const ttlMs = timeframe === "1m" && limit > 1000 ? 60_000 : 8_000;
+  if (hit && Date.now() - hit.at < ttlMs) {
     if (hit.res.source === "YAHOO_GOLD" || hit.res.source === "BINANCE_XAUUSDT") {
       lastFallbackMeta = { source: hit.res.source, at: Date.now() };
     }
@@ -81,7 +83,11 @@ export async function fetchGoldFeed(
 ): Promise<GoldFeedResult> {
   const customMin = CUSTOM_MINUTE_TFS[timeframe];
   if (customMin) {
-    const base1m = await fetchSharedGoldFeed("1m", Math.min(1500, Math.max(400, limit * customMin)));
+    // Use one shared deep 1m window (4500 bars = 69h for 13m) so 13m Donchian (211 bars)
+    // and 12m Elite (100 bars) always have enough history, with a single cached fetch.
+    const needed1m = Math.max(400, limit * customMin);
+    const baseLimit = needed1m <= 1000 ? needed1m : 4500;
+    const base1m = await fetchSharedGoldFeed("1m", baseLimit);
     const resampled = resampleGoldCandlesFrom1m(base1m.candles, customMin);
     const last = resampled[resampled.length - 1];
     return {
@@ -96,7 +102,10 @@ export async function fetchGoldFeed(
 
   if (exnessCfg?.enabled && exnessCfg.apiKey && exnessCfg.accountId) {
     try {
-      const candles = await getExnessGoldCandles(exnessCfg, timeframe, limit);
+      const candles =
+        timeframe === "1m" && limit > 1000
+          ? await getExnessGoldCandlesPaged(exnessCfg, timeframe, limit)
+          : await getExnessGoldCandles(exnessCfg, timeframe, limit);
       if (candles.length > 20) {
         const last = candles[candles.length - 1];
         const staleMs = Math.max(0, Date.now() - last.time * 1000);

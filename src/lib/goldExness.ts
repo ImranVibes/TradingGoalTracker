@@ -571,6 +571,33 @@ export async function getExnessGoldCandles(
   return candles;
 }
 
+/**
+ * Fetches more than the 1000-candle API page limit by paging backwards with `endTimeSec`.
+ * Used by custom resampled timeframes (e.g. 13m Donchian needs 211+ 1m bars).
+ */
+export async function getExnessGoldCandlesPaged(
+  cfg: StoredGoldExnessConfig,
+  timeframe: string,
+  count = 1000
+): Promise<GoldCandle[]> {
+  const want = Math.max(1, Math.round(count));
+  if (want <= 1000) return getExnessGoldCandles(cfg, timeframe, want);
+  const byTime = new Map<number, GoldCandle>();
+  let endSec: number | undefined = undefined;
+  for (let page = 0; page < 8 && byTime.size < want; page++) {
+    const { candles } = await getExnessGoldCandlesFresh(cfg, timeframe, 1000, endSec);
+    if (candles.length === 0) break;
+    for (const c of candles) byTime.set(c.time, c);
+    const oldest = candles[0].time;
+    if (endSec !== undefined && oldest >= endSec) break;
+    endSec = oldest;
+    if (candles.length < 1000) break;
+  }
+  return Array.from(byTime.values())
+    .sort((a, b) => a.time - b.time)
+    .slice(-want);
+}
+
 export async function getExnessGoldCandlesFresh(
   cfg: StoredGoldExnessConfig,
   timeframe: string,

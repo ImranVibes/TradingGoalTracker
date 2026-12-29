@@ -907,6 +907,7 @@ export interface TimeframeRead {
   confidence: number;
   nearestSupport?: number;
   nearestResistance?: number;
+  levels?: AnalysisLevel[];
   summary: string;
 }
 
@@ -1132,13 +1133,20 @@ export function detectAutoSignalMarkers(
   return out.slice(-maxSignals);
 }
 
-function pickTargetDistance(entry: number, risk: number, candidates: number[], dir: 1 | -1): number {
+function pickTargetDistance(
+  entry: number,
+  risk: number,
+  candidates: number[],
+  dir: 1 | -1,
+  atr: number
+): number {
+  const frontRun = clamp(atr * 0.25, 0.5, 1.5);
   const valid = candidates
-    .map((c) => (c - entry) * dir)
-    .filter((d) => d >= risk * 1.3)
+    .map((c) => (c - entry) * dir - frontRun)
+    .filter((d) => d >= risk * 1.25)
     .sort((a, b) => a - b);
   if (valid.length === 0) return risk * 2;
-  return clamp(valid[0], risk * 1.3, risk * 3.5);
+  return clamp(valid[0], risk * 1.25, risk * 3.5);
 }
 
 /**
@@ -1190,6 +1198,7 @@ export function runGoldMultiTimeframeAnalysis(candles: GoldCandle[], timeframe: 
     confidence: current.confidence,
     nearestSupport: current.nearestSupport,
     nearestResistance: current.nearestResistance,
+    levels: current.levels,
     summary: current.summary,
   };
 
@@ -1210,6 +1219,7 @@ export function runGoldMultiTimeframeAnalysis(candles: GoldCandle[], timeframe: 
       confidence: res.confidence,
       nearestSupport: res.nearestSupport,
       nearestResistance: res.nearestResistance,
+      levels: res.levels,
       summary: res.summary,
     });
   }
@@ -1325,7 +1335,17 @@ export function runGoldMultiTimeframeAnalysis(candles: GoldCandle[], timeframe: 
         ? Math.min(...resistances) - entry
         : atr * 1.5;
     const risk = clamp(rawRisk, atr * 0.75, atr * 3);
-    const targetDist = pickTargetDistance(entry, risk, side === "BUY" ? resistances : supports, dir);
+    const swingBarriers = findConfirmedSwings(currentBars, atr)
+      .filter((p) => (side === "BUY" ? p.kind === "high" : p.kind === "low"))
+      .map((p) => p.price);
+    const levelKind = side === "BUY" ? "resistance" : "support";
+    const levelBarriers = [
+      ...current.levels.filter((l) => l.kind === levelKind).map((l) => l.price),
+      ...higherTimeframes.flatMap((r) => (r.levels ?? []).filter((l) => l.kind === levelKind).map((l) => l.price)),
+      ...(side === "BUY" ? resistances : supports),
+      ...swingBarriers,
+    ];
+    const targetDist = pickTargetDistance(entry, risk, levelBarriers, dir, atr);
     const stopLoss = round2(entry - dir * risk);
     const takeProfit = round2(entry + dir * targetDist);
     const actualRisk = round2(Math.abs(entry - stopLoss));

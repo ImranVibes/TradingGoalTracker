@@ -41,6 +41,7 @@ import {
   triggerBrowserNotification,
 } from "@/lib/goldSound";
 import { GoldLiveChart } from "@/components/gold-portal/GoldLiveChart";
+import { GoldMarketAnalyst } from "@/components/gold-portal/GoldMarketAnalyst";
 import { GoldBottomDock, DockTabId } from "@/components/gold-portal/GoldBottomDock";
 import { InfoTooltip } from "@/components/gold-portal/InfoTooltip";
 import {
@@ -94,6 +95,7 @@ export default function GoldTradingPortalPage() {
   const [auditLog, setAuditLog] = useState<GoldAuditEntry[]>([]);
 
   const [chartMode, setChartMode] = useState<"engine" | "tradingview">("engine");
+  const [workspaceView, setWorkspaceView] = useState<"desk" | "analyst">("desk");
   const [dockTab, setDockTab] = useState<DockTabId>("positions");
   const [rightTab, setRightTab] = useState<"ticket" | "strategy" | "demo_news">("ticket");
   const [settingsSubTab, setSettingsSubTab] = useState<"style" | "strategies" | "safety">("style");
@@ -533,6 +535,9 @@ export default function GoldTradingPortalPage() {
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
+    if (params.get("view") === "analyst") {
+      setWorkspaceView("analyst");
+    }
     if (params.get("connected") === "1") {
       showToast("ok", "cTrader account connected.");
       window.history.replaceState({}, "", "/gold-trading");
@@ -1507,6 +1512,30 @@ export default function GoldTradingPortalPage() {
               {telemetry?.session || "Initializing gold feed..."}
             </p>
           </div>
+          <div className="gp-seg ml-1">
+            <button
+              type="button"
+              onClick={() => setWorkspaceView("desk")}
+              className={`px-2.5 py-1 rounded-md text-[10.5px] font-mono font-semibold transition ${
+                workspaceView === "desk"
+                  ? "bg-amber-500 text-slate-950"
+                  : "text-slate-400 hover:text-white"
+              }`}
+            >
+              Trading Desk
+            </button>
+            <button
+              type="button"
+              onClick={() => setWorkspaceView("analyst")}
+              className={`px-2.5 py-1 rounded-md text-[10.5px] font-mono font-semibold transition ${
+                workspaceView === "analyst"
+                  ? "bg-sky-400 text-slate-950"
+                  : "text-slate-400 hover:text-white"
+              }`}
+            >
+              Market Analyst
+            </button>
+          </div>
         </div>
 
         {/* Live XAUUSD Quote & Bias */}
@@ -2064,7 +2093,15 @@ export default function GoldTradingPortalPage() {
         </div>
       )}
 
-      {/* Main Trading Workspace */}
+      {/* Main Trading Workspace or Pro Market Analyst */}
+      {workspaceView === "analyst" ? (
+        <GoldMarketAnalyst
+          initialTimeframe={selectedTf}
+          liveBid={liveBid}
+          liveAsk={liveAsk}
+          fallbackCandles={chartCandles.length > 0 ? chartCandles : candles}
+        />
+      ) : (
       <div className="flex-1 grid grid-cols-1 xl:grid-cols-12 gap-3 p-3 sm:p-4">
         {/* Left/Center: Chart + Bottom Dock */}
         <div className="xl:col-span-8 flex flex-col gap-3">
@@ -2225,6 +2262,7 @@ export default function GoldTradingPortalPage() {
               orderBusy={orderBusy}
               liveMarkPrice={liveBid || undefined}
               liveSpread={liveSpread} macroDxyChangePct={newsState?.macro?.dxyChangePct ?? null} macroUs10yChangePct={newsState?.macro?.us10yChangePct ?? null} macroUs10yYield={newsState?.macro?.us10yYield ?? null}
+              onOpenFullAnalyst={() => setWorkspaceView("analyst")}
               contractSize={binanceActive ? 1 : 100}
               orderPreview={
                 hoveredOrderSide && (liveBid > 0 || Number(triggerPrice) > 0)
@@ -4045,6 +4083,7 @@ export default function GoldTradingPortalPage() {
           )}
         </div>
       </div>
+      )}
 
       {/* Indicators & Overlays Modal */}
       {showIndicatorsModal && (

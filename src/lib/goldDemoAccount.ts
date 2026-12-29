@@ -3,6 +3,7 @@ import { goldScopedKey } from "./goldTenant";
 import type { GoldCandle } from "./ctrader";
 import { calcEMA, type GoldStrategyId, type MarketCondition, type MtfOverview } from "./goldEngine";
 import { computeProgressiveTrailDistance } from "./goldSmartAlgo";
+import { computeElite13ClosedTrailSl, isEliteAlgo13IntradayStrategy } from "./goldStructureTp";
 
 export const LOCAL_DEMO_KEY = "gold_local_demo_account_v1";
 
@@ -536,6 +537,18 @@ export function processLocalDemoTick(
         if (!posFinal.stopLoss || (posFinal.side === "BUY" ? targetSl > posFinal.stopLoss + 0.3 : targetSl < posFinal.stopLoss - 0.3)) {
           posFinal.stopLoss = targetSl;
           events.push(`Trailed #${pid} SL tighter to $${targetSl} (${rNow.toFixed(1)}R)`);
+        }
+      } else if (!opts.autoTrailingStop && isEliteAlgo13IntradayStrategy(posFinal.strategy)) {
+        const targetSl = computeElite13ClosedTrailSl({
+          side: posFinal.side,
+          entryPrice: posFinal.entryPrice,
+          origSlDist: origRisk,
+          currentStopLoss: posFinal.stopLoss,
+          closedRefPrice: exitRef,
+        });
+        if (targetSl !== null) {
+          posFinal.stopLoss = targetSl;
+          events.push(`Trailed #${pid} Elite13 SL tighter to $${targetSl}`);
         }
       }
     }

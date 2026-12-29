@@ -191,6 +191,8 @@ interface GoldLiveChartProps {
   macroDxyChangePct?: number | null;
   macroUs10yChangePct?: number | null;
   macroUs10yYield?: number | null;
+  /** Optional handler to jump into the full Market Analyst view. */
+  onOpenFullAnalyst?: () => void;
 }
 
 function formatCountdown(sec: number): string {
@@ -242,6 +244,7 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
   macroDxyChangePct = null,
   macroUs10yChangePct = null,
   macroUs10yYield = null,
+  onOpenFullAnalyst,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const subContainerRef = useRef<HTMLDivElement | null>(null);
@@ -1509,6 +1512,16 @@ export const GoldLiveChart: React.FC<GoldLiveChartProps> = ({
             <Sparkles className="w-3.5 h-3.5" />
             <span>Auto Analysis</span>
           </button>
+          {onOpenFullAnalyst && (
+            <button
+              type="button"
+              onClick={onOpenFullAnalyst}
+              title="Open full Market Analyst (Order Flow, Footprint, DOM, SMC, Liquidity, Volume Profile, 11 cards)"
+              className="px-2.5 py-1 rounded-md text-[11px] font-semibold flex items-center gap-1 border border-sky-500/40 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20 transition-colors"
+            >
+              <span>Full Analyst</span>
+            </button>
+          )}
           {selectedDrawingId && activeTool === "cursor" && (
             <button
               type="button"

@@ -54,6 +54,10 @@ export interface MacroMarketSnapshot {
   dxyChangePct: number | null;
   us10yYield: number | null;
   us10yChangePct: number | null;
+  /** US 10Y real yield from FRED DFII10 (null = N/A). */
+  usRealYield?: number | null;
+  /** COMEX GC=F futures last price (null = N/A). */
+  goldFuturesPrice?: number | null;
   macroNote: string;
   updatedAt: number;
 }
@@ -182,9 +186,11 @@ export async function fetchMacroMarketSnapshot(): Promise<MacroMarketSnapshot> {
   let dxyChangePct: number | null = null;
   let us10yYield: number | null = null;
   let us10yChangePct: number | null = null;
+  let usRealYield: number | null = null;
+  let goldFuturesPrice: number | null = null;
 
   try {
-    const [rDxy, rTnx] = await Promise.all([
+    const [rDxy, rTnx, rReal, rGc] = await Promise.all([
       fetch("https://query1.finance.yahoo.com/v8/finance/chart/DX-Y.NYB?range=2d&interval=1h", {
         headers: { "User-Agent": "Mozilla/5.0" },
         cache: "no-store",
@@ -193,6 +199,14 @@ export async function fetchMacroMarketSnapshot(): Promise<MacroMarketSnapshot> {
         headers: { "User-Agent": "Mozilla/5.0" },
         cache: "no-store",
       }),
+      fetch("https://fred.stlouisfed.org/graph/fredgraph.csv?id=DFII10", {
+        headers: { "User-Agent": "Mozilla/5.0" },
+        cache: "no-store",
+      }).catch(() => null),
+      fetch("https://query1.finance.yahoo.com/v8/finance/chart/GC%3DF?range=1d&interval=5m", {
+        headers: { "User-Agent": "Mozilla/5.0" },
+        cache: "no-store",
+      }).catch(() => null),
     ]);
 
     if (rDxy.ok) {
@@ -214,6 +228,35 @@ export async function fetchMacroMarketSnapshot(): Promise<MacroMarketSnapshot> {
         if (prev > 0) us10yChangePct = Number((((us10yYield - prev) / prev) * 100).toFixed(2));
       }
     }
+
+    // US 10Y real yield (FRED DFII10 CSV: header + "date,value" rows; "." = missing).
+    try {
+      if (rReal && rReal.ok) {
+        const text = await rReal.text();
+        const lines = text.trim().split(/\r?\n/);
+        for (let i = lines.length - 1; i >= 1; i--) {
+          const parts = lines[i].split(",");
+          const val = Number(parts[1]);
+          if (Number.isFinite(val) && val > 0) {
+            usRealYield = Number(val.toFixed(2));
+            break;
+          }
+        }
+      }
+    } catch {
+      usRealYield = null;
+    }
+
+    // COMEX GC=F gold futures for futures-vs-spot basis.
+    try {
+      if (rGc && rGc.ok) {
+        const d = await rGc.json();
+        const meta = d?.chart?.result?.[0]?.meta;
+        if (meta?.regularMarketPrice) goldFuturesPrice = Number(Number(meta.regularMarketPrice).toFixed(2));
+      }
+    } catch {
+      goldFuturesPrice = null;
+    }
   } catch {
     macroNextRetryAt = Date.now() + 10 * 60 * 1000;
   }
@@ -234,6 +277,8 @@ export async function fetchMacroMarketSnapshot(): Promise<MacroMarketSnapshot> {
     dxyChangePct,
     us10yYield,
     us10yChangePct,
+    usRealYield,
+    goldFuturesPrice,
     macroNote,
     updatedAt: Date.now(),
   };

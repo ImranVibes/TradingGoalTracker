@@ -67,6 +67,7 @@ export type GoldStrategyId =
   | "ELITE_ALGO_13_INTRADAY"
   | "FISHER_M11_11M"
   | "ONE_MIN_SHOT"
+  | "JANUARY_STRATEGY"
   // Not a real strategy: id for the 24/7 monitor pulse signal so it never borrows a real
   // strategy's name in the feed, stats or Telegram.
   | "LIVE_FLOW_MONITOR";
@@ -215,6 +216,7 @@ export const ALL_GOLD_STRATEGIES: {
   { id: "ELITE_ALGO_13_INTRADAY", name: "Elite Algo 13 NR (Intraday 3R)", category: "Trend", desc: "5yr + Blind OOS winner (12m/13m/14m: +$4,449-$10,108 combined, PF 1.26-1.28): Trend-Only ATR Trail + 1:3 RR" },
   { id: "FISHER_M11_11M", name: "Fisher_m11 Transform (NR)", category: "Trend", desc: "5yr + Blind OOS + Latest 4wk winner (11m: R=14, pS=0.67, iS=0.5, 2xATR / 1:2.5R, PF 1.15-1.19): Non-repainting Fisher Transform zero-cross flip" },
   { id: "ONE_MIN_SHOT", name: "1-Minute Shot (1m Intraday 3R)", category: "Breakout", desc: "1m-only (disabled by default): 20-bar breakout + EMA200, fixed $5 SL / $15 TP (1:3 RR, 5yr +$2,223 / PF 1.12, Blind +$1,047)" },
+  { id: "JANUARY_STRATEGY", name: "January Strategy (January only)", category: "Liquidity", desc: "Trades ONLY in January (UTC). Best January lab pack (16 Januaries 2010-2025: +$279, 11/16 green, ~99 trades/Jan, PF 1.08): 5m NR7/RND$25, 6m RND$25 1:1.5, 7m RND$50 1:2, 9m RND$25 1:2, 11m Fisher, 12m Elite Algo 13, 13m Donchian" },
 ];
 
 export const SCALP_GOLD_STRATEGIES = ALL_GOLD_STRATEGIES.filter((s) => s.id.startsWith("SCALP_"));
@@ -239,7 +241,19 @@ export const LEGACY_DEFAULT_STRATEGIES: GoldStrategyId[] = [
   "VOLUME_PROFILE",
 ];
 
-export const STRATEGY_SET_VERSION = 15;
+export const STRATEGY_SET_VERSION = 16;
+
+// January Strategy timeframes: 5m NR7 (+RND $25), 6m RND $25 (1:1.5), 7m RND $50 (1:2),
+// 9m RND $25 (1:2), 11m Fisher m11, 12m Elite Algo 13, 13m Donchian 20.
+export const JANUARY_STRATEGY_TIMEFRAMES: GoldTimeframe[] = [
+  "5m",
+  "6m",
+  "7m",
+  "9m",
+  "11m",
+  "12m",
+  "13m",
+];
 
 // Walk-forward verdict, 31,552 candles (5m 13,331 / 15m 4,459 / 1h 13,762). Costs are now the
 // account's own: 0.30 spread charged on every fill, 0.05 slippage, overnight swap, no commission
@@ -317,6 +331,7 @@ export const VERIFIED_STRATEGY_BADGES: Partial<Record<GoldStrategyId, string>> =
   GOLDEN_SWAP: "15m: 51.7% WR +$48 OOS +$49",
   SCALP_ELITE_ALGO_13: "6m/7m/9m/10m/12m/13m: +$5,999 Blind (0.05 lot) • PF 1.20",
   ELITE_ALGO_13_INTRADAY: "12m/13m/14m (3R): +$10,108 w/ Scalp • PF 1.26",
+  JANUARY_STRATEGY: "Jan 2010-25: +$279 • 11/16 green • PF 1.08",
 };
 
 export function getEffectiveStrategiesForTimeframe(

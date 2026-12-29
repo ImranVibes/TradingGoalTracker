@@ -89,6 +89,12 @@ export interface GoldMacroInput {
   us10yChangePct?: number | null;
   us10yYield?: number | null;
   dxyPrice?: number | null;
+  /** US 10Y real yield (FRED DFII10) when available. */
+  usRealYield?: number | null;
+  /** COMEX GC=F futures price for spot/futures basis. */
+  goldFuturesPrice?: number | null;
+  /** Current gold spot reference used for basis (optional). */
+  spotGoldPrice?: number | null;
 }
 
 export interface GoldMacroRead {
@@ -98,12 +104,17 @@ export interface GoldMacroRead {
   label: string;
   notes: string[];
   dxyChangePct: number | null;
+  dxyPrice?: number | null;
   us10yChangePct: number | null;
   us10yYield: number | null;
   // Advanced fields
   regime: "RISK_ON" | "RISK_OFF" | "MIXED";
   dxyRegime: "STRONG" | "WEAK" | "NEUTRAL";
   yieldRegime: "HIGH" | "LOW" | "NEUTRAL";
+  /** US real yield (N/A when the free feed is unavailable). */
+  usRealYield?: number | null;
+  /** GC=F futures minus spot reference in USD (N/A when unavailable). */
+  goldFuturesBasis?: number | null;
 }
 
 export type SuperGrade = "A+" | "A" | "B" | "C";
@@ -855,6 +866,26 @@ export function computeGoldMacroRead(input: GoldMacroInput | null | undefined): 
     notes.push(`DXY level ${dxyPrice.toFixed(2)}`);
   }
 
+  const realYield = num(input?.usRealYield);
+  const futuresPrice = num(input?.goldFuturesPrice);
+  const spotPrice = num(input?.spotGoldPrice);
+  let goldFuturesBasis: number | null = null;
+  if (futuresPrice !== null && spotPrice !== null && spotPrice > 0) {
+    goldFuturesBasis = Number((futuresPrice - spotPrice).toFixed(2));
+    notes.push(
+      `COMEX GC=F basis ${goldFuturesBasis >= 0 ? "+" : ""}$${goldFuturesBasis.toFixed(2)} vs spot (${futuresPrice.toFixed(2)} futures / ${spotPrice.toFixed(2)} spot).`
+    );
+  }
+  let realYieldScore = 0;
+  if (realYield !== null) {
+    if (realYield >= 2.2) realYieldScore = -10;
+    else if (realYield <= 1.0) realYieldScore = 10;
+    notes.push(`US 10Y real yield ${realYield.toFixed(2)}% (FRED DFII10).`);
+  } else {
+    notes.push("US 10Y real yield N/A (free feed unavailable).");
+  }
+  score = Math.round(clamp(score + realYieldScore, -100, 100));
+
   return {
     available,
     score,
@@ -862,11 +893,14 @@ export function computeGoldMacroRead(input: GoldMacroInput | null | undefined): 
     label: !available ? "No macro data" : score >= 12 ? "Macro favors gold" : score <= -12 ? "Macro weighs on gold" : "Macro is mixed",
     notes,
     dxyChangePct: dxy,
+    dxyPrice,
     us10yChangePct: y10Chg,
     us10yYield: yLevel,
     regime,
     dxyRegime,
     yieldRegime,
+    usRealYield: realYield,
+    goldFuturesBasis,
   };
 }
 
@@ -978,10 +1012,27 @@ export function runGoldSuperAnalysis(
       const atr = session?.volatility.atr || 1;
       const entry = base.entry;
       const slDist = base.stopLoss ? Math.abs(entry - base.stopLoss) : atr * 1.2;
-      const tp1 = entry + baseDir * slDist * (base.rr || 2);
-      const tp2 = entry + baseDir * slDist * ((base.rr || 2) * 1.5);
+      const rawTp1 =
+        Number.isFinite(base.takeProfit) && (base.takeProfit - entry) * baseDir > 0
+          ? base.takeProfit
+          : entry + baseDir * slDist * (base.rr || 2);
+      const tp1Dist = Math.abs(rawTp1 - entry);
+      const frontRun = clamp(atr * 0.25, 0.5, 1.5);
+      const extRawDist = tp1Dist * 1.5;
+      const extBarriers = [
+        ...(multi.current.levels ?? []),
+        ...multi.higherTimeframes.flatMap((r) => r.levels ?? []),
+        ...multi.levels.map((l) => ({ price: l.price, kind: l.kind })),
+      ]
+        .filter((l) => l.kind === (baseDir === 1 ? "resistance" : "support"))
+        .map((l) => (l.price - entry) * baseDir - frontRun)
+        .filter((d) => d >= tp1Dist + Math.max(0.5, atr * 0.3) && d < extRawDist)
+        .sort((a, b) => a - b);
+      const tp2Dist = extBarriers.length > 0 ? extBarriers[0] : extRawDist;
+      const tp1 = entry + baseDir * tp1Dist;
+      const tp2 = entry + baseDir * tp2Dist;
       const sl = entry - baseDir * slDist;
-      const rr = slDist > 0 ? (Math.abs(tp1 - entry) / slDist) : 0;
+      const rr = slDist > 0 ? tp1Dist / slDist : 0;
       const tradePlan: TradePlan = {
         side: base.side,
         entry: round2(entry),
