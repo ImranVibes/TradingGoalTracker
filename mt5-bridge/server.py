@@ -178,7 +178,13 @@ def send_ea_cmd(params: dict, timeout_sec: float = 12.0) -> dict:
             lines.append(f"{k}={s}")
     body = "\n".join(lines) + "\n"
 
-    with _cmd_lock:
+    if not _cmd_lock.acquire(timeout=4.0):
+        raise HTTPException(
+            status_code=503,
+            detail="MT5 BridgeEA is busy handling another command; retry shortly",
+            headers={"Retry-After": "5"},
+        )
+    try:
         for target in targets:
             cmd_path = os.path.join(target, "cmd.txt")
             tmp_path = os.path.join(target, "cmd.tmp")
@@ -211,6 +217,8 @@ def send_ea_cmd(params: dict, timeout_sec: float = 12.0) -> dict:
                 except Exception:
                     pass
             time.sleep(0.02)
+    finally:
+        _cmd_lock.release()
 
     # 503, not 504: the bridge is healthy and only the terminal is late, and the bot treats a 503
     # as "still starting" instead of a failed command.
@@ -1460,7 +1468,7 @@ def candles(
             # so the ceiling is raised; the EA returns whatever the terminal holds.
             "count": max(1, min(50000, int(count))),
         },
-        timeout_sec=18.0 if int(count) <= 2000 else 45.0,
+        timeout_sec=12.0 if int(count) <= 2000 else 15.0,
     )
     if not res.get("success"):
         raise HTTPException(status_code=400, detail=f"MT5 candles failed: {res.get('error')}")
