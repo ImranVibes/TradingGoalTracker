@@ -689,7 +689,7 @@ class CloseReq(BaseModel):
 def health():
     # Unauthenticated on purpose: Docker/Coolify probe it without a token. It must therefore
     # reveal nothing about the account - no login, no broker server name.
-    snap = read_snapshot(max_age_sec=30.0)
+    snap = read_snapshot(max_age_sec=90.0)
     return {
         "ok": True,
         "bridge": "BridgeEA",
@@ -1135,9 +1135,9 @@ def _connect(req: ConnectReq, authorization: Optional[str]):
     # The image starts the stock MetaQuotes terminal on boot, and that process matches a plain
     # "is any terminal running" check while carrying none of the broker's servers. Only a
     # terminal from THIS install counts as already starting; anything else is replaced.
-    running = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout.upper()
+    running = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout.upper().replace("/", "\\")
     ours = os.path.basename(term_dir).upper()
-    cur_snap = read_snapshot(max_age_sec=30.0)
+    cur_snap = read_snapshot(max_age_sec=180.0)
     exact_running = bool(ours) and f"{ours}\\TERMINAL64.EXE" in running and "MT5_AUTOLOGIN.INI" in running
     same_login = (
         (cur_snap is not None and int(cur_snap.get("login") or 0) == int(req.login))

@@ -80,8 +80,8 @@ export async function notifyGoldError(params: {
         : raw.slice(0, 80);
   const key = `${params.accountMode}:${params.action}:${cause}`;
   const last = recentErrorSent.get(key) || 0;
-  // An MT5 restart genuinely takes minutes, so an outage must stay quiet for a while.
-  const cooldown = cause.startsWith("bridge-") ? 20 * 60 * 1000 : 5 * 60 * 1000;
+  // An MT5 outage can persist on a shared host; alert once per 6h instead of spamming every 20m.
+  const cooldown = cause.startsWith("bridge-") ? 6 * 60 * 60 * 1000 : 15 * 60 * 1000;
   if (Date.now() - last < cooldown) return false;
   if (recentErrorSent.size > 500) recentErrorSent.clear();
   recentErrorSent.set(key, Date.now());
