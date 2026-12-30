@@ -50,18 +50,18 @@ import {
 
 const ANALYST_TFS = ["1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d"] as const;
 const CARD_PREFS_KEY = "gold_analyst_card_prefs_v1";
-const LAYER_PREFS_KEY = "gold_analyst_layers_v1";
+const LAYER_PREFS_KEY = "gold_analyst_layers_v2";
 const VIEW_MODE_KEY = "gold_analyst_view_mode_v2";
 const EXNESS_OFFSET_KEY = "gold_analyst_exness_offset_v1";
 
 const DEFAULT_LAYERS: AnalysisChartLayers = {
   levels: true,
-  smc: true,
-  liquidity: true,
-  volumeProfile: true,
-  heatmap: true,
-  footprint: true,
-  scenarios: true,
+  smc: false,
+  liquidity: false,
+  volumeProfile: false,
+  heatmap: false,
+  footprint: false,
+  scenarios: false,
 };
 
 function tfToBarMs(tf: string): number {
@@ -300,7 +300,7 @@ export const GoldMarketAnalyst: React.FC<GoldMarketAnalystProps> = ({
         setFeedStatus(adapter.getStatus());
         setTapePulse((v) => v + 1);
       }
-    }, 750);
+    }, 2500);
 
     return () => {
       clearInterval(uiFlush);
@@ -922,8 +922,15 @@ export const GoldMarketAnalyst: React.FC<GoldMarketAnalystProps> = ({
           </button>
 
           {apiData?.source && (
-            <span className="text-sm font-mono text-slate-300">
-              Feed: <strong className="text-sky-300">{apiData.source}</strong>
+            <span
+              className={`text-sm font-mono px-2.5 py-1 rounded-lg border ${
+                apiData.feedSource === "YAHOO_GOLD"
+                  ? "border-amber-500/40 bg-amber-500/10 text-amber-200"
+                  : "border-slate-700 bg-slate-900 text-slate-200"
+              }`}
+            >
+              Feed: <strong>{apiData.source}</strong>
+              {apiData.feedSource === "YAHOO_GOLD" ? " (Fallback)" : ""}
             </span>
           )}
         </div>
@@ -1037,16 +1044,42 @@ export const GoldMarketAnalyst: React.FC<GoldMarketAnalystProps> = ({
         </div>
       </div>
 
-      {/* Chart Overlay Layer Bar */}
+      {/* Chart Overlay Presets + Individual Layer Bar */}
       <div className="flex flex-wrap items-center gap-2 px-1">
-        <span className="text-xs font-mono font-bold uppercase tracking-wide text-slate-300 mr-1">Show on Chart:</span>
+        <span className="text-xs font-mono font-bold uppercase tracking-wide text-slate-300 mr-1">Chart View:</span>
+        <button
+          type="button"
+          onClick={() => setLayers({ levels: true, smc: false, liquidity: false, volumeProfile: false, heatmap: false, footprint: false, scenarios: false })}
+          className={`px-3 py-1 rounded-lg border text-sm font-bold transition ${
+            layers.levels && !layers.smc && !layers.heatmap && !layers.scenarios
+              ? "border-emerald-400 bg-emerald-500/20 text-emerald-200"
+              : "border-slate-700 bg-slate-900 text-slate-300 hover:text-white"
+          }`}
+        >
+          Clean Lines
+        </button>
+        <button
+          type="button"
+          onClick={() => setLayers({ levels: true, smc: true, liquidity: true, volumeProfile: false, heatmap: false, footprint: false, scenarios: false })}
+          className="px-3 py-1 rounded-lg border border-slate-700 bg-slate-900 text-sm font-semibold text-sky-200 hover:border-sky-400/60"
+        >
+          SMC Zones
+        </button>
+        <button
+          type="button"
+          onClick={() => setLayers({ levels: true, smc: true, liquidity: true, volumeProfile: true, heatmap: true, footprint: true, scenarios: true })}
+          className="px-3 py-1 rounded-lg border border-slate-700 bg-slate-900 text-sm font-semibold text-amber-200 hover:border-amber-400/60"
+        >
+          Full Overlay
+        </button>
+        <span className="text-slate-600 mx-1">|</span>
         {(
           [
             ["levels", "Key Lines"],
-            ["smc", "SMC Zones"],
+            ["smc", "SMC"],
             ["liquidity", "Sweeps"],
-            ["volumeProfile", "Volume Profile"],
-            ["heatmap", "Book Heatmap"],
+            ["volumeProfile", "Vol Profile"],
+            ["heatmap", "Heatmap"],
             ["footprint", "Footprint"],
             ["scenarios", "Buy/Sell Zones"],
           ] as Array<[keyof AnalysisChartLayers, string]>

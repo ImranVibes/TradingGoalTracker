@@ -84,8 +84,10 @@ class ZonesRenderer implements ISeriesPrimitivePaneRenderer {
     target.useMediaCoordinateSpace(
       ({ context, mediaSize }: { context: CanvasRenderingContext2D; mediaSize: { width: number; height: number } }) => {
         context.save();
-        context.font = "600 9px ui-monospace, SFMono-Regular, Menlo, monospace";
-        for (const z of this.zones) {
+        context.font = "600 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+        const maxDraw = Math.min(this.zones.length, 10);
+        for (let i = 0; i < maxDraw; i++) {
+          const z = this.zones[i];
           const yTop = this.series.priceToCoordinate(z.top);
           const yBot = this.series.priceToCoordinate(z.bottom);
           if (yTop === null || yBot === null) continue;
@@ -94,14 +96,16 @@ class ZonesRenderer implements ISeriesPrimitivePaneRenderer {
           if (y + h < 0 || y > mediaSize.height) continue;
           context.fillStyle = z.fillColor;
           context.fillRect(0, y, mediaSize.width, h);
-          context.strokeStyle = z.borderColor;
-          context.lineWidth = 0.7;
-          context.setLineDash([3, 3]);
-          context.strokeRect(0, y, mediaSize.width, h);
-          context.setLineDash([]);
-          if (h >= 9) {
-            context.fillStyle = z.borderColor;
-            context.fillText(z.label, 8, y + 9);
+          if (z.label) {
+            context.strokeStyle = z.borderColor;
+            context.lineWidth = 1;
+            context.setLineDash([4, 4]);
+            context.strokeRect(0, y, mediaSize.width, h);
+            context.setLineDash([]);
+            if (h >= 14) {
+              context.fillStyle = z.borderColor;
+              context.fillText(z.label, 10, y + 12);
+            }
           }
         }
         context.restore();
@@ -145,10 +149,12 @@ class ZonesPrimitive implements ISeriesPrimitive<Time> {
 
 class ProfileRenderer implements ISeriesPrimitivePaneRenderer {
   private profile: ProfileBins | null;
+  private maxVol: number;
   private series: ISeriesApi<"Candlestick">;
 
-  constructor(profile: ProfileBins | null, series: ISeriesApi<"Candlestick">) {
+  constructor(profile: ProfileBins | null, maxVol: number, series: ISeriesApi<"Candlestick">) {
     this.profile = profile;
+    this.maxVol = maxVol;
     this.series = series;
   }
 
@@ -157,7 +163,7 @@ class ProfileRenderer implements ISeriesPrimitivePaneRenderer {
     if (!p || !p.bins.length) return;
     target.useMediaCoordinateSpace(
       ({ context, mediaSize }: { context: CanvasRenderingContext2D; mediaSize: { width: number; height: number } }) => {
-        const maxVol = Math.max(...p.bins.map((b) => b.volume), 1);
+        const maxVol = this.maxVol || 1;
         const maxWidth = Math.min(140, mediaSize.width * 0.18);
         context.save();
         for (const b of p.bins) {
@@ -165,7 +171,7 @@ class ProfileRenderer implements ISeriesPrimitivePaneRenderer {
           if (y === null || y < 0 || y > mediaSize.height) continue;
           const w = Math.max(1, (b.volume / maxVol) * maxWidth);
           const inVa = b.price >= p.val && b.price <= p.vah;
-          context.fillStyle = inVa ? "rgba(56, 189, 248, 0.22)" : "rgba(148, 163, 184, 0.14)";
+          context.fillStyle = inVa ? "rgba(56, 189, 248, 0.25)" : "rgba(148, 163, 184, 0.15)";
           context.fillRect(mediaSize.width - w - 4, y - 1.5, w, 3);
         }
         context.restore();
@@ -176,6 +182,7 @@ class ProfileRenderer implements ISeriesPrimitivePaneRenderer {
 
 class ProfilePrimitive implements ISeriesPrimitive<Time> {
   private profile: ProfileBins | null = null;
+  private maxVol = 1;
   private series: ISeriesApi<"Candlestick"> | null = null;
   private requestUpdateCb?: () => void;
 
@@ -191,6 +198,13 @@ class ProfilePrimitive implements ISeriesPrimitive<Time> {
 
   setProfile(p: ProfileBins | null) {
     this.profile = p;
+    let m = 1;
+    if (p && p.bins.length) {
+      for (let i = 0; i < p.bins.length; i++) {
+        if (p.bins[i].volume > m) m = p.bins[i].volume;
+      }
+    }
+    this.maxVol = m;
     this.requestUpdateCb?.();
   }
 
@@ -198,10 +212,11 @@ class ProfilePrimitive implements ISeriesPrimitive<Time> {
     if (!this.series) return [];
     const series = this.series;
     const profile = this.profile;
+    const maxVol = this.maxVol;
     return [
       {
         zOrder: () => "normal" as const,
-        renderer: () => new ProfileRenderer(profile, series),
+        renderer: () => new ProfileRenderer(profile, maxVol, series),
       },
     ];
   }
@@ -226,6 +241,7 @@ export const GoldAnalysisChart: React.FC<GoldAnalysisChartProps> = ({
   const volumeRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const zonesPrimitiveRef = useRef<ZonesPrimitive | null>(null);
   const profilePrimitiveRef = useRef<ProfilePrimitive | null>(null);
+  const lastOverlayKeyRef = useRef<string>("");
   const priceLinesRef = useRef<any[]>([]);
   const candleTimesRef = useRef<number[]>([]);
   const initializedRef = useRef(false);
@@ -241,8 +257,8 @@ export const GoldAnalysisChart: React.FC<GoldAnalysisChartProps> = ({
       height,
       layout: {
         background: { type: ColorType.Solid, color: "#080c15" },
-        textColor: "#94a3b8",
-        fontSize: 10,
+        textColor: "#cbd5e1",
+        fontSize: 12,
       },
       grid: {
         vertLines: { color: "rgba(30, 41, 59, 0.55)" },
@@ -347,11 +363,32 @@ export const GoldAnalysisChart: React.FC<GoldAnalysisChartProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [candles, timeframe]);
 
-  // Levels, zones, markers, profile.
+  // Levels, zones, markers, profile (memo-keyed so WS ticks never stall panning/zooming).
   useEffect(() => {
     const series = seriesRef.current;
     const chart = chartRef.current;
     if (!series || !chart) return;
+    const overlayKey = [
+      layers.levels ? 1 : 0,
+      layers.smc ? 1 : 0,
+      layers.liquidity ? 1 : 0,
+      layers.volumeProfile ? 1 : 0,
+      layers.heatmap ? 1 : 0,
+      layers.footprint ? 1 : 0,
+      layers.scenarios ? 1 : 0,
+      levels.map((l) => `${l.label}:${l.price.toFixed(2)}`).join(","),
+      layers.smc || layers.scenarios || layers.volumeProfile
+        ? zones.map((z) => `${z.id}:${z.top.toFixed(2)}:${z.bottom.toFixed(2)}`).join(",")
+        : "",
+      layers.heatmap ? heatBands.map((b) => `${b.top.toFixed(2)}:${b.bottom.toFixed(2)}`).join(",") : "",
+      layers.smc || layers.liquidity || layers.footprint
+        ? markers.map((m) => `${m.time}:${m.text}`).join(",")
+        : "",
+      layers.volumeProfile && profile ? `${profile.poc.toFixed(2)}:${profile.bins.length}` : "",
+    ].join("|");
+    if (overlayKey === lastOverlayKeyRef.current) return;
+    lastOverlayKeyRef.current = overlayKey;
+
     for (const line of priceLinesRef.current) {
       try {
         series.removePriceLine(line);
@@ -364,7 +401,7 @@ export const GoldAnalysisChart: React.FC<GoldAnalysisChartProps> = ({
         const line = series.createPriceLine({
           price: lvl.price,
           color: lvl.color,
-          lineWidth: 1,
+          lineWidth: 2,
           lineStyle: lvl.style === "dotted" ? 1 : lvl.style === "solid" ? 0 : 2,
           axisLabelVisible: true,
           title: lvl.label,
